@@ -42,14 +42,25 @@ export const CANONICAL_DREAM_TASKS = [
   // INSIDE this task upstream, so keeping it here preserves that property —
   // turning the task off bounds the candidate pool by TTL regardless.
   'review-user-memories',
-  // The three below have NO upstream task equivalent: upstream runs vector and
-  // commit indexing from session hooks (auto-embed) and has no machine-domain
-  // auto-staging at all. They are tasks here because this adapter has no
-  // equivalent hook points, and because the alternative — a fixed-interval
-  // sweep — is the design that kept racing the dream tasks for the same rows.
-  'auto-stage-global',
+  // The two below have NO upstream task equivalent: upstream runs vector and
+  // commit indexing from session hooks (auto-embed). They are tasks here because
+  // this adapter has no equivalent hook points, and because the alternative — a
+  // fixed-interval sweep — is the design that kept racing the dream tasks for
+  // the same rows.
   'backfill-vectors',
   'index-commits',
+  //
+  // `auto-stage-global` WAS the third. It is gone as of 2026-11-29, and the
+  // reason is worth keeping: it scanned `shareable = 0` — the rows the
+  // classifier had already judged NOT shareable — and asked an LLM to overrule
+  // that judgement. Upstream has no such leg because it needs none: visibility
+  // is one SQL predicate (`shareable = 1 AND scope IN (...)` over
+  // `workspace_members`), and our own read path has carried the same predicate
+  // since the beginning. Measured before removal: 288 ticks/day across 12
+  // projects, 2,213 rows examined per day, 0 changed, 12 candidates in three
+  // months, and 10 of 12 projects scanning an empty pool because the scan had
+  // no project filter. The manual publishing commands (`/ctx-publish`,
+  // `ctx_memory action=review_global`) stay: they are tools, not automation.
   // Also no upstream equivalent: upstream logs to a file with a 32 MB cap
   // (`shared/logger.ts`), so it has nothing like the `journal` table to prune.
   // This row exists because `journal` IS a table here and it is 47% of the
@@ -138,13 +149,6 @@ export const DREAM_TASK_CAPABILITIES: Record<DreamTaskName, DreamTaskCapability>
     // the model at all.
     mutatesMemories: true,
     tokenBudget: 60_000,
-  },
-  'auto-stage-global': {
-    transport: 'single-shot',
-    modelRole: 'classify which project memories recur across projects and belong in the machine domain',
-    // Staging copies a row into the machine domain; the local row stays.
-    mutatesMemories: true,
-    tokenBudget: 40_000,
   },
   'backfill-vectors': {
     transport: 'host-only',
@@ -241,8 +245,6 @@ export const DEFAULT_DREAM_SCHEDULES: Record<DreamTaskName, string> = {
   // is a fact about the person, so it should be in place before the day's
   // verification pass reasons about the corpus.
   'review-user-memories': '47 4 * * *',
-  // Hourly, off the :00 mark so it never collides with the daily batch.
-  'auto-stage-global': '17 * * * *',
   // Every 30 minutes: this is the cadence the old sweep ran at, and the memory
   // sample that hangs off it is meant to be a continuous series.
   'backfill-vectors': '*/30 * * * *',

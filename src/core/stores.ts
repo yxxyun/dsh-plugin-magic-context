@@ -497,7 +497,12 @@ export interface AdapterStores {
    * the visibility watermark: a watermark computed over a wider set silently
    * swallows later visible rows (the phantom `<new-memories>` failure).
    */
-  activeDomainIdentities(identity: string): Array<{ domainId: string; kind: DomainKind; identity: string }>
+  activeDomainIdentities(identity: string): Array<{
+    domainId: string
+    kind: DomainKind
+    identity: string
+    members: string[]
+  }>
   /** Upsert by (domainId, normalizedHash), refreshing content and weight. */
   upsertGlobalCandidate(
     candidate: {
@@ -1871,15 +1876,35 @@ export function openStores(dataDir: string): AdapterStores {
     return rows.map(row => ({ domainId: row.domain_id, identity: row.identity, addedAt: row.added_at }))
   }
 
+  /**
+   * The enabled domains this identity belongs to, each with its FULL membership.
+   *
+   * `members` is what decides whose rows are visible: upstream's
+   * `FOREIGN_VISIBLE_SQL` filters `project_path IN (SELECT project_path FROM
+   * workspace_members WHERE workspace_id = ?)`, i.e. the SIBLING PROJECTS' rows.
+   * Until 2026-11-29 this returned only `domain_id` and the reader fetched rows
+   * stored under that domain path — rows a separate staging lane had COPIED
+   * there. `domain_members` is the workspace_members equivalent this adapter
+   * already had; the copy lane was never needed.
+   */
   const activeDomainIdentities = (
     identity: string,
-  ): Array<{ domainId: string; kind: DomainKind; identity: string }> => {
+  ): Array<{ domainId: string; kind: DomainKind; identity: string; members: string[] }> => {
     const rows = db.prepare(
       'SELECT d.domain_id AS domain_id, d.kind AS kind FROM domain_members m '
         + 'JOIN domains d ON d.domain_id = m.domain_id '
         + 'WHERE m.identity = ? AND d.enabled = 1 ORDER BY d.kind, d.domain_id',
     ).all(identity) as unknown as Array<{ domain_id: string; kind: string }>
-    return rows.map(row => ({ domainId: row.domain_id, kind: row.kind as DomainKind, identity: row.domain_id }))
+    const membersOf = db.prepare(
+      'SELECT identity FROM domain_members WHERE domain_id = ? ORDER BY identity',
+    )
+    return rows.map(row => ({
+      domainId: row.domain_id,
+      kind: row.kind as DomainKind,
+      identity: row.domain_id,
+      members: (membersOf.all(row.domain_id) as unknown as Array<{ identity: string }>)
+        .map(member => member.identity),
+    }))
   }
 
   interface GlobalCandidateDbRow {

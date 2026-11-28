@@ -251,7 +251,10 @@ describe('visibility through the real activation function', () => {
     const { bridge, writer } = lane(stores, path)
     syncMachineDomain(stores, { identities: [A, B], config: { enabled: true }, now: NOW })
     const published = writer.publishDomainMemory({
-      identity: MACHINE,
+      // Written under a MEMBER project, not the domain's own path: upstream
+      // filters `project_path IN (SELECT project_path FROM workspace_members)`,
+      // so visibility comes from membership, not from a copied row.
+      identity: A,
       category: 'CONSTRAINTS',
       content: 'this machine proxies npm through the internal registry',
     })
@@ -284,8 +287,12 @@ describe('visibility through the real activation function', () => {
     stores.addDomainMember(ORG, 'git:orgmember', NOW)
     syncMachineDomain(stores, { identities: ['git:machinemember'], config: { enabled: true }, now: NOW })
 
-    expect(writer.publishDomainMemory({ identity: ORG, category: 'CONSTRAINTS', content: 'org rule about the bastion' }).ok).toBe(true)
-    expect(writer.publishDomainMemory({ identity: MACHINE, category: 'CONSTRAINTS', content: 'machine rule about the proxy' }).ok).toBe(true)
+    // Each row lives under its OWN member project. Visibility then comes from
+    // membership alone — the same predicate upstream applies over
+    // `workspace_members` — so a row cannot cross domains by being stored at a
+    // domain path that both would resolve to.
+    expect(writer.publishDomainMemory({ identity: 'git:orgmember', category: 'CONSTRAINTS', content: 'org rule about the bastion' }).ok).toBe(true)
+    expect(writer.publishDomainMemory({ identity: 'git:machinemember', category: 'CONSTRAINTS', content: 'machine rule about the proxy' }).ok).toBe(true)
 
     const orgView = recall(bridge, 'git:orgmember')
     expect(orgView).toContain('bastion')
@@ -304,16 +311,19 @@ describe('visibility through the real activation function', () => {
     const stores = store()
     const path = contractDb()
     const { bridge, writer } = lane(stores, path)
-    syncMachineDomain(stores, { identities: [A], config: { enabled: true }, now: NOW })
-    expect(writer.publishDomainMemory({ identity: MACHINE, category: 'CONSTRAINTS', content: 'a local-only rule' }).ok).toBe(true)
+    // Both are members: B owns the row, A reads it through membership — the
+    // upstream `workspace_members` shape. A row under the domain's own path
+    // would be invisible now that the reader looks at members.
+    syncMachineDomain(stores, { identities: [A, B], config: { enabled: true }, now: NOW })
+    expect(writer.publishDomainMemory({ identity: B, category: 'CONSTRAINTS', content: 'a local-only rule' }).ok).toBe(true)
     expect(recall(bridge, A)).toContain('local-only rule')
 
     // Off: the flag is what activation reads, so the row becomes invisible while
     // remaining in the store (nothing was destroyed by switching it off).
-    syncMachineDomain(stores, { identities: [A], config: { enabled: false }, now: NOW + 1_000 })
+    syncMachineDomain(stores, { identities: [A, B], config: { enabled: false }, now: NOW + 1_000 })
     expect(recall(bridge, A)).not.toContain('local-only rule')
 
-    syncMachineDomain(stores, { identities: [A], config: { enabled: true }, now: NOW + 2_000 })
+    syncMachineDomain(stores, { identities: [A, B], config: { enabled: true }, now: NOW + 2_000 })
     expect(recall(bridge, A)).toContain('local-only rule')
   })
 })

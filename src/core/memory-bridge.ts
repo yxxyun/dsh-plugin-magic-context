@@ -344,8 +344,17 @@ interface MemoryBridgeOptions {
 
 /** One activated global domain, as the bridge needs it. */
 export interface ActivePeerDomain {
-  /** The provider identity (`project_path`) whose rows are shared. */
+  /** The domain's own identity (its `domain_id`). */
   readonly identity: string
+  /**
+   * The SIBLING PROJECTS whose `shareable = 1` rows are visible through it.
+   *
+   * This is the field the reader must use. Upstream filters
+   * `project_path IN (SELECT project_path FROM workspace_members ...)` — the
+   * members' own rows, never a copy. Absent keeps the old single-identity
+   * behaviour for callers that predate membership.
+   */
+  readonly members?: readonly string[]
   /** The allowlist those rows are filtered by (contract convention). */
   readonly shareCategories: readonly string[]
   /** `user` | `org` | `machine` — for journaling and telemetry. */
@@ -692,7 +701,13 @@ export function openMemoryBridge(options: MemoryBridgeOptions): MemoryBridge {
       // corpus cutover — the own corpus carries no workspace tables, and
       // cross-project sharing is exclusively domain-driven.
       if (!answered) return { members: [], peers: [] }
-      const members = domains.map(domain => domain.identity).filter(identity => !identities.includes(identity))
+      // The MEMBERS' paths, not the domain's own. Reading the domain path was
+      // the copy model: rows had to be physically moved there first. Upstream
+      // reads the sibling projects' rows directly (`workspace_members`), and so
+      // does this now — `domain_members` is the same table under another name.
+      const members = domains
+        .flatMap(domain => domain.members === undefined ? [domain.identity] : domain.members)
+        .filter(identity => !identities.includes(identity))
       if (members.length === 0) return { members: [], peers: [] }
       // The SQL filter is a single `category IN (...)`, so the effective
       // allowlist is the union of the activated domains'. That cannot widen what

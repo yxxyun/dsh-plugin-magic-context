@@ -33,34 +33,6 @@ const journal = {
 
 beforeEach(() => { reported.length = 0 })
 
-describe('auto-stage-global', () => {
-  it('fails closed with no route', async () => {
-    // A memory that stays at project level is recoverable; one staged into the
-    // wrong domain is not obviously so.
-    const handler = buildAutoStageHandler({
-      housekeeping: { stores, journal, writer: { dbPath: '/tmp/x.db' }, llm: { stream: () => {} } },
-    })
-    const result = await handler(context)
-    expect(result.status).toBe('skipped')
-    expect(result.summary).toContain('no route')
-  })
-
-  it('skips when the switch is off', async () => {
-    const handler = buildAutoStageHandler({
-      housekeeping: {
-        stores, journal, writer: { dbPath: '/tmp/x.db' }, llm: { stream: () => {} },
-        route: () => ({ provider: 'p', model: 'm' }),
-        autoStageEnabled: () => false,
-      },
-    })
-    expect((await handler(context)).status).toBe('skipped')
-  })
-
-  it('skips without a corpus or llm seam', async () => {
-    expect((await buildAutoStageHandler({ housekeeping: { stores, journal } })(context)).status).toBe('skipped')
-    expect((await buildAutoStageHandler({})(context)).status).toBe('skipped')
-  })
-})
 
 describe('backfill-vectors', () => {
   it('emits the memory sample before doing anything else', async () => {

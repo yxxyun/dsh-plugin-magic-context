@@ -30,7 +30,6 @@ import { archiveExpiredMemories } from '../core/expire-memories.ts'
 import { runSmartNoteTick } from './smart-notes.ts'
 import type { ProfileWriter } from '../core/profile-write.ts'
 import { PROFILE_REVIEW_META_KEY, runProfileReview, type ProfileReviewLlm } from '../core/profile-review.ts'
-import { autoStageGlobalCandidates, type AutoStageLlm } from '../core/global-autostage.ts'
 import type { VectorBackfillOutcome } from '../core/vector-backfill.ts'
 import { memorySample } from '../core/maintenance.ts'
 import { runRetrospectiveTick, type RetrospectiveLlm } from '../core/retrospective.ts'
@@ -648,80 +647,6 @@ export function buildReviewUserMemoriesHandler(deps: DreamHandlerDeps): DreamTas
   }
 }
 
-/** `auto-stage-global`: promote memories that recur across projects into the machine domain. */
-export function buildAutoStageHandler(deps: DreamHandlerDeps): DreamTaskHandler {
-  return async (context): Promise<DreamTaskResult> => {
-    const seam = deps.housekeeping
-    if (seam === undefined || seam.writer === undefined || seam.llm === undefined) {
-      return { status: 'skipped', summary: 'no memory corpus or no llm seam in this build' }
-    }
-    // Fail-closed: no route means NOTHING is staged. A memory that stays at
-    // project level is recoverable; one staged into the wrong domain is not
-    // obviously so.
-    const route = seam.route?.()
-    if (route === undefined) return { status: 'skipped', summary: 'no route to classify with', retryInMs: PRECONDITION_RETRY_MS }
-    if (seam.autoStageEnabled !== undefined && !seam.autoStageEnabled()) {
-      return { status: 'skipped', summary: 'auto-staging is switched off' }
-    }
-    const outcome = await autoStageGlobalCandidates({
-      store: seam.stores,
-      corpusDbPath: seam.writer.dbPath,
-      // One tick per project; without this every tick scans the same pool.
-      projectPath: context.projectPath,
-      now: context.now,
-      llm: seam.llm as unknown as AutoStageLlm,
-      route,
-      ...seam.domainWriter === undefined ? {} : { writer: seam.domainWriter },
-    })
-    const publishedCount = outcome.published.length
-    const refusedCount = outcome.refused.length
-    // WHY each row was refused, counted rather than dropped.
-    //
-    // Measured 2026-11-28: 319 runs, 2197 rows examined, 0 changed, and every
-    // summary said only "nothing staged" — the reason satellite was computed and
-    // thrown away. That is the same shape as the `hardReason` gap: the decision
-    // happened, the number survived, the cause did not. Without it nobody could
-    // tell "the pool is correctly empty" from "every row is being misjudged", and
-    // the lane spent 2871 classifier calls to answer neither.
-    const refusalCounts = new Map<string, number>()
-    for (const item of outcome.skipped) {
-      refusalCounts.set(item.reason, (refusalCounts.get(item.reason) ?? 0) + 1)
-    }
-    const reasons = [...refusalCounts.entries()]
-      .sort((left, right) => right[1] - left[1])
-      .map(([reason, count]) => `${reason} ${String(count)}`)
-      .join(', ')
-    return {
-      status: 'ok',
-      itemsProcessed: outcome.staged.length + outcome.skipped.length,
-      // Publishing is the change that matters: a staged candidate sitting in a
-      // pool changes nothing visible until it lands. Counting only `staged`
-      // made this lane look idle on a night when rows did reach the domain.
-      itemsChanged: publishedCount,
-      // `itemsChanged` counts PUBLISHED rows, not staged ones. A pass that stages
-      // three candidates and publishes none reports 0 changed and 3 processed,
-      // which reads as "three rejections" — the difference matters when reading
-      // a night's log.
-      ...{},
-      tokensUsed: 0,
-      summary: outcome.staged.length === 0
-        ? `nothing staged${outcome.reason === undefined ? '' : ` (${outcome.reason})`}`
-          + (reasons === '' ? '' : ` — refused: ${reasons}`)
-          // ALWAYS reported, not only when it differs. An earlier version showed
-          // this only when scanned > examined, which cannot distinguish "the scan
-          // returned three" from "the scan returned seven and the loop stopped at
-          // three" — and on 2026-11-28 a project with seven candidates reported
-          // three examined with no bracket either way, so the ambiguity stayed.
-          + ` [scanned ${String(outcome.scanned)}, examined ${String(outcome.staged.length + outcome.skipped.length)}]`
-        : `staged ${String(outcome.staged.length)}, published ${String(publishedCount)}, `
-          + `refused ${String(refusedCount)}, skipped ${String(outcome.skipped.length)}`
-          + (reasons === '' ? '' : ` (${reasons})`)
-          + (outcome.staged.length === 0 ? '' : ` · staged ${String(outcome.staged.length)}`)
-          + (refusedCount === 0 ? '' : ` — refusals stay pending for review_global`),
-    }
-  }
-}
-
 /** `backfill-vectors`: fill the semantic index for memories that have no vector yet. */
 export function buildBackfillVectorsHandler(deps: DreamHandlerDeps): DreamTaskHandler {
   return async (context): Promise<DreamTaskResult> => {
@@ -856,7 +781,6 @@ export function buildDreamHandlers(deps: DreamHandlerDeps): Record<string, Dream
     retrospective: buildRetrospectiveHandler(deps),
     'evaluate-smart-notes': buildEvaluateSmartNotesHandler(deps),
     'review-user-memories': buildReviewUserMemoriesHandler(deps),
-    'auto-stage-global': buildAutoStageHandler(deps),
     'backfill-vectors': buildBackfillVectorsHandler(deps),
     'index-commits': buildIndexCommitsHandler(deps),
     'prune-journal': buildPruneJournalHandler(deps),

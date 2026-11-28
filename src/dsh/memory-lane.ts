@@ -181,6 +181,7 @@ export function makeDomainResolver(
     if (stores.listDomains().every(domain => !domain.enabled)) return undefined
     return domains.map(domain => ({
       identity: domain.identity,
+      members: domain.members,
       shareCategories: stores.getDomain(domain.domainId)?.shareCategories ?? [],
       kind: domain.kind,
     }))
