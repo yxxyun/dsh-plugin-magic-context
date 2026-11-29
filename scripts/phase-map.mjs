@@ -42,6 +42,9 @@ const PHASE_BASE = [
   // The mapper's one dangerous claim: a row with no extractable path becomes
   // file-independent, which is stronger than "nothing found".
   'tests/map-memories.spec.ts',
+  // The gate that brings a byte-identical memory back when its CODE changed:
+  // commit-after-verification, uncommitted edit, deletion, never-verified.
+  'tests/verify-gate.spec.ts',
   'tests/protected-tail.spec.ts',
   'tests/historian-failure.spec.ts',
   'tests/user-facing-codes.spec.ts',
