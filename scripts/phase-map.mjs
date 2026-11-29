@@ -82,6 +82,9 @@ const PHASE_BASE = [
   // (#2297: deleting four guidance lines left the suite green), and the budget
   // sentence is exactly what a refactor drops while still compiling.
   'tests/compress-cues-prompt.spec.ts',
+  // The over-budget verdict: it rejected 30/30 in one run and 0/30 in the next, so
+  // it is pinned against both directions and against codepoint counting.
+  'tests/compress-cues-budget.spec.ts',
   // Where the mural block sits in m[0]: after project-memory, its own block, and
   // never in m[1].
   'tests/mural-block.spec.ts',
