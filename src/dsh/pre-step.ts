@@ -574,6 +574,13 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
           limit: policy.memoryLimit,
           now: Date.now(),
         })
+        // Computed once, BEFORE the log, so the log can report it.
+        //
+        // The `<mural>` block spent several rounds being invisible: the cues existed
+        // in the database, the renderer could draw them, and the only way to find out
+        // whether a given pass included the block was to read the frozen m[0] — which
+        // is not stored anywhere. One number in this line ends that.
+        const mural = muralCuesFor(memoryWriter, memoryIdentity, memories)
         if (memories !== undefined && (memories.lines.length > 0 || memories.newLines.length > 0)) {          journal?.info(
             'memory-recall',
             `recalled ${String(memories.rows.length)} project memories into m[0]`
@@ -588,6 +595,9 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
               maxMemoryId: memories.currentMaxMemoryId,
               domains: memories.domains,
               members: memories.members?.length,
+              // 0 means the recalled set carried no fresh cue, which is a different
+              // problem from the block not being wired.
+              muralCues: mural.muralCues?.length ?? 0,
               projects: [...new Set(memories.rows.map(row => row.projectPath.slice(0, 24)))],
             },
             sessionId,
@@ -681,7 +691,7 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
                 // were never connected, so the block could not appear. The task
                 // looked healthy in the journal precisely because its output went
                 // nowhere.
-                ...muralCuesFor(memoryWriter, memoryIdentity, memories),
+                ...mural,
               },
             },
           ...profile === undefined ? {} : { profile },
