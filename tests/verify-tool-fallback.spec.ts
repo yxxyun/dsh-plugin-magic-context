@@ -83,12 +83,15 @@ describe('the tool-mode fallback', () => {
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 
-  it('does not retry when the tool loop answered in the wrong shape', async () => {
+  it('falls back to pasted evidence even when the tool loop answered in the wrong shape', async () => {
     const dir = project()
     try {
       const seen = { verified: [] as number[], prompts: 0 }
-      // Text present but no manifest: this is a prompt problem, not a budget one,
-      // and repeating the same request at higher cost would fail the same way.
+      // Text present but no manifest. This used to be treated as "a prompt problem,
+      // so retrying at higher cost fails the same way" — but the two prompts are not
+      // the same request: paste mode hands the model the file text it never managed
+      // to read. Measured 2026-11-29, the tool lane applied NOTHING for six runs
+      // while a paste retry would have verified the batch.
       const wrongShape = {
         stream() {
           seen.prompts += 1
@@ -109,7 +112,8 @@ describe('the tool-mode fallback', () => {
         journal: silentJournal(),
         now: () => 2_000,
       })
-      expect(seen.prompts).toBe(1)
+      // Two calls: the tool attempt, then the paste attempt.
+      expect(seen.prompts).toBe(2)
       expect(outcome.reason).toBe('parse-failed')
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
@@ -150,6 +154,41 @@ describe('the tool-mode fallback', () => {
       expect(seen.prompts).toBe(1)
       expect(outcome.reason).toBeUndefined()
       expect(seen.verified).toEqual([1])
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  it('falls back when the loop hits its step ceiling instead of answering', async () => {
+    const dir = project()
+    try {
+      const seen = { verified: [] as number[], prompts: 0 }
+      // A truncated investigation is the likely real failure: the model keeps
+      // calling tools and never commits to a verdict. The old fallback matched only
+      // the "no answer" wording, so this case applied nothing at all.
+      const truncating = {
+        stream() {
+          seen.prompts += 1
+          return (async function* () {
+            yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+            yield { type: 'tool-call-delta', index: 0, id: 'c1', name: 'glob', argumentsDelta: '{"pattern":"x"}' }
+            yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'c1', name: 'glob', arguments: '{"pattern":"x"}' } }
+          })()
+        },
+      }
+      const outcome = await runVerifyTick({
+        writer: writer(seen),
+        identity: ID,
+        projectRoot: join(dir, 'p'),
+        llm: truncating as never,
+        tools,
+        route: ROUTE,
+        sessionId: 's',
+        journal: silentJournal(),
+        now: () => 2_000,
+      })
+      // The loop and the paste retry both run, so the batch still gets a verdict
+      // attempt rather than being silently dropped.
+      expect(seen.prompts).toBeGreaterThan(1)
+      expect(outcome.reason).toBeDefined()
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 })

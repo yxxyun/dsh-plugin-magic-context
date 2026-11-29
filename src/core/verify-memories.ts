@@ -747,13 +747,28 @@ export async function runVerifyTick(deps: VerifyDeps): Promise<VerifyOutcome> {
   let call = deps.tools === undefined
     ? await collectText(deps, prompt)
     : await collectTextWithTools(deps, prompt)
-  if (deps.tools !== undefined && !call.ok && call.why.includes('no answer')) {
+  // Fall back whenever the tool attempt produced nothing usable — not only when it
+  // reported "no answer".
+  //
+  // The old condition matched one `why` string, so these all skipped the fallback
+  // and applied nothing:
+  //   "hit the N-step ceiling while still calling tools"  (a real failure mode)
+  //   "requested but no tools or route"                   (a mount problem)
+  //   any provider error surfacing through the loop
+  // A tool run that yields no verdict is a tool run that verified nothing, and the
+  // paste path is known to work: paying its token cost beats applying nothing.
+  const toolProducedNothing = deps.tools !== undefined
+    && (!call.ok || parseVerdicts(call.text).length === 0)
+  if (toolProducedNothing) {
+    const reason = call.ok ? 'manifest unparsable' : call.why
+    // `blocksWithEvidence` was built during the same filesystem pass, so this retry
+    // re-reads nothing.
     const fallbackPrompt = VERIFY_INSTRUCTION
       + `\n\nProject identity: ${identity}`
       + `\nProject root: ${deps.projectRoot}`
       + `\nMemories (${String(citing.length)}):\n`
       + blocksWithEvidence.join('\n')
-    deps.journal.info('dream-verify', `verify: tool mode gave no answer (${call.why}); falling back to pasted evidence`)
+    deps.journal.info('dream-verify', `verify: tool mode produced nothing (${reason}); falling back to pasted evidence`)
     call = await collectText(deps, fallbackPrompt)
   }
   if (!call.ok) {
