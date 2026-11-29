@@ -85,6 +85,9 @@ const PHASE_BASE = [
   // The over-budget verdict: it rejected 30/30 in one run and 0/30 in the next, so
   // it is pinned against both directions and against codepoint counting.
   'tests/compress-cues-budget.spec.ts',
+  // Zero characters is its own failure: reasoning can spend the whole output budget
+  // without contributing a single visible character.
+  'tests/compress-cues-answer.spec.ts',
   // Where the mural block sits in m[0]: after project-memory, its own block, and
   // never in m[1].
   'tests/mural-block.spec.ts',

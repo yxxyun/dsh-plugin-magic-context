@@ -78,11 +78,31 @@ export interface CompressCuesOutcome {
   readonly written: number
   /** Cues rejected for exceeding the budget or repeating the id. */
   readonly rejected: number
-  readonly reason?: 'writer-unavailable' | 'read-only' | 'no-route' | 'empty-pool' | 'llm-failed' | 'parse-failed'
+  readonly reason?:
+    | 'writer-unavailable' | 'read-only' | 'no-route' | 'empty-pool' | 'llm-failed' | 'parse-failed'
+    /**
+     * The model was asked and produced no text at all.
+     *
+     * Distinct from `parse-failed` because the remedy differs: an empty answer means
+     * the output budget went somewhere else (reasoning), while a malformed manifest
+     * means the prompt produced the wrong shape.
+     */
+    | 'empty-answer'
 }
 
 const DEFAULT_BATCH = 30
-const MAX_TOKENS = 4_000
+/**
+ * Output budget for one batch.
+ *
+ * 4000 was too small, and the failure it produced was invisible: the model spends
+ * budget on `reasoning-delta` events before writing a single `text-delta`, and only
+ * the latter is accumulated. Measured 2026-11-29 19:06: the lane reported
+ * `parse-failed` with `answerChars: 0` — the model answered nothing at all, because
+ * 30 cues over a dense grammar is comfortably more than 4000 tokens of thinking.
+ *
+ * 16000 leaves room for that reasoning plus ~1500 tokens of manifest.
+ */
+const MAX_TOKENS = 16_000
 const DEFAULT_TIMEOUT_MS = 90_000
 
 /**
@@ -209,6 +229,7 @@ export async function runCompressCuesTick(deps: CompressCuesDeps): Promise<Compr
     + `\n\n### Memory pool to compress\n${due.map(renderPoolLine).join('\n\n')}`
 
   let text = ''
+  let reasoningChars = 0
   try {
     const deadline = new AbortController()
     const timer = setTimeout(() => deadline.abort(), deps.timeoutMs ?? DEFAULT_TIMEOUT_MS)
@@ -222,6 +243,11 @@ export async function runCompressCuesTick(deps: CompressCuesDeps): Promise<Compr
       })) {
         const event = raw as { type?: unknown; text?: unknown }
         if (event.type === 'text-delta' && typeof event.text === 'string') text += event.text
+        // Counted, not accumulated. A run that reasons for thousands of tokens and
+        // then stops has produced no answer, and without this number the journal could
+        // not tell it apart from a model that returned a fenced or truncated manifest
+        // — all three used to read as `parse-failed`.
+        else if (event.type === 'reasoning-delta' && typeof event.text === 'string') reasoningChars += event.text.length
       }
     } finally {
       clearTimeout(timer)
@@ -240,16 +266,28 @@ export async function runCompressCuesTick(deps: CompressCuesDeps): Promise<Compr
     // no manifest at all. "no complete <cues> manifest" cannot tell a truncated
     // answer from a fenced one from a model that narrated instead, and those need
     // different fixes. `answerHead` is the evidence that decides which.
-    deps.journal?.warn('dream-compress-cues', 'compress-cues: no complete <cues> manifest, nothing applied', {
+    // An empty answer is its own failure, not a parse failure: the model was asked,
+    // consumed budget, and produced nothing. Measured 2026-11-29 19:06 — 0 answer
+    // chars with 30 cues in the prompt — which is the signature of the token budget
+    // being spent on reasoning before any visible output.
+    deps.journal?.warn(
+      'dream-compress-cues',
+      text.length === 0
+        ? 'compress-cues: the model returned no text at all, nothing applied'
+        : 'compress-cues: no complete <cues> manifest, nothing applied',
+      {
       batch: due.length,
       answerChars: text.length,
+      reasoningChars,
       answerHead: text.slice(0, 500),
       tail: text.slice(-200),
       hasOpenTag: text.includes('<cues>'),
       hasCloseTag: text.includes('</cues>'),
       hasFence: text.includes('```'),
-    })
-    return { ...base, pool: pool.length, scanned: due.length, reason: 'parse-failed' }
+      maxTokens: MAX_TOKENS,
+      },
+    )
+    return { ...base, pool: pool.length, scanned: due.length, reason: text.length === 0 ? 'empty-answer' : 'parse-failed' }
   }
 
   const byId = new Map(due.map(row => [row.id, row]))
