@@ -160,9 +160,35 @@ export function assessCurateMutationSafety(args: {
     }
     const originalChars = memory.content.trim().length
     const replacementChars = args.replacementContent?.trim().length ?? 0
+    // A merge with no text at all is never a consolidation, whatever survives it.
+    //
+    // Checked BEFORE the successor exemption below: an empty replacement is the
+    // extreme case of content loss, and exempting it because a successor exists
+    // would let a model that forgot `content` silently archive a row. The successor
+    // holds the FOLDED text, not the text this decision failed to write.
+    if (replacementChars === 0) {
+      return {
+        memoryId: memory.id,
+        verdict,
+        reason: 'content-loss',
+        originalChars,
+        replacementChars,
+      }
+    }
     // Half is the line: a rewrite that keeps most of the text is a tightening,
     // one that keeps less than half is a replacement wearing a merge's clothes.
-    if (replacementChars * 2 < originalChars) {
+    //
+    // EXCEPT when the fold has a surviving successor — then the text was not lost,
+    // it moved. Upstream states the exemption in the same condition
+    // (`curate-memory-safety.ts:108`: `&& !isSurvivingConsolidationTarget(...)`),
+    // and without it this rule forbids exactly what `curate` exists to do: folding
+    // twelve overlapping rows into one always lands under half the original text,
+    // so every real consolidation was refused. Measured 2026-11-29: a week of
+    // `curate` runs reported `0 merge, 0 archive, 3 keep`.
+    //
+    // The successor was already validated above (the `merge` branch returns early
+    // when it is not surviving), so reaching here means the fold target is live.
+    if (replacementChars * 2 < originalChars && !isSurvivingSuccessor(memory, successor, args.now)) {
       return {
         memoryId: memory.id,
         verdict,

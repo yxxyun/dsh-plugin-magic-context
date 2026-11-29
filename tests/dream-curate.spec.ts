@@ -100,6 +100,8 @@ function insertMemory(input: {
   category?: string
   /** Angle in radians: equal angles → similarity 1. */
   angle: number
+  /** Defaults to `active`; a test that needs a retired row passes its own. */
+  status?: string
 }): void {
   const { DatabaseSync } = require('node:sqlite') as typeof import('node:sqlite')
   const db = new DatabaseSync(join(dir, 'memories.db'))
@@ -108,10 +110,11 @@ function insertMemory(input: {
        id, project_path, category, content, normalized_hash, importance, scope, shareable,
        source_type, seen_count, retrieval_count, first_seen_at, created_at, updated_at,
        last_seen_at, status, verification_status, verified_at
-     ) VALUES(?, ?, ?, ?, ?, 60, 'project', 0, 'historian', 1, 0, ?, ?, ?, ?, 'active', 'verified', ?)`,
+     ) VALUES(?, ?, ?, ?, ?, 60, 'project', 0, 'historian', 1, 0, ?, ?, ?, ?, ?, 'verified', ?)`,
   ).run(
     input.id, IDENTITY, input.category ?? 'ARCHITECTURE', input.content,
-    `hash-${String(input.id)}`, NOW - 1000, NOW - 1000, NOW - 1000, NOW - 1000, NOW - 1000,
+    `hash-${String(input.id)}`, NOW - 1000, NOW - 1000, NOW - 1000, NOW - 1000,
+    input.status ?? 'active',
   )
   const vector = new Float32Array([Math.cos(input.angle), Math.sin(input.angle)])
   db.prepare('INSERT INTO memory_embeddings(memory_id, embedding, model_id) VALUES(?, ?, ?)')
@@ -292,15 +295,26 @@ describe('runCurateTick — the gate holds', () => {
     expect(stateOf(1)?.status).toBe('active')
   })
 
-  it('refuses a merge whose text loses most of the original', async () => {
+  it('allows a heavy merge when the kept row survives', async () => {
     insertMemory({ id: 1, content: 'The scheduler tick is five minutes and runs sequentially under a lease.', angle: 0 })
     insertMemory({ id: 2, content: 'Ticks take the memory lease first.', angle: 0.02 })
     const { llm } = fakeLlm(() => '{"decisions":[{"archiveId":1,"keepId":2,"action":"merge","content":"Tick 5m."}]}')
     const outcome = await runCurateTick({ ...baseDeps(), llm, dryRun: false })
-    expect(outcome.refused).toBe(1)
-    expect(outcome.decisions[0]?.refusal?.reason).toBe('content-loss')
-    expect(stateOf(1)?.status).toBe('active')
+    // Upstream exempts this (`curate-memory-safety.ts:108`): the row being folded
+    // away has a live same-category successor, so the claim moved rather than
+    // vanished. Refusing it made every real consolidation impossible — measured
+    // 2026-11-29, a week of runs reported `0 merge, 0 archive, 3 keep`.
+    expect(outcome.refused).toBe(0)
+    expect(outcome.merged).toBe(1)
+    expect(stateOf(1)?.status).toBe('archived')
   })
+
+  // NOTE: "a merge whose fold target is not surviving" is NOT tested here, on
+  // purpose. The candidate pool only ever contains active rows, so a decision can
+  // never name a retired successor — `assessCurateMutationSafety` catches that case
+  // first (line 141) and `tests/curate-safety.spec.ts` covers it directly. Writing
+  // it as an integration test produced a passing-looking failure: the decision was
+  // dropped as `verdict-for-unoffered-pair` before the gate ever ran.
 
   it('drops a decision naming ids that were never offered', async () => {
     insertMemory({ id: 1, content: 'a fact one', angle: 0 })

@@ -157,7 +157,7 @@ describe('assessCurateMutationSafety — merge', () => {
     })).toBeNull()
   })
 
-  it('refuses a rewrite that loses most of the original', () => {
+  it('allows a heavy rewrite when the fold has a surviving successor', () => {
     const refusal = assessCurateMutationSafety({
       memory: row({ id: 1, content: 'The scheduler tick is five minutes and runs sequentially with a lease.' }),
       verdict: 'merge',
@@ -165,8 +165,24 @@ describe('assessCurateMutationSafety — merge', () => {
       successor: row({ id: 2, content: 'other' }),
       now: NOW,
     })
-    expect(refusal?.reason).toBe('content-loss')
-    expect(refusal?.originalChars).toBeGreaterThan(refusal?.replacementChars ?? 0)
+    // Upstream exempts this case (`curate-memory-safety.ts:108`): the text was not
+    // lost, it moved into the successor. Without the exemption every real fold is
+    // refused, because twelve rows compressed into one always land under half —
+    // measured 2026-11-29, a week of runs said `0 merge, 0 archive, 3 keep`.
+    expect(refusal).toBeNull()
+  })
+
+  it('refuses a heavy rewrite when the successor is NOT surviving', () => {
+    const refusal = assessCurateMutationSafety({
+      memory: row({ id: 1, content: 'The scheduler tick is five minutes and runs sequentially with a lease.' }),
+      verdict: 'merge',
+      replacementContent: 'Tick is 5m.',
+      // A retired successor means nothing holds the original claim any more, so
+      // the rewrite really would lose it.
+      successor: row({ id: 2, content: 'other', status: 'archived' }),
+      now: NOW,
+    })
+    expect(refusal?.reason).toBe('missing-active-same-category-successor')
   })
 
   it('refuses a merge with no successor', () => {
