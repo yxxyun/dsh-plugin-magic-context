@@ -172,4 +172,56 @@ describe('matching results to calls', () => {
     expect(outcomes.map(outcome => outcome.text)).toEqual(['content of read', 'content of glob'])
     expect(outcomes.every(outcome => !outcome.isError)).toBe(true)
   })
+
+  it('reads the host’s nested envelope, which is what it actually returns', async () => {
+    // `dsh-tools/lib/pipeline.js:218`:
+    //     this.results.push({ callId: block.id, result })
+    // Content is inside `result`, not beside it. Reading the top level found nothing and
+    // reported `chars: 0` for a tool that had returned a whole file.
+    const tools = hostToolsAsLoopTools(
+      {
+        definitions: () => DEFINITIONS,
+        get: (name: string) => DEFINITIONS.find(definition => definition.name === name),
+        async execute(input: { calls: ReadonlyArray<{ id: string; name: string }> }) {
+          return {
+            results: input.calls.map(call => ({
+              callId: call.id,
+              result: { content: [{ type: 'text', text: `content of ${call.name}` }] },
+            })),
+          }
+        },
+      } as never,
+      ['read', 'glob'],
+    )
+    const outcomes = await tools.execute(calls, new AbortController().signal)
+    expect(outcomes.map(outcome => outcome.text)).toEqual(['content of read', 'content of glob'])
+    expect(outcomes.every(outcome => !outcome.isError)).toBe(true)
+  })
+
+  it('finds the error flag inside the envelope', async () => {
+    const tools = hostToolsAsLoopTools(
+      {
+        definitions: () => DEFINITIONS,
+        get: (name: string) => DEFINITIONS.find(definition => definition.name === name),
+        async execute(input: { calls: ReadonlyArray<{ id: string; name: string }> }) {
+          return {
+            results: input.calls.map(call => ({
+              callId: call.id,
+              result: {
+                content: [{ type: 'text', text: 'no such file: src/a.ts' }],
+                isError: true,
+                error: { message: 'ENOENT' },
+              },
+            })),
+          }
+        },
+      } as never,
+      ['read', 'glob'],
+    )
+    const outcomes = await tools.execute(calls, new AbortController().signal)
+    // A failed tool with a readable message is NOT the same as a missing result: the
+    // model needs the message to correct itself.
+    expect(outcomes.every(outcome => outcome.isError)).toBe(true)
+    expect(outcomes[0]?.text).toBe('no such file: src/a.ts')
+  })
 })

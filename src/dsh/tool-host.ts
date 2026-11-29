@@ -76,6 +76,21 @@ export interface HostToolDefinition {
 export interface HostToolResult {
   readonly id?: string
   /**
+   * The payload, as `dsh-tools/lib/pipeline.js:218` actually returns it:
+   *
+   *     this.results.push({ callId: block.id, result })
+   *
+   * So each element is `{ callId, result: { content, isError, error } }` — the content is
+   * NESTED. Reading `content`/`isError` off the top level found nothing, which is the
+   * second half of why every call looked like it produced no result.
+   */
+  readonly result?: {
+    readonly content?: unknown
+    readonly text?: string
+    readonly isError?: boolean
+    readonly error?: unknown
+  }
+  /**
    * The host's own spelling of the same value.
    *
    * `dsh-tools/lib/pipeline.js:36` builds its per-call execution record as
@@ -136,7 +151,9 @@ export interface HostTools {
  * model an empty string for the other two, which looks like "the file is empty"
  * rather than "this adapter did not understand the result".
  */
-function textOf(result: HostToolResult): string {
+function textOf(outer: HostToolResult): string {
+  // Unwrap the host's envelope first; everything below reads the flat shape.
+  const result = outer.result ?? outer
   if (typeof result.text === 'string') return result.text
   const content = result.content
   if (typeof content === 'string') return content
@@ -306,11 +323,15 @@ export function hostToolsAsLoopTools(
         if (result === undefined) {
           return { id: call.id, name: call.name, text: `tool '${call.name}' returned no result`, isError: true }
         }
+        // `isError` and `error` live inside the envelope the host pushes
+        // (`pipeline.js:218`), so the top-level check missed both and a failed tool read
+        // as a successful one with empty text.
+        const payload = result.result ?? result
         return {
           id: call.id,
           name: call.name,
           text: textOf(result),
-          ...result.isError === true || result.error !== undefined ? { isError: true } : {},
+          ...payload.isError === true || payload.error !== undefined ? { isError: true } : {},
         }
       })
       return [...answered, ...refused]
