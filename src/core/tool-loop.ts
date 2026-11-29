@@ -176,6 +176,13 @@ export async function runToolLoop(request: ToolLoopRequest): Promise<ToolLoopOut
       calls.push({ name: call.name, isError: outcome?.isError === true || outcome === undefined })
       messages.push({
         role: 'tool',
+        // The id and the failure flag live on the MESSAGE, not on a content block:
+        // the host's `createToolResultMessage` puts them there and the adapter reads
+        // `msg.toolCallId` when it builds `tool_call_id`. A block-shaped id reaches
+        // the provider as `undefined` and the turn is rejected for answering a
+        // tool_use that has no result.
+        toolCallId: call.id,
+        ...outcome?.isError === true || outcome === undefined ? { isError: true } : {},
         content: [{
           type: 'tool-result',
           id: call.id,

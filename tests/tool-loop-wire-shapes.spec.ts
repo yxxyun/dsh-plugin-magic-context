@@ -153,4 +153,39 @@ describe('accumulate over the real adapter chunk shapes', () => {
     // The result message has to be pairable with the call, and pairing is by id.
     expect(host.executed).toHaveLength(1)
   })
+
+  it('carries the correlation id on the tool message, where the host reads it', async () => {
+    // The host's `createToolResultMessage` puts `toolCallId` on the MESSAGE
+    // (`dsh-llm/lib/types/message.js:88`) and the adapter builds `tool_call_id`
+    // from it (`dsh-opencode-go/lib/index.js:4076`). An id that lives only inside
+    // a content block reaches the provider as `undefined`, and the turn is
+    // rejected for answering a tool_use with no result.
+    const captured: Array<Record<string, unknown>> = []
+    const { llm } = scripted([])
+    const llmCapturing: ToolLoopLlm = {
+      stream(options) {
+        captured.push(...options.messages.map(message => message as unknown as Record<string, unknown>))
+        const step = captured.length
+        return (async function* () {
+          if (step === 1) {
+            yield* toolCallChunks(0, 'call-9', 'glob', '{"pattern":"x"}')
+            return
+          }
+          yield { type: 'text-delta', index: 0, text: 'done' }
+        })()
+      },
+    } as unknown as ToolLoopLlm
+    void llm
+    const host = recordingTools()
+    await runToolLoop({ llm: llmCapturing, tools: host.tools, route: ROUTE, messages: [{ role: 'user', content: [{ type: 'text', text: 'go' }] }], maxTokens: 100, maxSteps: 3 })
+
+    const resultMessage = captured.find(message => message.role === 'tool')
+    expect(resultMessage).toBeDefined()
+    expect(resultMessage?.toolCallId).toBe('call-9')
+    // And the assistant turn carries the call itself, so the pair is complete.
+    const assistantMessage = captured.find(message => message.role === 'assistant') as
+      | { content: Array<{ type: string; id?: string }> }
+      | undefined
+    expect(assistantMessage?.content.some(block => block.type === 'tool-call' && block.id === 'call-9')).toBe(true)
+  })
 })

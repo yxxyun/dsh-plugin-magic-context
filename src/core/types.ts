@@ -79,4 +79,17 @@ export interface LlmSeamBlock {
 export interface LlmSeamMessage {
   readonly role?: unknown
   readonly content: readonly LlmSeamBlock[]
+  /**
+   * `tool` messages only: the call this message answers.
+   *
+   * The host's `createToolResultMessage` puts the correlation id HERE, on the
+   * message, not on a content block (`dsh-llm/lib/types/message.js:88`), and the
+   * adapter reads it from here when it builds `tool_call_id`
+   * (`dsh-opencode-go/lib/index.js:4076`). A result block that carries the id
+   * inside `content` produces `tool_call_id: undefined` on the wire, and the
+   * provider then rejects a conversation whose tool_use has no matching result.
+   */
+  readonly toolCallId?: string
+  /** `tool` messages only: whether the call failed, on the message like the id. */
+  readonly isError?: boolean
 }
