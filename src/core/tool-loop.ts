@@ -120,6 +120,8 @@ export interface ToolLoopRequest {
     readonly eventTypes: readonly string[]
     readonly calls: number
     readonly textChars: number
+    /** The provider's own stop reason for this step (`stop`, `length`, `max-tokens`, …). */
+    readonly finishKind?: string
     /**
      * One entry per executed call: what it was, how much text came back, whether the
      * host flagged it.
@@ -212,13 +214,18 @@ export async function runToolLoop(request: ToolLoopRequest): Promise<ToolLoopOut
       ...request.sessionId === undefined ? {} : { sessionId: request.sessionId },
       signal,
     })
+    // Why the step's stream ended. `length`/`max-tokens` with no text is a budget
+    // exhaustion, not a model that declined — the same distinction that took several runs
+    // to establish for `compress-cues`, and it costs one extraction here.
+    let finishKind: string | undefined
     for await (const raw of stream) {
       // Record the shape before folding it. A type that `accumulate` ignores is
       // exactly the information a diagnosis needs, so the log cannot be derived
       // afterwards from the accumulator's own output.
       if (typeof raw === 'object' && raw !== null) {
-        const type = (raw as { type?: unknown }).type
-        if (typeof type === 'string') eventTypes.push(type)
+        const event = raw as { type?: unknown; reason?: { kind?: unknown } }
+        if (typeof event.type === 'string') eventTypes.push(event.type)
+        if (event.type === 'finish' && typeof event.reason?.kind === 'string') finishKind = event.reason.kind
       }
       accumulate(raw, collected, pending)
     }
@@ -227,6 +234,7 @@ export async function runToolLoop(request: ToolLoopRequest): Promise<ToolLoopOut
       eventTypes,
       calls: collected.calls.length,
       textChars: collected.text.length,
+      finishKind,
       // What the PREVIOUS step's calls returned, so a step that produces nothing can be
       // read against the evidence it just received.
       results: [...toolResults],

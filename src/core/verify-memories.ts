@@ -544,8 +544,13 @@ async function collectTextWithTools(
         deps.journal.info(
           'dream-verify',
           `verify[tool] step ${String(step.index)}: ${String(step.calls)} call(s), `
-            + `${String(step.textChars)} text chars, events [${step.eventTypes.join(' ')}]`,
-          { step: step.index, calls: step.calls, textChars: step.textChars, eventTypes: step.eventTypes },
+            + `${String(step.textChars)} text chars, events [${step.eventTypes.join(' ')}]`
+            + `${step.finishKind === undefined ? '' : ` finish=${step.finishKind}`}`,
+          {
+            step: step.index, calls: step.calls, textChars: step.textChars,
+            eventTypes: step.eventTypes,
+            ...step.finishKind === undefined ? {} : { finishKind: step.finishKind },
+          },
         )
       },
     })
