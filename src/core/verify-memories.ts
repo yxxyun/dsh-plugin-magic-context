@@ -204,6 +204,52 @@ interface Verdict {
 }
 
 /** Parse the verdict manifest, salvaging a truncated array like the sweep does. */
+/**
+ * Reparse a JSON string literal that the model escaped by hand.
+ *
+ * A model asked for JSON usually copies text verbatim, and this corpus is full of
+ * Windows paths: `C:\Users\yxx\.dsh\profiles`. In JSON `\U`, `\y`, `\.`, `\p` are
+ * invalid escapes, so the whole object fails to parse — and the salvage path
+ * below fails with it, because it calls `JSON.parse` on the same text.
+ *
+ * Measured 2026-11-29: `dir:af36666a8eb6` failed `verify` five times in a row
+ * (`proc 16`, `parse-failed`) starting the moment the change gate enlarged its
+ * pool from 4 rows to 16. Every one of those rows contains a `C:\` path.
+ *
+ * The repair is deliberately narrow: a backslash that starts no valid escape gets
+ * a second backslash, so the character survives as itself. Nothing is invented,
+ * nothing is dropped, and a genuinely malformed object still fails.
+ */
+export function repairBadJsonEscapes(text: string): string {
+  const valid = '"\\/bfnrtu'
+  let out = ''
+  let inString = false
+  let escaped = false
+  for (const char of text) {
+    if (inString) {
+      if (escaped) {
+        // The character after a backslash: if it cannot start an escape, the
+        // backslash was literal text the model meant to keep.
+        if (!valid.includes(char)) out += '\\'
+        out += char
+        escaped = false
+        continue
+      }
+      if (char === '\\') {
+        out += char
+        escaped = true
+        continue
+      }
+      if (char === '"') inString = false
+      out += char
+      continue
+    }
+    if (char === '"') inString = true
+    out += char
+  }
+  return out
+}
+
 export function parseVerdicts(text: string): Verdict[] {
   const start = text.indexOf('{')
   const end = text.lastIndexOf('}')
@@ -211,7 +257,7 @@ export function parseVerdicts(text: string): Verdict[] {
   const slice = text.slice(start, end + 1)
   let parsed: unknown
   try {
-    parsed = JSON.parse(slice)
+    parsed = JSON.parse(repairBadJsonEscapes(slice))
   } catch {
     const arrayStart = slice.indexOf('[')
     if (arrayStart < 0) return []
@@ -237,7 +283,7 @@ export function parseVerdicts(text: string): Verdict[] {
         depth -= 1
         if (depth === 0 && objectStart >= 0) {
           try {
-            salvaged.push(JSON.parse(inner.slice(objectStart, i + 1)))
+            salvaged.push(JSON.parse(repairBadJsonEscapes(inner.slice(objectStart, i + 1))))
           } catch {
             /* drop an incomplete tail */
           }

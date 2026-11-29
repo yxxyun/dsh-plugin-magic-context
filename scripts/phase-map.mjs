@@ -39,6 +39,9 @@ const PHASE_BASE = [
   // Tool mode's floor: an empty answer retries with pasted evidence; a
   // wrong-shaped one does not, because the same request fails the same way.
   'tests/verify-tool-fallback.spec.ts',
+  // The verdict parser against the corpus it runs on: unescaped Windows paths were
+  // failing every verify run on one project.
+  'tests/verify-parse-escapes.spec.ts',
   // The memory→files side table: the difference between "mapped as
   // file-independent" and "never mapped", and the incremental question.
   'tests/memory-mapping.spec.ts',
