@@ -113,4 +113,43 @@ describe('the tool-mode fallback', () => {
       expect(outcome.reason).toBe('parse-failed')
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
+
+  it('parses a tool-mode answer that copies a Windows path into the verdict', async () => {
+    const dir = project()
+    try {
+      const seen = { verified: [] as number[], prompts: 0 }
+      // The live tool-mode failure (2026-11-29 13:14:47) reported `manifest
+      // unparsable` with the same corpus that contains `C:\Users\...` paths. The
+      // loop hands its text to the SAME `parseVerdicts`, so the escaping defect
+      // hits tool mode too — the loop was never the problem.
+      const windowsPath = {
+        stream() {
+          seen.prompts += 1
+          return (async function* () {
+            yield {
+              type: 'text-delta',
+              index: 0,
+              text: '{"verdicts":[{"id":1,"verdict":"verified","reason":"C:\\Users\\yxx\\.dsh exists"}]}',
+            }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          })()
+        },
+      }
+      const outcome = await runVerifyTick({
+        writer: writer(seen),
+        identity: ID,
+        projectRoot: join(dir, 'p'),
+        llm: windowsPath as never,
+        tools,
+        route: ROUTE,
+        sessionId: 's',
+        journal: silentJournal(),
+        now: () => 2_000,
+      })
+      // No fallback: the first answer parses, so there is nothing to retry.
+      expect(seen.prompts).toBe(1)
+      expect(outcome.reason).toBeUndefined()
+      expect(seen.verified).toEqual([1])
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
 })
