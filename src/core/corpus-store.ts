@@ -202,10 +202,54 @@ const SCHEMA_DDL = `
  * is never touched — an operator-pointed legacy store keeps its shape and
  * the fence keeps guarding it.
  */
+/**
+ * Bring an existing corpus up to the current version.
+ *
+ * `SCHEMA_DDL` describes a FRESH corpus and is only executed when the file is
+ * new or empty. Every later addition therefore needs its own step here, and
+ * forgetting one is silent: the DDL and the code disagree, the new table or
+ * column simply does not exist, and the feature that needs it reports zero
+ * results rather than an error.
+ *
+ * Measured 2026-11-29: `memory_verifications` was added to the DDL and the
+ * version bumped to 96, but `ensureOwnCorpusStore` returned `exists` for the live
+ * 44 MB corpus before reaching it. `map-memories` then reported `mapped 0` on
+ * three projects — no error anywhere, because `recordMemoryMapping` guards on the
+ * table's existence and quietly returns 0.
+ *
+ * Every step is idempotent (`IF NOT EXISTS`), so re-running is safe and a corpus
+ * that already has the shape is left untouched.
+ */
+const CORPUS_MIGRATIONS: readonly { version: number; name: string; up: (db: DatabaseSync) => void }[] = [
+  {
+    version: 96,
+    name: 'memory_verifications: the memory-to-files mapping table',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS memory_verifications (
+          memory_id    INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+          file_path    TEXT NOT NULL,
+          verified_at  INTEGER NOT NULL,
+          mapped_at    INTEGER NOT NULL DEFAULT 0,
+          mapping_origin TEXT NOT NULL DEFAULT 'mapper',
+          PRIMARY KEY (memory_id, file_path)
+        );
+        CREATE INDEX IF NOT EXISTS idx_memory_verifications_memory ON memory_verifications(memory_id);
+      `)
+    },
+  },
+]
+
 export function ensureOwnCorpusStore(dbPath: string): { outcome: CorpusBootstrapOutcome; detail?: string } {
   try {
     const existed = existsSync(dbPath)
-    if (existed && statSync(dbPath).size > 0) return { outcome: 'exists' }
+    if (existed && statSync(dbPath).size > 0) {
+      // An existing corpus still needs whatever landed since it was created.
+      const migrated = migrateOwnCorpus(dbPath)
+      return migrated.length === 0
+        ? { outcome: 'exists' }
+        : { outcome: 'exists', detail: `migrated to v${String(CORPUS_SCHEMA_VERSION)}: ${migrated.join(', ')}` }
+    }
     mkdirSync(dirname(dbPath), { recursive: true })
     const db = new DatabaseSync(dbPath)
     try {
@@ -222,4 +266,36 @@ export function ensureOwnCorpusStore(dbPath: string): { outcome: CorpusBootstrap
   } catch (error) {
     return { outcome: 'failed', detail: error instanceof Error ? error.message : String(error) }
   }
+}
+
+/**
+ * Apply the pending steps, returning the names of those that ran.
+ *
+ * A corpus whose `schema_migrations` cannot be read is left alone: guessing at a
+ * schema this adapter did not create is how a writer damages a database it only
+ * meant to read.
+ */
+function migrateOwnCorpus(dbPath: string): string[] {
+  const applied: string[] = []
+  let db: DatabaseSync | undefined
+  try {
+    db = new DatabaseSync(dbPath)
+    const row = db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as
+      | { version: number | null }
+      | undefined
+    const current = row?.version ?? CORPUS_SCHEMA_VERSION
+    if (current >= CORPUS_SCHEMA_VERSION) return applied
+    for (const step of CORPUS_MIGRATIONS) {
+      if (step.version <= current) continue
+      step.up(db)
+      db.prepare('INSERT INTO schema_migrations(version, name, applied_at) VALUES(?, ?, ?)')
+        .run(step.version, step.name, Date.now())
+      applied.push(`v${String(step.version)}`)
+    }
+  } catch {
+    return applied
+  } finally {
+    db?.close()
+  }
+  return applied
 }

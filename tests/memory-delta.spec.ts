@@ -9,6 +9,7 @@
  * composed baseline; layer 4 the adapter store + migration; layer 5 drives the
  * real management pass over a fake session surface.
  */
+import { CORPUS_SCHEMA_VERSION } from '../src/core/corpus-store.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -609,8 +610,10 @@ describe('memory bridge: the mutation cursor (read-only)', () => {
     const bridge = openMemoryBridge({ dbPath: snapshot, logger: captureLogger() })
     try {
       expect(bridge.status.ok).toBe(true)
-      // The own corpus stamps its own lineage marker (v95).
-      expect(bridge.status.schemaVersion).toBe(95)
+      // The own corpus stamps its own lineage marker, now v96 (the
+      // memory_verifications migration). Read from the constant so a future bump
+      // fails in one place instead of at every assertion that names a number.
+      expect(bridge.status.schemaVersion).toBe(CORPUS_SCHEMA_VERSION)
       // `project` is already a resolved identity (`git:`/`dir:`), as MC requires.
       expect(project).toMatch(/^(git|dir):/)
       const result = bridge.mutations({ project, afterId: 0, now: Date.now() })!

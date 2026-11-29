@@ -70,6 +70,9 @@ const PHASE_BASE = [
   // maintain-docs: propose-never-edit, base-hash dedupe, and the two "nothing to
   // do" outcomes that must be named rather than passed silently.
   'tests/maintain-docs.spec.ts',
+  // An existing corpus must still receive new tables: the DDL only describes a
+  // fresh one, and forgetting the migration is silent.
+  'tests/corpus-migration.spec.ts',
   'tests/protected-tail.spec.ts',
   'tests/historian-failure.spec.ts',
   'tests/user-facing-codes.spec.ts',
