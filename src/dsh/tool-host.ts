@@ -22,12 +22,46 @@
 
 import type { ToolCallOutcome, ToolCallRequest, ToolLoopTools } from '../core/tool-loop.ts'
 
-/** Read-only tools a maintenance task may use, by the names DSH registers. */
+/**
+ * Read-only tools a maintenance task may use, by capability.
+ *
+ * A bare name list was wrong, and it cost six restarts to see. Measured
+ * 2026-11-29: `dream tools: global view has 21 definition(s), 0 usable []` — the
+ * global view held no `read`, `grep` or `glob`, so `schemas()` returned nothing and
+ * `runToolLoop` omitted `tools` from the request entirely. The model was never
+ * offered a tool; that is why every run answered in prose, and why three genuine
+ * fixes to the chunk shapes changed nothing.
+ *
+ * The cause is `dsh-ops`: its `hide-official` row republishes the host's
+ * filesystem tools behind a prefix and denies the originals
+ * (`RAW_OFFICIAL_REPLACEMENTS` maps `read` to `inspect_local_file`, and
+ * `publicToolName` prepends `ops_`). The tools are present under other names.
+ *
+ * Both families are listed, OEM first: a host without the OPS bundle resolves the
+ * original names exactly as before, and this host resolves the republished ones.
+ */
 export const READ_ONLY_TOOL_NAMES = [
   'read',
   'grep',
   'glob',
+  // The `dsh-ops` republished equivalents, same order.
+  'ops_inspect_local_file',
+  'ops_grep',
+  'ops_glob',
 ] as const
+
+/**
+ * One entry per required ability; each is satisfiable by any of its names.
+ *
+ * Kept separate from the flat list because "the host offers grep" and "the host
+ * offers grep under an unexpected name" are different answers, and a lane that
+ * reports the first when it means the second is how this went unnoticed.
+ */
+export const READ_CAPABILITIES: readonly { readonly capability: string; readonly names: readonly string[] }[] = [
+  { capability: 'read', names: ['read', 'ops_inspect_local_file'] },
+  { capability: 'grep', names: ['grep', 'ops_grep'] },
+  { capability: 'glob', names: ['glob', 'ops_glob'] },
+]
 
 export type ReadOnlyToolName = (typeof READ_ONLY_TOOL_NAMES)[number]
 

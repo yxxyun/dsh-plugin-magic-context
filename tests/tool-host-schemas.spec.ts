@@ -64,7 +64,13 @@ describe('the schema report', () => {
       get: (name: string) => (name === 'read' ? { name: 'read' } : undefined),
     }
     hostToolsAsLoopTools(hostWithGet, undefined, report => probes.push([...report.probe])).schemas()
-    expect(probes[0]).toEqual(['read=present', 'grep=absent', 'glob=absent'])
+    // Six probes now: the OEM three and their `dsh-ops` republished counterparts.
+    // A host that republishes `read` as `ops_inspect_local_file` resolves the lane
+    // through the second family, and the probe is what tells the two apart.
+    expect(probes[0]).toEqual([
+      'read=present', 'grep=absent', 'glob=absent',
+      'ops_inspect_local_file=absent', 'ops_grep=absent', 'ops_glob=absent',
+    ])
   })
 
   it('omits the probe when the host has no get', () => {

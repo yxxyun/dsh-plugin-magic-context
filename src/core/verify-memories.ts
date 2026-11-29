@@ -174,17 +174,15 @@ const CONTENT_PREVIEW = 700
  * instruction that forbids extrapolation would forbid the read.
  */
 export const VERIFY_TOOL_INSTRUCTION = [
-  'You are auditing project memories for a coding agent. You have read-only tools: read, grep, glob.',
+  'You are auditing project memories for a coding agent. You have read-only tools for reading files, searching their contents, and matching paths — their exact names are on the tool definitions; use whichever of them does the job.',
   // The requirement is stated as a procedure with an observable first step,
   // because "use them" was not enough in practice.
   //
   // Measured 2026-11-29: four consecutive tool-mode runs emitted 92 text-delta
-  // chunks and ZERO tool-call chunks. The tools were offered (the global view
-  // holds them, and `runToolLoop` omits `tools` entirely when the schema list is
-  // empty — it was not empty), the model simply answered from the prompt. Naming
-  // a first step it has to perform is what turns an invitation into a task.
+  // chunks and ZERO tool-call chunks. Naming a first step it has to perform is what
+  // turns an invitation into a task.
   'PROCEDURE — follow it in order, and do not skip step 1:',
-  '  1. For each memory that cites a file, call read on that file (or glob/grep when the path is incomplete) and look at the result. Do this BEFORE deciding anything about that memory.',
+  '  1. For each memory that cites a file, read that file (or search for the path/identifier when it is incomplete) and look at the result. Do this BEFORE deciding anything about that memory.',
   '  2. Only then decide its verdict from what you saw.',
   'A verdict written without a tool call for a memory that cites a file is not acceptable: it is a guess wearing a verdict\'s clothes, and this lane exists precisely to replace guesses with reads.',
   'Each memory may cite files. Where it does, READ the cited file (or grep for the identifier it names) before judging it — a claim about a line of code is checkable, and guessing defeats the purpose.',

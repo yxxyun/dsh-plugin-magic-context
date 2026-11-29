@@ -45,7 +45,21 @@ describe('hostToolsAsLoopTools', () => {
     const loop = hostToolsAsLoopTools(host([
       def('read'), def('grep'), def('glob'), def('write'), def('edit'), def('bash'), def('web_search'),
     ]))
-    expect(loop.schemas().map(schema => schema.name)).toEqual([...READ_ONLY_TOOL_NAMES])
+    // The allowlist NAMES six tools (three OEM, three `dsh-ops` republished), but
+    // only the ones this host actually registers come back. Offering a schema for a
+    // tool the host does not have would make the model call a name that fails.
+    expect(loop.schemas().map(schema => schema.name)).toEqual(['read', 'grep', 'glob'])
+  })
+
+  it('accepts the dsh-ops republished names, so a restricted host still has a lane', () => {
+    // Measured 2026-11-29: `global view has 21 definition(s), 0 usable []` on a host
+    // where `dsh-ops` had denied `read`/`grep`/`glob` and republished them as
+    // `ops_inspect_local_file`/`ops_grep`/`ops_glob`. A name-only allowlist matched
+    // nothing, `schemas()` came back empty, and the request went out with no tools.
+    const loop = hostToolsAsLoopTools(host([
+      def('ops_inspect_local_file'), def('ops_grep'), def('ops_glob'), def('ops_bash'),
+    ]))
+    expect(loop.schemas().map(schema => schema.name)).toEqual(['ops_inspect_local_file', 'ops_grep', 'ops_glob'])
   })
 
   it('refuses an unlisted tool the model named, without calling the host', async () => {
