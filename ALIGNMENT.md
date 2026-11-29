@@ -217,26 +217,41 @@ DROP INDEX IF EXISTS idx_memory_chunks_model;
 跑法：`node scripts/gate-window-probe.mjs`（`PROBE_PROJECT` / `PROBE_REPO` 可覆盖）。
 脚本结束时把文件写回原内容，`git status` 保持干净。
 
-### `tool-loop` 只覆盖 2/5 条车道
+### `tool-loop` 上游是 7 条，本地覆盖 2 条
 
-上游对五个任务声明 `requiresTools + transport:"tool-loop"`。本地实际接线的只有：
+`task-registry.ts` 里 `requiresTools: true` 共 **7** 条（`grep -c` 实测），
+此前本文与项目记忆都写成「5 条」，且列表漏了 `map-memories` 与 `verify-broad` —— **记错了**。
 
-| 任务 | 上游 | 本地 | 依据 |
+| 任务 | 上游 | 上游 `toolLoopPurpose` | 本地 |
 |---|---|---|---|
-| `verify` | tool-loop | **tool-loop** | `dream-handlers.ts:507` 传入只读工具集 |
-| `verify-broad` | tool-loop | **tool-loop** | 与 `verify` 共用一个 handler |
-| `curate` | tool-loop | `host-evidence` | handler 不接 `tools` |
-| `retrospective` | tool-loop | `host-evidence` | 同上 |
-| `maintain-docs` | tool-loop | `single-shot` | 只读 `seam.docFiles` 预载的文档 |
-| `refresh-primers` | tool-loop | `single-shot` | 只有 `llm`，无 `tools` |
+| `map-memories` | tool-loop | 只读文件工具，定位每条记忆描述的代码 | `host-evidence` |
+| `verify` | tool-loop | 只读文件工具，按代码复核 | **tool-loop** |
+| `verify-broad` | tool-loop | 同上 | **tool-loop** |
+| `curate` | tool-loop | **`ctx_memory` 工具**，应用 merge/archive | `host-evidence` |
+| `retrospective` | tool-loop | 搜索工具，调查过去会话里的摩擦点 | `host-evidence` |
+| `maintain-docs` | tool-loop | 只读文件工具，调查文档修正 | `single-shot` |
+| `refresh-primers` | tool-loop | 只读调查工具，回答常驻问题 | `single-shot` |
 
-`DreamTaskTransport` 此前**没有 `tool-loop` 这个取值**，注册表连表达这个差异的能力
-都没有 —— 所以「已对齐」这句话在这一点上无法被验证。本轮补上了取值，
-并把真正在用工具循环的两条改成 `tool-loop`；其余三条保持现状并在此记录。
+判据是代码而不是措辞：`grep "tools:" src/dsh/dream-handlers.ts` 只命中 `verify` 一处接线点。
 
-判据（为什么 `verify` 算、其余不算）：`grep "tools:" src/dsh/dream-handlers.ts`
-只命中 `verify` 一处。**能否读到文件，取决于有没有把工具集交出去，而不是取决于
-prompt 里写了什么。**
+**为什么不接着把另外五条接上（2026-11-30 07:30 的判断）：**
+
+工具路径能调用、能读回正文（`ops_glob` 实测 4019 / 747 / 775 字符，`isError: false`），
+但**模型读完不产出答案** —— `verify[tool] step 1 … finish=error` 在 06:35 仍是最后一次记录。
+把另外五条接到同一条路径，只会把同一个失败复制五份：每轮多几次模型调用与文件读取，
+终态不变，因为兜底本来就是粘贴证据。
+
+而且三条车道的阻塞不在工具本身：
+
+- `maintain-docs` 报 `no-docs` —— 找不到文档，给它工具也查不到不存在的东西；
+- `refresh-primers` 报 `no-primers` —— 没有常驻问题，同理；
+- `curate` 上游要的是 `ctx_memory`（**会改状态**），与只读工具是两类；
+  本地「模型返 JSON、宿主应用」达到同样终态，接工具循环不增能力、只增风险面。
+
+`retrospective` 已在跑（`3 friction signals over 14639 journal rows`），它的需求是搜索工具，
+接上去要额外引入检索接口，是独立的一步。
+
+**使能条件是先让工具轮次能收尾（`finish=error`），而不是先把车道接满。**
 
 0. **精度样本重新积累中**。`estWireTokens` 从 2026-11-18 13:06 才开始写（此前同一个
    key 被赋予过三种含义，详见教训一节）。旧 key 下的真实读数已经很好：
