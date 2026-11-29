@@ -75,6 +75,9 @@ const PHASE_BASE = [
   // The mapper's one dangerous claim: a row with no extractable path becomes
   // file-independent, which is stronger than "nothing found".
   'tests/map-memories.spec.ts',
+  // The same fixed-window defect appeared three times. Source-level guard, mutation
+  // tested: putting `limit: 400` back turns two of these red, naming the file and line.
+  'tests/corpus-read-window.spec.ts',
   // The gate that brings a byte-identical memory back when its CODE changed:
   // commit-after-verification, uncommitted edit, deletion, never-verified.
   'tests/verify-gate.spec.ts',
