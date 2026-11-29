@@ -176,6 +176,8 @@ export function hostToolsAsLoopTools(
     readonly kept: readonly string[]
     /** `name=present` for each probed name, when the host exposes `get`. */
     readonly probe: readonly string[]
+    /** What the scope resolver produced: an agent id, or `none` for the global view. */
+    readonly scope: string
   }) => void,
 ): ToolLoopTools {
   const allow = new Set(allowed)
@@ -208,6 +210,11 @@ export function hostToolsAsLoopTools(
       // was never offered them and there was nothing to call. Ten runs of shape
       // debugging had assumed the opposite.
       onSchemas?.({
+        // Named so a reader can tell "the agent was not found" from "the agent's
+        // view is empty" without guessing which of the two failed.
+        scope: scope === undefined
+          ? 'none'
+          : String((scope as { id?: unknown }).id ?? typeof scope),
         available: all.map(definition => definition.name),
         kept: kept.map(definition => definition.name),
         // Absent `get` means the probe says nothing at all — reporting every name as

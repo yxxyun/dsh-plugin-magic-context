@@ -517,7 +517,14 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
           // the same set in every preset, and `execute` dispatches by name.
           () => {
             try {
-              const agents = (ctx as unknown as { agents?: { list?: () => readonly unknown[] } }).agents
+              // `ctx.get` rather than `ctx.agents`: this plugin injects
+              // `['tools', 'llm']` only, and a bare property read on a service it
+              // does not inject is `undefined`. That is exactly why the first
+              // attempt at this fix still reported `0 usable` — the accessor, not
+              // the idea, was wrong.
+              const agents = (ctx as unknown as {
+                get?: (name: string) => { list?: () => readonly unknown[] } | undefined
+              }).get?.('agents')
               return agents?.list?.()[0]
             } catch {
               return undefined
@@ -530,8 +537,8 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
               'boot',
               `dream tools: view has ${String(report.available.length)} definition(s), `
                 + `${String(report.kept.length)} usable [${report.kept.join(' ')}] `
-                + `probe [${report.probe.join(' ')}]`,
-              { available: report.available, kept: report.kept, probe: report.probe },
+                + `probe [${report.probe.join(' ')}] scope [${report.scope}]`,
+              { available: report.available, kept: report.kept, probe: report.probe, scope: report.scope },
             )
           },
         )
