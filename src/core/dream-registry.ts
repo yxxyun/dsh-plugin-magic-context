@@ -36,6 +36,10 @@ export const CANONICAL_DREAM_TASKS = [
   // "did a mapped file move", so a memory mapped to the WRONG file is invisible
   // there forever. This one ignores the mapping and walks the pool.
   'verify-broad',
+  // Compresses each memory into a mnemonic anchor for the mural block. Runs after
+  // classify (which sets importance, and importance picks the cue budget) and
+  // before the weekly broad verify.
+  'compress-cues',
   'curate',
   'retrospective',
   // Host-only: a smart note's check is a DECLARATIVE condition evaluated against
@@ -137,6 +141,14 @@ export const DREAM_TASK_CAPABILITIES: Record<DreamTaskName, DreamTaskCapability>
     modelRole: 're-check each memory against the files it cites, ignoring the change gate',
     mutatesMemories: true,
     tokenBudget: 200_000,
+  },
+  'compress-cues': {
+    transport: 'single-shot',
+    modelRole: 'compress each memory into a terse mnemonic anchor',
+    // Columns only: the cue cache is a render accelerator, not a fact, so no
+    // lease domain is needed for content that nothing else reads as truth.
+    mutatesMemories: false,
+    tokenBudget: 60_000,
   },
   curate: {
     transport: 'host-evidence',
@@ -260,6 +272,9 @@ export const DEFAULT_DREAM_SCHEDULES: Record<DreamTaskName, string> = {
   // Sunday 05:17, after the overnight batch and before the weekly retrospective.
   // Weekly, not hourly: a broad pass is the slow lane by design.
   'verify-broad': '17 5 * * 0',
+  // After classify (11 4) so importance — and therefore the budget — is settled,
+  // and well before the weekly broad verify.
+  'compress-cues': '43 4 * * *',
   // Saturday 03:37, ahead of the weekday batch and well clear of the Sunday
   // retrospective. It runs on a schedule now, but `curateDryRun` still defaults
   // to true — the schedule decides when a report is produced, and the config

@@ -397,6 +397,16 @@ export function renderBaseline(input: {
    */
   readonly memoryGroups?: readonly { readonly category: string; readonly lines: readonly string[] }[]
   /**
+   * Mnemonic cues for the mural block, already rendered as lines.
+   *
+   * Separate from `memoryGroups` on purpose: a cue is a recall anchor, not a
+   * restatement of the memory, and a reader given both needs to know which is
+   * which. Upstream renders this block from `memories.mural_cue` (an image in
+   * their build); here it is text, because the routed model may not accept
+   * images.
+   */
+  readonly muralCues?: readonly string[]
+  /**
    * Memories written AFTER the m[0] watermark (Magic Context's additive lane).
    * They render in the delta region, never in m[0]: a new memory must not
    * rebuild the cached prefix.
@@ -527,6 +537,15 @@ export function renderBaseline(input: {
     sections.push(['<project-memory>', ...body, '</project-memory>'].join('\n'))
   } else if (wantsM0 && input.memories.length > 0) {
     sections.push(['<project-memories>', ...input.memories, '</project-memories>'].join('\n'))
+  }
+  // The mural comes last in m[0], after project-memory — upstream's order
+  // (renderM0, inject-compartments.ts:2408-2442). It is deliberately separate
+  // from the memory block rather than folded into it: a cue is a RECALL anchor,
+  // not a restatement, and mixing the two would make the reader choose which of
+  // two descriptions of the same fact to trust.
+  const muralCues = input.muralCues ?? []
+  if (wantsM0 && muralCues.length > 0) {
+    sections.push(['<mural>', ...muralCues, '</mural>'].join('\n'))
   }
   // m[1] begins here: every section below is delta-shaped and may change without
   // touching a single byte of the sections above (the cache-prefix invariant).

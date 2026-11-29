@@ -27,6 +27,7 @@ import { runClassifyTick, type ClassifyLlm } from '../core/classify-memories.ts'
 import { runVerifyTick, type VerifyLlm } from '../core/verify-memories.ts'
 import type { ToolLoopTools } from '../core/tool-loop.ts'
 import { runMapMemoriesTick } from '../core/map-memories.ts'
+import { runCompressCuesTick, type CompressCuesLlm } from '../core/compress-cues.ts'
 import { runCurateTick, type CurateLlm } from '../core/curate-memories.ts'
 import { archiveExpiredMemories } from '../core/expire-memories.ts'
 import { runSmartNoteTick } from './smart-notes.ts'
@@ -719,6 +720,39 @@ export function buildMapMemoriesHandler(deps: DreamHandlerDeps): DreamTaskHandle
   }
 }
 
+/** `compress-cues`: one mnemonic anchor per memory, for the mural block. */
+export function buildCompressCuesHandler(deps: DreamHandlerDeps): DreamTaskHandler {
+  return async (context): Promise<DreamTaskResult> => {
+    const seam = deps.housekeeping
+    if (seam === undefined || seam.memoryWriter === undefined) {
+      return { status: 'skipped', summary: 'no memory corpus in this build' }
+    }
+    const route = seam.route?.()
+    if (route === undefined) return { status: 'skipped', summary: 'no llm route is known yet' }
+    if (seam.llm === undefined) return { status: 'skipped', summary: 'no llm in this build' }
+    const outcome = await runCompressCuesTick({
+      writer: seam.memoryWriter,
+      identity: context.projectPath,
+      llm: seam.llm as unknown as CompressCuesLlm,
+      route,
+      ...seam.journal === undefined ? {} : { journal: seam.journal },
+      now: () => context.now,
+    })
+    const failed = outcome.reason === 'llm-failed' || outcome.reason === 'parse-failed'
+    return {
+      status: failed ? 'failed' : 'ok',
+      itemsProcessed: outcome.scanned,
+      itemsChanged: outcome.written,
+      tokensUsed: 0,
+      summary: outcome.reason === undefined
+        ? `${String(outcome.written)} cues written, ${String(outcome.rejected)} over budget, `
+          + `${String(outcome.scanned)} of ${String(outcome.pool)} examined`
+        : `nothing written: ${outcome.reason}`,
+      ...failed ? { error: outcome.reason } : {},
+    }
+  }
+}
+
 /** `backfill-vectors`: fill the semantic index for memories that have no vector yet. */
 export function buildBackfillVectorsHandler(deps: DreamHandlerDeps): DreamTaskHandler {
   return async (context): Promise<DreamTaskResult> => {
@@ -851,6 +885,7 @@ export function buildDreamHandlers(deps: DreamHandlerDeps): Record<string, Dream
     'classify-memories': buildClassifyHandler(deps),
     verify: buildVerifyHandler(deps),
     'verify-broad': buildVerifyHandler(deps),
+    'compress-cues': buildCompressCuesHandler(deps),
     curate: buildCurateHandler(deps),
     retrospective: buildRetrospectiveHandler(deps),
     'evaluate-smart-notes': buildEvaluateSmartNotesHandler(deps),

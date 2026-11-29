@@ -489,6 +489,38 @@ export interface MemoryWriter {
   /** Remembered skip hashes for the given rows (content-hash keyed). */
   verifySkipHashes(identity: string, ids: readonly number[]): ReadonlyMap<number, string>
   /**
+   * The cached cue for each memory, keyed by id.
+   *
+   * `hash` is sha256 of the RAW content the cue was compressed from, so the
+   * caller can tell a current cue from one describing text that has since been
+   * edited — including edits normalization would erase.
+   */
+  muralCueState(identity: string, ids: readonly number[]): ReadonlyMap<number, {
+    readonly cue: string | null
+    readonly hash: string | null
+    readonly rejectionCount?: number
+  }>
+  /** Store a cue with the hash of the content it was compressed from. */
+  setMuralCue(input: {
+    identity: string
+    memoryId: number
+    cue: string
+    contentHash: string
+    now: number
+  }): void
+  /**
+   * Latch a cue that failed validation for its content.
+   *
+   * `contentHash` names the text that could not be compressed, so the latch
+   * releases when the memory is edited: a count alone would freeze the row
+   * against text it never saw.
+   */
+  recordCueRejection(input: {
+    identity: string
+    memoryId: number
+    contentHash: string
+  }): void
+  /**
    * Record which repository files back a memory.
    *
    * `verifiedAt: 0` means mapped-but-not-yet-checked, which is the state
@@ -999,6 +1031,9 @@ export function openMemoryWriter(options: MemoryWriterOptions): MemoryWriter {
       classifyMemories: () => 0,
       recordVerifySkip: () => undefined,
       verifySkipHashes: () => new Map<number, string>(),
+      muralCueState: () => new Map(),
+      setMuralCue: () => undefined,
+      recordCueRejection: () => undefined,
       recordMemoryMapping: () => 0,
       recordMemoryVerification: () => 0,
       memoryFileMappings: () => new Map<number, readonly string[]>(),
@@ -2000,6 +2035,63 @@ export function openMemoryWriter(options: MemoryWriterOptions): MemoryWriter {
        * verify run against it must degrade to "nothing mapped" rather than throw
        * inside a maintenance tick nobody is watching.
        */
+      /**
+       * The mural cue cache. Guarded on the column set because a corpus created
+       * before these columns existed must degrade to "no cues" rather than throw
+       * from inside a maintenance tick.
+       */
+      muralCueState: (identity, ids) => {
+        const out = new Map<number, { cue: string | null; hash: string | null; rejectionCount?: number }>()
+        if (ids.length === 0) return out
+        try {
+          const placeholders = ids.map(() => '?').join(',')
+          const rows = db.prepare(
+            'SELECT id, mural_cue, mural_cue_hash, COALESCE(mural_cue_rejection_count, 0) AS rejection_count'
+              + ` FROM memories WHERE project_path = ? AND id IN (${placeholders})`,
+          ).all(identity, ...ids) as Array<{
+            id: number
+            mural_cue: string | null
+            mural_cue_hash: string | null
+            rejection_count: number
+          }>
+          for (const row of rows) {
+            const count = Number(row.rejection_count)
+            out.set(Number(row.id), {
+              cue: row.mural_cue ?? null,
+              hash: row.mural_cue_hash ?? null,
+              ...count > 0 ? { rejectionCount: count } : {},
+            })
+          }
+        } catch (error) {
+          options.logger.warn(`magic-context memory: muralCueState failed: ${errText(error)}`)
+        }
+        return out
+      },
+      setMuralCue: ({ identity, memoryId, cue, contentHash, now }) => {
+        try {
+          // Column-only: the memory's content is not touched, so no mutation-log
+          // row and no epoch bump. A cue is a render cache, not a fact.
+          db.prepare(
+            'UPDATE memories SET mural_cue = ?, mural_cue_hash = ?, mural_cue_at = ?'
+              + ' WHERE project_path = ? AND id = ?',
+          ).run(cue, contentHash, now, identity, memoryId)
+        } catch (error) {
+          options.logger.warn(`magic-context memory: setMuralCue failed: ${errText(error)}`)
+        }
+      },
+      recordCueRejection: ({ identity, memoryId, contentHash }) => {
+        try {
+          // The hash is written alongside the count so the latch is scoped to the
+          // text that failed: an edit changes the hash and releases the row.
+          db.prepare(
+            'UPDATE memories SET mural_cue_rejection_count = COALESCE(mural_cue_rejection_count, 0) + 1,'
+              + ' mural_cue_hash = ?, mural_cue = NULL'
+              + ' WHERE project_path = ? AND id = ?',
+          ).run(contentHash, identity, memoryId)
+        } catch (error) {
+          options.logger.warn(`magic-context memory: recordCueRejection failed: ${errText(error)}`)
+        }
+      },
       recordMemoryMapping: ({ identity, memoryId, files, now, origin }) => {
         if (!tables.has('memory_verifications')) return 0
         try {

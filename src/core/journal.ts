@@ -105,6 +105,13 @@ export type JournalKind =
    *  independent did almost nothing for the verify pool, while 40 rows of real
    *  paths is the pool growing. */
   | 'dream-map-memories'
+  /** One `compress-cues` run: cues written versus rejected for overrunning the
+   *  per-importance budget.
+   *
+   *  Its own kind because a rejection is not an error: an over-budget cue means
+   *  the memory could not be compressed usefully, and the count is how a person
+   *  finds the rows that keep failing instead of reading the prompt. */
+  | 'dream-compress-cues'
   | 'error'
 
 export interface JournalEntry {

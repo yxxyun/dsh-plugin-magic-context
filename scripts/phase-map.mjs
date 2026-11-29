@@ -51,6 +51,12 @@ const PHASE_BASE = [
   // Broad mode: the lane that catches a WRONG mapping, which the incremental
   // gate cannot see by construction.
   'tests/verify-broad.spec.ts',
+  // Cue grammar and its three quiet failure modes: over-budget, stale hash,
+  // truncated manifest.
+  'tests/compress-cues.spec.ts',
+  // Where the mural block sits in m[0]: after project-memory, its own block, and
+  // never in m[1].
+  'tests/mural-block.spec.ts',
   'tests/protected-tail.spec.ts',
   'tests/historian-failure.spec.ts',
   'tests/user-facing-codes.spec.ts',

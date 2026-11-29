@@ -38,6 +38,11 @@ import { DatabaseSync } from 'node:sqlite'
  * 96: the `memory_verifications` side table (upstream v95 already had it; this
  * adapter's corpus stopped at 95 without it, so the number moves forward rather
  * than pretending the table was always there).
+ *
+ * The mural cue columns are already part of the inherited v95 shape, so no bump
+ * was needed for them: `memories` has carried mural_cue / mural_cue_hash /
+ * mural_cue_at / mural_cue_rejection_count since the corpus was first created
+ * here. Only the read/write paths were missing.
  */
 export const CORPUS_SCHEMA_VERSION = 96
 
