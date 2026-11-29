@@ -174,7 +174,13 @@ const CONTENT_PREVIEW = 700
  * instruction that forbids extrapolation would forbid the read.
  */
 export const VERIFY_TOOL_INSTRUCTION = [
-  'You are auditing project memories for a coding agent. You have read-only tools for reading files, searching their contents, and matching paths — their exact names are on the tool definitions; use whichever of them does the job.',
+  'You are auditing project memories for a coding agent. You have read-only tools for reading files, searching their contents, and matching paths — their exact names and parameter names are on the tool definitions; read those definitions and use whichever of them does the job.',
+  // The parameter names differ between hosts offering the same ability: the
+  // built-in reader takes `file_path`, while a republished one may take `path`.
+  // Measured 2026-11-29 on a `dsh-ops` host: `ops_inspect_local_file` requires
+  // `path`. A model that assumes one spelling calls the tool and gets an argument
+  // error, which reads in the journal exactly like "the model refused to read".
+  'Do not assume a parameter name: the same job takes `file_path` on one host and `path` on another. Read the schema you were given.',
   // The requirement is stated as a procedure with an observable first step,
   // because "use them" was not enough in practice.
   //

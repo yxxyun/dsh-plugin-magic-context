@@ -40,6 +40,24 @@ describe.each(prompts)('%s protects behavioral directives', (_, prompt) => {
 })
 
 describe('tool mode demands a read before a verdict', () => {
+  it('warns that parameter names differ between hosts', () => {
+    // Measured 2026-11-29 on a `dsh-ops` host: the built-in reader takes
+    // `file_path`, the republished `ops_inspect_local_file` takes `path`. A model
+    // that assumes one spelling gets an argument error, which reads in the journal
+    // exactly like a model that refused to read.
+    expect(VERIFY_TOOL_INSTRUCTION).toContain('Do not assume a parameter name')
+    expect(VERIFY_TOOL_INSTRUCTION).toContain('`file_path`')
+    expect(VERIFY_TOOL_INSTRUCTION).toContain('`path`')
+  })
+
+  it('does not hardcode tool names the host may have republished', () => {
+    // `dsh-ops` denies `read`/`grep`/`glob` and republishes them as
+    // `ops_inspect_local_file`/`ops_grep`/`ops_glob`. A prompt naming the OEM tools
+    // sends the model after names that are not on this host.
+    expect(VERIFY_TOOL_INSTRUCTION).not.toContain('tools: read, grep, glob')
+    expect(VERIFY_TOOL_INSTRUCTION).toContain('their exact names and parameter names are on the tool definitions')
+  })
+
   it('names an ordered procedure whose first step is a tool call', () => {
     // "Use them" was an invitation the model declined four runs in a row: 92
     // text-delta chunks, zero tool-call chunks, a verdict written from the prompt.
