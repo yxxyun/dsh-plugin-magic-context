@@ -479,6 +479,8 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
     },
     verify: {
       ...memoryWriter === undefined ? {} : { writer: memoryWriter },
+      // For the broad cycle watermark; `verify` ignores it.
+      stores,
       ...llm === undefined ? {} : { llm: llm as unknown as import('./core/verify-memories.ts').VerifyLlm },
       route: () => lastSessionRoute === undefined
         ? undefined

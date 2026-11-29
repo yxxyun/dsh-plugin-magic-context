@@ -81,6 +81,15 @@ export interface VerifyDeps {
    * verifies; it just pays for the whole tree.
    */
   readonly tools?: ToolLoopTools
+  /**
+   * Broad mode: sweep the whole pool, oldest-verified first, ignoring what moved.
+   *
+   * The lane that catches a WRONG mapping — a memory mapped to a file that never
+   * changes is invisible to the incremental gate forever. Supplied by the
+   * `verify-broad` task, which also supplies the persisted cycle watermark.
+   */
+  readonly forceBroad?: boolean
+  readonly broadCycleStartAt?: number
   readonly route?: { readonly provider: string; readonly model: string }
   readonly sessionId: string
   readonly journal: Journal
@@ -490,6 +499,11 @@ export async function runVerifyTick(deps: VerifyDeps): Promise<VerifyOutcome> {
         verifiedAt: verifiedAtById.get(row.id) ?? 0,
         files: mappings.get(row.id) ?? ['__unmapped__'],
       })),
+      ...deps.forceBroad === true ? {
+        forceBroad: true,
+        ...deps.broadCycleStartAt === undefined ? {} : { cycleStartAt: deps.broadCycleStartAt },
+        limit: deps.batchSize ?? DEFAULT_BATCH,
+      } : {},
     })
   const inScope = new Set(gate.inScope)
   // Fallback to the OLD rule when the gate could not do its job.

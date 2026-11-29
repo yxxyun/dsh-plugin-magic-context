@@ -111,6 +111,14 @@ export interface VerifyHandlerDeps {
    * file instead of the ones the model asks about.
    */
   readonly tools?: () => ToolLoopTools | undefined
+  /**
+   * The adapter store, for the broad cycle watermark.
+   *
+   * `verify-broad` needs one fact that is neither in the memory corpus nor on
+   * disk: since when has the current sweep been running. That lives on the
+   * schedule row, which only the store can read.
+   */
+  readonly stores?: AdapterStores
 }
 
 export interface CurateHandlerDeps {
@@ -382,6 +390,13 @@ export function buildVerifyHandler(deps: DreamHandlerDeps): DreamTaskHandler {
     // applies to the NEXT run. An explicitly empty live list means "search only
     // the project root", so it must not fall back to the fixed field.
     const verifyRoots = cfg === undefined ? verify.extraRoots : cfg.verifyExtraRoots
+    // `verify-broad` shares this handler and differs only in selection: the gate
+    // ignores what moved and walks the pool, oldest-verified first, bounded by a
+    // watermark that persists across ticks so the tail is eventually reached.
+    const broad = context.task === 'verify-broad'
+    const cycleStartAt = broad
+      ? verify.stores?.broadCycleStartAt(context.projectPath, context.now)
+      : undefined
     const outcome = await runVerifyTick({
       writer: verify.writer,
       identity: context.projectPath,
@@ -397,7 +412,13 @@ export function buildVerifyHandler(deps: DreamHandlerDeps): DreamTaskHandler {
         const tools = verify.tools()
         return tools === undefined ? {} : { tools }
       })(),
+      ...broad ? { forceBroad: true, ...cycleStartAt === undefined ? {} : { broadCycleStartAt: cycleStartAt } } : {},
     })
+    // A broad cycle whose pool is exhausted closes, so the next one starts fresh
+    // rather than re-walking rows it just visited.
+    if (broad && outcome.reason === 'empty-pool' && cycleStartAt !== undefined) {
+      verify.stores?.clearBroadCycleStart(context.projectPath)
+    }
     const failed = outcome.reason === 'llm-failed' || outcome.reason === 'parse-failed'
     const changed = outcome.verified + outcome.updated + outcome.archived + outcome.skipped
     return {
@@ -829,6 +850,7 @@ export function buildDreamHandlers(deps: DreamHandlerDeps): Record<string, Dream
     'map-memories': buildMapMemoriesHandler(deps),
     'classify-memories': buildClassifyHandler(deps),
     verify: buildVerifyHandler(deps),
+    'verify-broad': buildVerifyHandler(deps),
     curate: buildCurateHandler(deps),
     retrospective: buildRetrospectiveHandler(deps),
     'evaluate-smart-notes': buildEvaluateSmartNotesHandler(deps),

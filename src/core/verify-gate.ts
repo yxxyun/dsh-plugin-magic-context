@@ -56,7 +56,7 @@ export interface GateResult {
   readonly inScope: readonly number[]
   /** Ids the gate could skip: verified, and nothing they cite has moved. */
   readonly fresh: readonly number[]
-  readonly reason: 'incremental' | 'full'
+  readonly reason: 'incremental' | 'full' | 'broad'
   readonly detail?: string
 }
 
@@ -167,6 +167,24 @@ export async function gateMemories(input: {
   readonly projectDirectory: string
   readonly memories: readonly GateMemory[]
   readonly now: number
+  /**
+   * Broad mode: ignore what changed and walk the whole pool, oldest-verified
+   * first, bounded by a persisted cycle watermark.
+   *
+   * This is the lane that catches a WRONG mapping. The incremental gate only
+   * asks "did a mapped file move"; if a memory was mapped to the wrong file, that
+   * file never moves and the memory is never looked at again. A broad pass
+   * ignores the mapping entirely.
+   *
+   * The watermark matters because a large pool cannot be verified in one tick:
+   * without it every broad run would restart from the top and the tail would
+   * never be reached. `cycleStartAt` is supplied by the caller (persisted on the
+   * schedule row) so consecutive runs share one cycle.
+   */
+  readonly forceBroad?: boolean
+  readonly cycleStartAt?: number
+  /** Rows this run may take. The rest wait for the next tick of the same cycle. */
+  readonly limit?: number
 }): Promise<GateResult> {
   const all = (reason: GateResult['reason'], detail?: string): GateResult => ({
     inScope: input.memories.map(memory => memory.id),
@@ -175,6 +193,26 @@ export async function gateMemories(input: {
     ...detail === undefined ? {} : { detail },
   })
   if (input.memories.length === 0) return { inScope: [], fresh: [], reason: 'incremental' }
+
+  // Broad mode does not consult git at all: the question is "what have we not
+  // looked at in this cycle", not "what moved". Placed before the repository
+  // check so a non-git project can still be swept.
+  if (input.forceBroad === true) {
+    const cycleStartAt = input.cycleStartAt ?? input.now
+    const due = input.memories
+      .filter(memory => memory.verifiedAt < cycleStartAt)
+      // Oldest first: the point of draining across ticks is that the rows at
+      // greatest risk of being stale are reached before the tick budget runs out.
+      .sort((left, right) => left.verifiedAt - right.verifiedAt || left.id - right.id)
+    const capped = input.limit === undefined ? due : due.slice(0, Math.max(0, input.limit))
+    const taken = new Set(capped.map(memory => memory.id))
+    return {
+      inScope: capped.map(memory => memory.id),
+      fresh: [...input.memories.filter(memory => !taken.has(memory.id)).map(memory => memory.id)],
+      reason: 'broad',
+      detail: `broad cycle from ${String(cycleStartAt)}: ${String(due.length)} remain, ${String(capped.length)} this run`,
+    }
+  }
 
   // File-independent rows never come back on evidence. Counting them as fresh is
   // honest: nothing on disk can contradict them.

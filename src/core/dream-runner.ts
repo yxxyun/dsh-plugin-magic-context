@@ -36,6 +36,12 @@ import { nextDueAtMs, parseCron } from './cron.ts'
 /** What a task is handed when it runs. */
 export interface DreamTaskContext {
   readonly projectPath: string
+  /**
+   * Which task this run is. Two tasks can share a handler and differ only in how
+   * they select rows — `verify` and `verify-broad` do exactly that — and without
+   * the name the handler cannot tell which selection it was asked for.
+   */
+  readonly task: string
   /** Epoch ms the run started. Tasks must use this, not `Date.now()`, so a
    *  test can pin the clock and the run row agrees with the work. */
   readonly now: number
@@ -354,6 +360,7 @@ export async function runDueDreamTasks(
     try {
       result = await handler({
         projectPath,
+        task,
         now: startedAt,
         tokenBudget: capability.tokenBudget,
         log: (message: string) => log(`dream[${task}]: ${message}`, { projectPath }),

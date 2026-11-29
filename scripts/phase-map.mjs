@@ -48,6 +48,9 @@ const PHASE_BASE = [
   // The objective's completion evidence: a byte-identical memory comes back when
   // its cited file is committed again, and does NOT outside a repository.
   'tests/verify-incremental.spec.ts',
+  // Broad mode: the lane that catches a WRONG mapping, which the incremental
+  // gate cannot see by construction.
+  'tests/verify-broad.spec.ts',
   'tests/protected-tail.spec.ts',
   'tests/historian-failure.spec.ts',
   'tests/user-facing-codes.spec.ts',

@@ -23,7 +23,7 @@ import { openCompartmentLease, type CompartmentLease, type LeaseDatabase } from 
 import { openDreamLease, type DreamLease, type DreamLeaseOptions } from './dream-lease.ts'
 import type { TagRecord, TagTarget, UsageRecord } from './types.ts'
 
-export const SCHEMA_VERSION = 19
+export const SCHEMA_VERSION = 20
 
 /** The m[0]/m[1] baseline identity for one session. */
 export interface BaselineState {
@@ -606,6 +606,15 @@ export interface AdapterStores {
   upsertDreamSchedule(row: DreamScheduleRow): void
   /** Remove a schedule row. Used to retire a task this build no longer runs. */
   deleteDreamSchedule(projectPath: string, task: string): void
+  /**
+   * The open broad-verify cycle's start, creating it on first call.
+   *
+   * Returned by the gate so every run of one cycle shares one watermark: the
+   * pool drains oldest-first across ticks instead of each tick starting over.
+   */
+  broadCycleStartAt(projectPath: string, now: number): number
+  /** Close the cycle so the next broad run starts a new one. */
+  clearBroadCycleStart(projectPath: string): void
   /**
    * Schedule rows whose task name is not in `known`, grouped by task.
    *
@@ -1205,6 +1214,21 @@ const MIGRATIONS: readonly Migration[] = [
         'ALTER TABLE drain_state ADD COLUMN overflow_armed_at INTEGER NOT NULL DEFAULT 0',
       )
       db.exec('ALTER TABLE drain_state ADD COLUMN overflow_origin TEXT')
+    },
+  },
+  {
+    // v20: the broad-verify cycle watermark, one row per project.
+    //
+    // `verify-broad` exists because a full re-verification of a large pool cannot
+    // finish in one tick. Upstream stores the cycle's start timestamp and drains
+    // oldest-first across runs, so the pool is covered eventually rather than
+    // reselected from the top every week. Without the watermark each run would
+    // start a fresh cycle and re-check the same newest-sorted head forever.
+    version: 20,
+    up: (db) => {
+      const columns = db.prepare('PRAGMA table_info(dream_schedule)').all() as Array<{ name: string }>
+      if (columns.some(column => column.name === 'last_broad_run_at')) return
+      db.exec('ALTER TABLE dream_schedule ADD COLUMN last_broad_run_at INTEGER')
     },
   },
 ]
@@ -2317,6 +2341,33 @@ export function openStores(dataDir: string): AdapterStores {
       .run(projectPath, task)
   }
 
+  /**
+   * The open broad cycle's start, or a fresh one.
+   *
+   * The watermark lives on the `verify-broad` schedule row because that row is
+   * already per (project, task) and already exists. A separate table would need
+   * its own cleanup and would still have to key on the same pair.
+   */
+  const broadCycleStartAt = (projectPath: string, now: number): number => {
+    const task = 'verify-broad'
+    const row = db.prepare(
+      'SELECT last_broad_run_at FROM dream_schedule WHERE project_path = ? AND task = ?',
+    ).get(projectPath, task) as { last_broad_run_at: number | null } | undefined
+    // No schedule row yet: the cycle starts now and the first run creates the row
+    // through the ordinary seeding path.
+    if (row === undefined || row.last_broad_run_at === null) {
+      db.prepare('UPDATE dream_schedule SET last_broad_run_at = ? WHERE project_path = ? AND task = ?')
+        .run(now, projectPath, task)
+      return now
+    }
+    return Number(row.last_broad_run_at)
+  }
+
+  const clearBroadCycleStart = (projectPath: string): void => {
+    db.prepare('UPDATE dream_schedule SET last_broad_run_at = NULL WHERE project_path = ? AND task = ?')
+      .run(projectPath, 'verify-broad')
+  }
+
   const listUnknownDreamTasks = (known: readonly string[]): Array<{ task: string; projects: string[] }> => {
     const rows = db.prepare('SELECT task, project_path FROM dream_schedule ORDER BY task, project_path')
       .all() as Array<{ task: string; project_path: string }>
@@ -2575,6 +2626,8 @@ export function openStores(dataDir: string): AdapterStores {
     pruneNotes,
     getDreamSchedule,
     deleteDreamSchedule,
+    broadCycleStartAt,
+    clearBroadCycleStart,
     listUnknownDreamTasks,
     listDreamSchedules,
     listDreamProjects,

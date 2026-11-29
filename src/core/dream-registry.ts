@@ -32,6 +32,10 @@ export const CANONICAL_DREAM_TASKS = [
   'map-memories',
   'classify-memories',
   'verify',
+  // Paired with `verify`, not a duplicate of it: the incremental lane only asks
+  // "did a mapped file move", so a memory mapped to the WRONG file is invisible
+  // there forever. This one ignores the mapping and walks the pool.
+  'verify-broad',
   'curate',
   'retrospective',
   // Host-only: a smart note's check is a DECLARATIVE condition evaluated against
@@ -122,6 +126,15 @@ export const DREAM_TASK_CAPABILITIES: Record<DreamTaskName, DreamTaskCapability>
   verify: {
     transport: 'host-evidence',
     modelRole: 'decide whether each memory still matches the code it names',
+    mutatesMemories: true,
+    tokenBudget: 200_000,
+  },
+  'verify-broad': {
+    // Same lane, different selection: `verify` picks by "what moved", this picks
+    // by "not yet visited this cycle". The prompt and the host-side writes are
+    // identical, which is why upstream shares one `runVerify` between them.
+    transport: 'host-evidence',
+    modelRole: 're-check each memory against the files it cites, ignoring the change gate',
     mutatesMemories: true,
     tokenBudget: 200_000,
   },
@@ -244,6 +257,9 @@ export const DEFAULT_DREAM_SCHEDULES: Record<DreamTaskName, string> = {
   // the unverified set as soon as it judges it. A batch of 8 out of that pool is
   // a few memories a night, not a rewrite of the corpus.
   verify: '27 */2 * * *',
+  // Sunday 05:17, after the overnight batch and before the weekly retrospective.
+  // Weekly, not hourly: a broad pass is the slow lane by design.
+  'verify-broad': '17 5 * * 0',
   // Saturday 03:37, ahead of the weekday batch and well clear of the Sunday
   // retrospective. It runs on a schedule now, but `curateDryRun` still defaults
   // to true — the schedule decides when a report is produced, and the config
