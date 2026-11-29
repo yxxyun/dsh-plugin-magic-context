@@ -30,6 +30,9 @@ const PHASE_BASE = [
   // ceiling, and that a silent tool gap becomes an error result rather than a
   // missing id.
   'tests/tool-loop.spec.ts',
+  // What each tool call RETURNED, not just that it was made: the live failure of
+  // 2026-11-29 (2 calls, then a bare finish) needs that distinction to be debuggable.
+  'tests/tool-loop-results.spec.ts',
   // The chunk shapes the DSH adapters actually emit for a tool call. Recognising
   // none of them made verify read leftover text as its answer for six runs.
   'tests/tool-loop-wire-shapes.spec.ts',

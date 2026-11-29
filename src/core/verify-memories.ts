@@ -33,7 +33,7 @@
 
 import type { Journal } from './journal.ts'
 import { LlmDeadlineError, withDeadline } from './llm-deadline.ts'
-import { runToolLoop, userMessage, type ToolLoopLlm, type ToolLoopTools } from './tool-loop.ts'
+import { runToolLoop, userMessage, type ToolLoopLlm, type ToolLoopOutcome, type ToolLoopTools } from './tool-loop.ts'
 import { gateMemories } from './verify-gate.ts'
 import { memoryContentHash, type MemoryRecord, type MemoryWriter } from './memory-write.ts'
 import type { LlmSeamMessage } from './types.ts'
@@ -402,7 +402,10 @@ function renderRow(row: MemoryRecord, evidenceBlock: string): string {
 async function collectText(
   deps: VerifyDeps,
   prompt: string,
-): Promise<{ ok: true; text: string; tokensUsed: number } | { ok: false; why: string; tokensUsed: number }> {
+): Promise<
+  | { ok: true; text: string; tokensUsed: number; toolResults?: ToolLoopOutcome['results'] }
+  | { ok: false; why: string; tokensUsed: number; toolResults?: ToolLoopOutcome['results'] }
+> {
   const budgetMs = deps.timeoutMs ?? VERIFY_TIMEOUT_MS
   // Hoisted OUT of the deadline callback so the catch below can still report
   // what the provider already charged. It used to be a closure local, so every
@@ -505,7 +508,10 @@ async function collectText(
 async function collectTextWithTools(
   deps: VerifyDeps,
   prompt: string,
-): Promise<{ ok: true; text: string; tokensUsed: number } | { ok: false; why: string; tokensUsed: number }> {
+): Promise<
+  | { ok: true; text: string; tokensUsed: number; toolResults?: ToolLoopOutcome['results'] }
+  | { ok: false; why: string; tokensUsed: number; toolResults?: ToolLoopOutcome['results'] }
+> {
   const tools = deps.tools
   if (tools === undefined || deps.llm === undefined || deps.route === undefined) {
     return { ok: false, why: 'tool loop requested but no tools or route', tokensUsed: 0 }
@@ -552,6 +558,9 @@ async function collectTextWithTools(
         why: `tool loop finished with no answer: ${String(outcome.steps.length)} steps, `
           + `${String(outcome.calls.length)} tool calls, last step empty`,
         tokensUsed: 0,
+        // The evidence the model had when it stopped. Without it "the model gave up"
+        // and "the tools returned nothing" are the same journal line.
+        toolResults: outcome.results,
       }
     }
     return { ok: true, text: outcome.text, tokensUsed: 0 }
@@ -805,6 +814,10 @@ export async function runVerifyTick(deps: VerifyDeps): Promise<VerifyOutcome> {
       answerChars: call.ok ? call.text.length : 0,
       answerHead: call.ok ? call.text.slice(0, 400) : '',
       hasBrace: call.ok ? call.text.includes('{') : false,
+      // What the tools actually returned. Two calls and then silence reads very
+      // differently depending on whether those calls produced 0 chars each or a
+      // thousand chars the model read and ignored — and only this field says which.
+      toolResults: call.toolResults ?? [],
     })
     // `blocksWithEvidence` was built during the same filesystem pass, so this retry
     // re-reads nothing.

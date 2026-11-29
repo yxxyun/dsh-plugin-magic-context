@@ -108,6 +108,18 @@ export interface ToolLoopRequest {
     readonly eventTypes: readonly string[]
     readonly calls: number
     readonly textChars: number
+    /**
+     * One entry per executed call: what it was, how much text came back, whether the
+     * host flagged it.
+     *
+     * Measured 2026-11-29 19:05: the tool loop made 2 calls and then the model finished
+     * its next step with nothing at all, so the lane fell back to paste mode and the
+     * whole tool round trip bought nothing. The journal said `2 call(s)` and
+     * `0 text chars` and could not distinguish "the tools returned nothing" from "the
+     * model gave up after reading them" — those need different fixes, and this field
+     * is what separates them.
+     */
+    readonly results: readonly { readonly name: string; readonly chars: number; readonly isError: boolean }[]
   }) => void
   readonly signal?: AbortSignal
 }
@@ -119,6 +131,15 @@ export interface ToolLoopOutcome {
   readonly steps: readonly string[]
   /** Calls the model requested and the host executed, in order. */
   readonly calls: readonly { readonly name: string; readonly isError: boolean }[]
+  /**
+   * How much text each call returned.
+   *
+   * The pair `calls`/`results` answers different questions: `calls` says what was
+   * asked for, `results` says what came back. Measured 2026-11-29 19:05, the verify
+   * loop made 2 calls and the model then ended the turn with no text; the journal could
+   * not tell "the tools returned nothing" from "the model gave up after reading them".
+   */
+  readonly results: readonly { readonly name: string; readonly chars: number; readonly isError: boolean }[]
   /** True when `maxSteps` stopped the loop while the model still wanted tools. */
   readonly truncated: boolean
 }
@@ -140,6 +161,7 @@ export async function runToolLoop(request: ToolLoopRequest): Promise<ToolLoopOut
   const messages: LlmSeamMessage[] = [...request.messages]
   const steps: string[] = []
   const calls: Array<{ name: string; isError: boolean }> = []
+  const toolResults: Array<{ name: string; chars: number; isError: boolean }> = []
   const signal = request.signal ?? new AbortController().signal
 
   for (let step = 0; step < maxSteps; step += 1) {
@@ -174,12 +196,15 @@ export async function runToolLoop(request: ToolLoopRequest): Promise<ToolLoopOut
       eventTypes,
       calls: collected.calls.length,
       textChars: collected.text.length,
+      // What the PREVIOUS step's calls returned, so a step that produces nothing can be
+      // read against the evidence it just received.
+      results: [...toolResults],
     })
     steps.push(collected.text)
 
     // No tool requested: this is the answer.
     if (collected.calls.length === 0) {
-      return { text: collected.text, steps, calls, truncated: false }
+      return { text: collected.text, steps, calls, results: [...toolResults], truncated: false }
     }
 
     // Record what the model asked for, then answer it.
@@ -204,6 +229,11 @@ export async function runToolLoop(request: ToolLoopRequest): Promise<ToolLoopOut
       // makes the next request fail in a way that names nothing.
       const outcome = byId.get(call.id)
       calls.push({ name: call.name, isError: outcome?.isError === true || outcome === undefined })
+      toolResults.push({
+        name: call.name,
+        chars: outcome?.text.length ?? 0,
+        isError: outcome?.isError === true || outcome === undefined,
+      })
       messages.push({
         role: 'tool',
         // The id and the failure flag live on the MESSAGE, not on a content block:
@@ -227,7 +257,7 @@ export async function runToolLoop(request: ToolLoopRequest): Promise<ToolLoopOut
   }
 
   // Steps exhausted while the model still wanted tools.
-  return { text: steps[steps.length - 1] ?? '', steps, calls, truncated: true }
+  return { text: steps[steps.length - 1] ?? '', steps, calls, results: [...toolResults], truncated: true }
 }
 
 /**
