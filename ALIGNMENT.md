@@ -53,7 +53,7 @@
 | 2 | OpenCode 2 的 id-less `system` 行（instruction-supersession） | 该机制存在的**唯一**前提是「指令更新以无 id 的 `system` 行存进 `session_message`」。DSH 没有这种行，也就没有需要按 store identity 退休的指令 | 本地无 `session_message` 表；指令走 developer/system 消息 | `instruction-supersession`，依赖 `hostInstructionRow` |
 | 3 | Pi 的 provider 抽象 | DSH 自带 `@deepseek-ai/dsh-llm` 的 provider/seam；再包一层是对同一件事的第二次抽象 | `src/core/tool-loop.ts` 直接消费 `llm.stream({provider, model, messages, maxTokens, signal})` | `pi-*` |
 | 4 | priced-pass-sizing | 上游按 OpenCode 的「计费 pass」预算排布压缩时机；DSH 有真实 usage 上报与压力百分比，直接用压力而不是模拟计费 | `journal` 的 `pass` 行记 `pressure` / `estSurfaceTokens` / `usage` | `priced-pass-sizing` |
-| 5 | hidden-child 子会话 | 上游用隐藏子会话来隔离一次 dream 调用的上下文。本地 dream 调用**不进会话面**（见下条），没有需要隔离的会话 | `dsh-tools/lib/pipeline.js:186,196`：写会话的唯一开关是 `input.log`，本地不传 | `hidden-child-*` |
+| 5 | hidden-child 子会话 | **2026-11-30 推翻此前的判断。** 原结论是「dream 调用不进会话面，没有需要隔离的会话」，据此手写了请求装配，结果六条契约逐轮修正后二次请求仍被 provider 拒绝（`finish=error`）。现改为**使用宿主 `agentLoop.createAgent` 的子会话**（`src/dsh/host-turn.ts`）：请求形状归宿主所有，它无法与自己不一致。代价是子会话会落盘，需在渲染层隐藏 | `agentLoop.createAgent` 实测可用；子会话落盘于 `~/.dsh/sessions/_no-cwd/dream-turn-*`（实测 5467 字节） | `hidden-child-*` |
 | 6 | local-wire-reading | 上游在 provider 不报 usage 时读本地 wire 推算 token；DSH 的 provider 报 usage，无需旁路读取 | `pass` 行的 `usage` 实测非空：`{"input":484,"cacheRead":350720,"cacheWrite":0}`；`estWireTokens` 恒等于 `estSurfaceTokens`，是估算而非读 wire | `local-wire-reading` |
 | 7 | `workspace` 表 | 共享语义一致（引用式共享：记忆留在原 `project_path`，按成员身份过滤），只是载体不同 —— 本地是 `domain_members` | `src/core/memory-bridge.ts` 的 `peersFor` 读 `domain_members` 成员的 `shareable = 1`，对应上游 `FOREIGN_VISIBLE_SQL` | `mc-store/src/lib.rs:79` 的 `workspace_members` |
 
