@@ -837,6 +837,12 @@ export function buildMapMemoriesHandler(deps: DreamHandlerDeps): DreamTaskHandle
       summary: outcome.reason === undefined
         ? `mapped ${String(outcome.mapped)} (${String(outcome.independent)} file-independent), `
           + `${String(outcome.files)} file references, of ${String(outcome.pool)} in the project`
+          // The queue depth travels with the result: without it "of 913" reads as a
+          // finished project whether this run mapped 200 rows or all of them, and the
+          // 400-row window that used to sit here hid 513 rows behind exactly that
+          // ambiguity.
+          + (outcome.remaining === undefined ? '' : `, ${String(outcome.remaining)} still unmapped`)
+          + (outcome.truncated === true ? ' (pool truncated)' : '')
         : `nothing mapped: ${outcome.reason}`,
     }
   }

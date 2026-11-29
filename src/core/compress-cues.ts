@@ -177,7 +177,12 @@ export async function runCompressCuesTick(deps: CompressCuesDeps): Promise<Compr
   if (writer.status.readOnly === true) return { ...base, reason: 'read-only' }
   if (deps.llm === undefined || deps.route === undefined) return { ...base, reason: 'no-route' }
 
-  const pool = writer.listMemories(identity, { now, limit: 400 })
+  // No window, for the reason `map-memories` documents at length: the pool ordering is
+  // stable, so a fixed ceiling can never advance past its own edge and the tail is
+  // unreachable forever. Measured 2026-11-29 on the second-largest project: a 400-row
+  // window held 0 unmapped-but-uncued rows while the project had 913 active memories,
+  // so the task reported "every cue is current" about 44% of it.
+  const pool = writer.listMemories(identity, { now })
   if (pool.length === 0) return { ...base, reason: 'empty-pool' }
 
   const cues = writer.muralCueState(identity, pool.map(row => row.id))

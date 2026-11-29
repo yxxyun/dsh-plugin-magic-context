@@ -41,6 +41,14 @@ export interface MapMemoriesDeps {
   /** How many memories to map per run. */
   readonly batchSize?: number
   /**
+   * Cap on active rows considered per run. Omitted = read the whole project, which
+   * is what upstream does and what this task needs: the pool ordering is stable, so a
+   * fixed window can never advance past its own edge.
+   *
+   * Set this only to bound a pathological corpus; a hit is reported as `truncated`.
+   */
+  readonly poolLimit?: number
+  /**
    * Where the code lives, so cited shorthands can be resolved to real paths.
    *
    * Without it a memory that says `stores.ts` is mapped to `stores.ts`, the gate
@@ -77,6 +85,21 @@ export interface MapMemoriesOutcome {
    * memory as permanently stale.
    */
   readonly unresolved: number
+  /**
+   * Rows in the pool that still have no mapping after this run — upstream's
+   * `remaining`, and the only field that distinguishes "the project is done" from
+   * "the batch ran out". `complete` is `remaining === 0`.
+   */
+  readonly remaining?: number
+  /**
+   * True when the pool hit its read ceiling, so `pool` is a slice of the project
+   * rather than all of it.
+   *
+   * Carried on the outcome, not only in the journal: a summary saying "mapped 0
+   * of 400" reads as "the project is done" whether or not 513 rows were never
+   * read, and that ambiguity is what let coverage sit at 43.8%.
+   */
+  readonly truncated?: boolean
   readonly reason?: 'writer-unavailable' | 'read-only' | 'empty-pool'
 }
 
@@ -94,6 +117,7 @@ export interface MapMemoriesOutcome {
  * 20-hour wait before verify could use the other 140.
  */
 const DEFAULT_BATCH = 200
+
 
 /**
  * Repository-relative path from a reference's raw text.
@@ -130,16 +154,42 @@ export async function runMapMemoriesTick(deps: MapMemoriesDeps): Promise<MapMemo
   // The pool is every active row, not only the citing ones: a row that cites
   // nothing still needs the independent sentinel, or it stays in the queue
   // forever and this task re-reads it on every tick.
-  const pool = writer.listMemories(identity, { now, limit: 400 })
+  //
+  // NO WINDOW BY DEFAULT, matching upstream (`selectMapMemoryInputs` reads
+  // `getMemoriesByProject` and filters by unmapped, with no limit).
+  //
+  // A fixed 400 was here and it silently capped coverage: measured 2026-11-29, this
+  // project held 913 active rows, mapping covered 400 (43.8%), and every run
+  // reported success. The cap was terminal rather than transient — `listMemories`
+  // orders by category/updated_at/id, none of which mapping changes, so the same 400
+  // rows came back each tick and the other 513 were never read at all.
+  //
+  // `poolLimit` remains as an explicit escape hatch for a pathological corpus, and a
+  // hit is reported instead of looking like completeness.
+  const pool = deps.poolLimit === undefined
+    ? writer.listMemories(identity, { now })
+    : writer.listMemories(identity, { now, limit: deps.poolLimit })
   if (pool.length === 0) return { ...base, reason: 'empty-pool' }
+  // `listMemories` stops at the limit, so a full pool means "there may be more".
+  const poolLimit = deps.poolLimit
+  const truncated = poolLimit !== undefined && pool.length >= poolLimit
 
   const unmapped = new Set(writer.unmappedMemoryIds(identity, pool.map(row => row.id)))
+  // The honest completeness signal: how much of `pool` still has no mapping. Upstream
+  // calls this `remaining` and derives `complete` from it; without it a summary of
+  // "mapped 0" reads the same whether the project is finished or the batch merely ran
+  // out (this task caps `batchSize`, so a big pool legitimately spans several runs).
+  const remaining = unmapped.size
   const batch = pool.filter(row => unmapped.has(row.id)).slice(0, deps.batchSize ?? DEFAULT_BATCH)
   if (batch.length === 0) {
     deps.journal?.info('dream-map-memories', 'map-memories: every row is already mapped', {
       pool: pool.length,
+      // A pool that hit its ceiling cannot claim "every row" about the project — it
+      // can only claim it about the rows it read. Saying so is the difference between
+      // a covered corpus and a covered slice of one.
+      ...truncated ? { truncated: true, poolLimit } : {},
     })
-    return { ...base, pool: pool.length }
+    return { ...base, pool: pool.length, remaining: 0, ...truncated ? { truncated: true } : {} }
   }
 
   let mapped = 0
@@ -182,12 +232,21 @@ export async function runMapMemoriesTick(deps: MapMemoriesDeps): Promise<MapMemo
     }
   }
 
+  // Everything this run examined now has a mapping row, so the queue shrinks by
+  // exactly the batch. Counted from `remaining` rather than re-queried: the rows were
+  // in hand a moment ago and a fresh read could disagree with what was written.
+  const remainingNow = Math.max(0, remaining - batch.length)
+
   deps.journal?.info(
     'dream-map-memories',
     `map-memories: mapped ${String(mapped)} (${String(independent)} file-independent), `
       + `${String(files)} file references, ${String(unresolved)} cited paths unresolved, `
-      + `${String(batch.length)} of ${String(pool.length)} examined`,
-    { pool: pool.length, scanned: batch.length, mapped, independent, files, unresolved },
+      + `${String(batch.length)} of ${String(pool.length)} examined`
+      // What is left, so "0 mapped" cannot be confused with "done".
+      + `, ${String(remainingNow)} still unmapped`
+      // A ceiling that binds must say so in the one line people read.
+      + (truncated ? ` (pool truncated at ${String(poolLimit)})` : ''),
+    { pool: pool.length, scanned: batch.length, mapped, independent, files, unresolved, remaining: remainingNow, ...truncated ? { truncated: true, poolLimit } : {} },
   )
-  return { pool: pool.length, scanned: batch.length, mapped, independent, files, unresolved }
+  return { pool: pool.length, scanned: batch.length, mapped, independent, files, unresolved, remaining: remainingNow, ...truncated ? { truncated: true } : {} }
 }

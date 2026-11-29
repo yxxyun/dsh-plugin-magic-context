@@ -108,4 +108,93 @@ describe('runMapMemoriesTick', () => {
       expect(out.mapped).toBe(0)
     } finally { done() }
   })
+
+  it('reports a pool that hit its read ceiling instead of claiming the project is done', async () => {
+    const { writer, done } = harness()
+    try {
+      for (let i = 0; i < 6; i += 1) seed(writer, `lib/f${String(i)}.ts holds part ${String(i)}`)
+      // Five rows are read, six exist: the task can only speak for the five.
+      const out = await runMapMemoriesTick({ writer, identity: ID, now: () => 2_000, poolLimit: 5 })
+      expect(out.pool).toBe(5)
+      expect(out.truncated).toBe(true)
+
+      // And a second run does NOT reach the sixth: the read window is the same five
+      // rows every time, because `listMemories` orders by category/updated_at/id and
+      // mapping a row changes none of them. Repeating the task cannot widen coverage —
+      // only a higher ceiling can. That is precisely why the old fixed 400 left 513
+      // rows permanently invisible while every run reported success.
+      const second = await runMapMemoriesTick({ writer, identity: ID, now: () => 3_000, poolLimit: 5 })
+      expect(second.pool).toBe(5)
+      expect(second.truncated).toBe(true)
+      expect(second.scanned).toBe(0)
+    } finally { done() }
+  })
+
+  it('does not report truncation when the ceiling is above the corpus', async () => {
+    const { writer, done } = harness()
+    try {
+      for (let i = 0; i < 3; i += 1) seed(writer, `lib/g${String(i)}.ts holds part ${String(i)}`)
+      const out = await runMapMemoriesTick({ writer, identity: ID, now: () => 2_000 })
+      expect(out.pool).toBe(3)
+      // Absent, not false: `truncated` is only present when the ceiling binds, so a
+      // reader cannot mistake "asked and got no" for "never asked".
+      expect(out.truncated).toBeUndefined()
+    } finally { done() }
+  })
+
+  it('maps every row when the ceiling covers the corpus', async () => {
+    const { writer, done } = harness()
+    try {
+      const ids: number[] = []
+      for (let i = 0; i < 6; i += 1) ids.push(seed(writer, `lib/h${String(i)}.ts holds part ${String(i)}`))
+      // The whole point of raising the ceiling: one run covers the project, instead of
+      // 200 rows per tick against a 400-row window that never grows.
+      const out = await runMapMemoriesTick({ writer, identity: ID, now: () => 2_000 })
+      expect(out.truncated).toBeUndefined()
+      expect(out.mapped).toBe(6)
+      const mapped = writer.memoryFileMappings(ID, ids)
+      for (const id of ids) expect(mapped.get(id)?.length).toBe(1)
+    } finally { done() }
+  })
+
+  it('reports how much is left, so "mapped 0" cannot mean "done" by accident', async () => {
+    const { writer, done } = harness()
+    try {
+      for (let i = 0; i < 6; i += 1) seed(writer, `lib/r${String(i)}.ts holds part ${String(i)}`)
+      // A batch of 2 against a pool of 6: the run is legitimate and incomplete, and
+      // only `remaining` says so. Upstream carries the same field for the same reason.
+      const first = await runMapMemoriesTick({ writer, identity: ID, now: () => 2_000, batchSize: 2 })
+      expect(first.pool).toBe(6)
+      expect(first.mapped).toBe(2)
+      expect(first.remaining).toBe(4)
+
+      const second = await runMapMemoriesTick({ writer, identity: ID, now: () => 3_000, batchSize: 200 })
+      expect(second.mapped).toBe(4)
+      expect(second.remaining).toBe(0)
+    } finally { done() }
+  })
+
+  it('reaches every row without a window, which a capped pool could not', async () => {
+    const { writer, done } = harness()
+    try {
+      const ids: number[] = []
+      for (let i = 0; i < 260; i += 1) ids.push(seed(writer, `lib/w${String(i)}.ts holds part ${String(i)}`))
+      // 260 rows is above the batch size but inside one default pool read: the whole
+      // PROJECT must be visible, or the tail is unreachable forever (the old 400
+      // window was the same defect at a larger scale).
+      const out = await runMapMemoriesTick({ writer, identity: ID, now: () => 2_000 })
+      expect(out.pool).toBe(260)
+      // The batch cap bounds work per run, not coverage — and `remaining` is what says
+      // the run was partial instead of finished.
+      expect(out.mapped).toBe(200)
+      expect(out.remaining).toBe(60)
+      expect(out.truncated).toBeUndefined()
+
+      // The second run picks up exactly where the first stopped: same window, so the
+      // 60 rows the first could not fit are still there to be found.
+      const next = await runMapMemoriesTick({ writer, identity: ID, now: () => 3_000 })
+      expect(next.mapped).toBe(60)
+      expect(next.remaining).toBe(0)
+    } finally { done() }
+  })
 })
