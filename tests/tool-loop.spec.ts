@@ -167,4 +167,63 @@ describe('runToolLoop', () => {
     // requires; passing an object through would break the wire.
     expect(seen[0]![0]).toMatchObject({ id: 'n1', name: 'grep', arguments: '{"pattern":"x"}' })
   })
+
+  it('reports what the provider refused, not only that it refused', async () => {
+    // `FinishReasonMap.error = { kind: 'error'; failure: LlmFailure }`
+    // (`dsh-llm/lib/typert.host.js:356`). Recording only the kind produced a log that
+    // said `finish=error` for six rounds without ever naming the rejection.
+    const llm = {
+      seen: [] as unknown[],
+      stream(input: { messages: readonly unknown[] }) {
+        this.seen.push(input.messages)
+        return (async function* () {
+          yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+          yield {
+            type: 'block-end', index: 0,
+            block: { type: 'tool-call', id: 'c1', name: 'read', arguments: '{}' },
+          }
+          yield { type: 'block-start', index: 1, blockType: 'text' }
+          yield { type: 'text-delta', index: 1, text: 'looking' }
+          yield {
+            type: 'finish',
+            reason: {
+              kind: 'error',
+              failure: { name: 'LlmHttpError', status: 400, message: 'tool_use ids must be unique' },
+            },
+          }
+        })()
+      },
+    }
+    const steps: Array<{ finishKind?: string; finishFailure?: string; requestShape?: string }> = []
+    await runToolLoop({
+      llm: llm as never,
+      tools: tools([[{ id: 'c1', name: 'read', text: 'x' }]]),
+      route: ROUTE,
+      messages: [userMessage('q')],
+      maxTokens: 100,
+      maxSteps: 1,
+      onStep: (step) => { steps.push(step) },
+    })
+    expect(steps[0]?.finishKind).toBe('error')
+    expect(steps[0]?.finishFailure).toBe('tool_use ids must be unique')
+    // And the shape at the moment of refusal, so the second question is answered too.
+    expect(steps[0]?.requestShape).toBe('user[text]')
+  })
+
+  it('describes a request with tool calls and results', async () => {
+    const llm = scriptedLlm([[asks('c1')], [says('ok')]])
+    const shapes: Array<string | undefined> = []
+    await runToolLoop({
+      llm,
+      tools: tools([[{ id: 'c1', name: 'read', text: 'x' }]]),
+      route: ROUTE,
+      messages: [userMessage('q')],
+      maxTokens: 100,
+      onStep: (step) => { shapes.push(step.requestShape) },
+    })
+    expect(shapes[0]).toBe('user[text]')
+    // Second step sees the assistant turn and its answer. This scripted model emits no
+    // prose before the call, so the assistant message carries only the tool-call block.
+    expect(shapes[1]).toBe('user[text] assistant[tool-call] tool[text]')
+  })
 })

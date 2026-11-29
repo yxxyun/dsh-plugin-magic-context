@@ -73,6 +73,39 @@ export interface ToolLoopTools {
   ): Promise<readonly ToolCallOutcome[]>
 }
 
+/**
+ * A failure object as one line.
+ *
+ * `LlmFailure` varies by adapter — a message, a status, a nested cause — so this reads
+ * whatever it finds rather than assuming one field.
+ */
+function describeFailure(failure: unknown): string {
+  if (typeof failure === 'string') return failure
+  if (typeof failure !== 'object' || failure === null) return String(failure)
+  const record = failure as Record<string, unknown>
+  for (const key of ['message', 'detail', 'reason', 'code', 'status', 'name']) {
+    const value = record[key]
+    if (typeof value === 'string' && value.length > 0) return value
+    if (typeof value === 'number') return String(value)
+  }
+  try {
+    return JSON.stringify(record).slice(0, 300)
+  } catch {
+    return 'unserialisable failure'
+  }
+}
+
+/** `assistant[text,tool-call] tool[text]` — the request as a one-line shape. */
+function describeMessages(messages: readonly LlmSeamMessage[]): string {
+  return messages.map(message => {
+    const role = typeof message.role === 'string' ? message.role : '?'
+    const blocks = Array.isArray(message.content)
+      ? message.content.map(block => (typeof block?.type === 'string' ? block.type : '?')).join(',')
+      : '?'
+    return `${role}[${blocks}]`
+  }).join(' ')
+}
+
 /** The llm half: `ctx.llm.stream` narrowed to what the loop needs. */
 export interface ToolLoopLlm {
   stream(options: {
@@ -122,6 +155,10 @@ export interface ToolLoopRequest {
     readonly textChars: number
     /** The provider's own stop reason for this step (`stop`, `length`, `max-tokens`, …). */
     readonly finishKind?: string
+    /** The provider's refusal message, when `finishKind === 'error'`. */
+    readonly finishFailure?: string
+    /** Roles and block types of the request that produced this step. */
+    readonly requestShape?: string
     /**
      * One entry per executed call: what it was, how much text came back, whether the
      * host flagged it.
@@ -218,14 +255,27 @@ export async function runToolLoop(request: ToolLoopRequest): Promise<ToolLoopOut
     // exhaustion, not a model that declined — the same distinction that took several runs
     // to establish for `compress-cues`, and it costs one extraction here.
     let finishKind: string | undefined
+    /** What the provider refused, when the step ended in error. */
+    let finishFailure: string | undefined
     for await (const raw of stream) {
       // Record the shape before folding it. A type that `accumulate` ignores is
       // exactly the information a diagnosis needs, so the log cannot be derived
       // afterwards from the accumulator's own output.
       if (typeof raw === 'object' && raw !== null) {
-        const event = raw as { type?: unknown; reason?: { kind?: unknown } }
+        const event = raw as {
+          type?: unknown
+          reason?: { kind?: unknown; failure?: unknown }
+        }
         if (typeof event.type === 'string') eventTypes.push(event.type)
-        if (event.type === 'finish' && typeof event.reason?.kind === 'string') finishKind = event.reason.kind
+        if (event.type === 'finish' && typeof event.reason?.kind === 'string') {
+          finishKind = event.reason.kind
+          // The FAILURE, not just its kind.
+          //
+          // `FinishReasonMap.error = { kind: 'error'; failure: LlmFailure }`
+          // (`dsh-llm/lib/typert.host.js:356`). Recording only `kind` produced a log that
+          // said `finish=error` for six rounds without ever naming what was rejected.
+          if (event.reason.failure !== undefined) finishFailure = describeFailure(event.reason.failure)
+        }
       }
       accumulate(raw, collected, pending)
     }
@@ -235,6 +285,10 @@ export async function runToolLoop(request: ToolLoopRequest): Promise<ToolLoopOut
       calls: collected.calls.length,
       textChars: collected.text.length,
       finishKind,
+      ...finishFailure === undefined ? {} : { finishFailure },
+      // The request shape at the moment it was refused, so one run answers both
+      // "what failed" and "was the message we sent well formed".
+      requestShape: describeMessages(messages),
       // What the PREVIOUS step's calls returned, so a step that produces nothing can be
       // read against the evidence it just received.
       results: [...toolResults],
