@@ -158,4 +158,57 @@ describe('verify re-checks a memory whose code moved', () => {
       expect(seen.prompts.join('\n')).not.toContain(`- id ${String(id)}`)
     } finally { h.done() }
   })
+
+  it('reads the whole project, so a row past the old 200-row window can be gated at all', async () => {
+    const h = harness(false)
+    try {
+      // 260 rows: the last one is the target. Under the old `SCAN = 200` constant the
+      // gate never saw it, so "a verified memory whose file changed comes back" was
+      // impossible for two thirds of a real corpus (measured 2026-11-29: 713 of 913
+      // rows outside the window, 225 of them citing files).
+      const ids: number[] = []
+      for (let i = 0; i < 260; i += 1) {
+        const seeded = h.writer.writeMemory({
+          identity: IDENTITY, category: 'ARCHITECTURE',
+          content: `src/f${String(i)}.ts declares export ${String(i)}`, sessionId: 's',
+        })
+        ids.push((seeded as { id: number }).id)
+      }
+      const target = ids[ids.length - 1] as number
+
+      const seen = { prompts: [] as string[] }
+      const outcome = await runVerifyTick({
+        writer: h.writer, identity: IDENTITY, projectRoot: h.root,
+        llm: llm(seen) as never, route: ROUTE, sessionId: 's', journal: journal(),
+        now: () => Date.now(),
+        // Above the old constant and inside the corpus: the number that used to bind.
+        batchSize: 300,
+      })
+      // `pool` is what the gate read. 260, not 200, is the whole fix.
+      expect(outcome.pool).toBe(260)
+      // And the row at the far end is actually reachable.
+      expect(seen.prompts.join('\n')).toContain(`- id ${String(target)}`)
+    } finally { h.done() }
+  })
+
+  it('still honours an explicit scan cap when a caller sets one', async () => {
+    const h = harness(false)
+    try {
+      for (let i = 0; i < 260; i += 1) {
+        h.writer.writeMemory({
+          identity: IDENTITY, category: 'ARCHITECTURE',
+          content: `src/g${String(i)}.ts declares export ${String(i)}`, sessionId: 's',
+        })
+      }
+      const outcome = await runVerifyTick({
+        writer: h.writer, identity: IDENTITY, projectRoot: h.root,
+        llm: llm({ prompts: [] }) as never, route: ROUTE, sessionId: 's', journal: journal(),
+        now: () => Date.now(),
+        // The escape hatch a pathological corpus can use; a hit is the caller's own
+        // decision, which is why it is a parameter and not a constant.
+        scanLimit: 50,
+      })
+      expect(outcome.pool).toBe(50)
+    } finally { h.done() }
+  })
 })

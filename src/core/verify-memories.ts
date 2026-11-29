@@ -95,6 +95,19 @@ export interface VerifyDeps {
   readonly journal: Journal
   readonly now?: () => number
   readonly batchSize?: number
+  /**
+   * Cap on rows read for the GATE. Omitted = the whole project.
+   *
+   * A constant 200 sat here and silently bounded the one property this lane exists
+   * for: "a verified memory whose file changed comes back into scope". Measured
+   * 2026-11-29 on a 913-row project, 713 rows were outside that window and 225 of them
+   * cite files — for two thirds of the corpus the gate could never open, and the
+   * incremental mechanism was correct but unreachable.
+   *
+   * Visibility is cheap (one read plus one `git diff` for the whole set); what must
+   * stay bounded is the work, which `batchSize` bounds.
+   */
+  readonly scanLimit?: number
   readonly timeoutMs?: number
 }
 
@@ -161,8 +174,6 @@ const VERIFY_MAX_TOKENS = 16_384
  * next one (and the lease would refuse it anyway).
  */
 const VERIFY_TIMEOUT_MS = 300_000
-/** How many unverified rows to examine when looking for ones that cite files. */
-const SCAN = 200
 const CONTENT_PREVIEW = 700
 
 /**
@@ -623,7 +634,10 @@ export async function runVerifyTick(deps: VerifyDeps): Promise<VerifyOutcome> {
   // half and made the second unreachable — a memory could say
   // "director.py:707 gates the aspect ratio", stay byte-identical, and never be
   // looked at again while the file was rewritten three times.
-  const all = writer.listMemories(identity, { now, limit: SCAN })
+  const scanLimit = deps.scanLimit
+  const all = scanLimit === undefined
+    ? writer.listMemories(identity, { now })
+    : writer.listMemories(identity, { now, limit: scanLimit })
   const mappings = all.length === 0 ? new Map<number, readonly string[]>() : writer.memoryFileMappings(identity, all.map(row => row.id))
   // `verifiedAt` per row: the gate compares each memory's own verification time,
   // because two rows verified a week apart have different "since" windows.
