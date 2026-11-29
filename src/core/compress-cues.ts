@@ -88,6 +88,13 @@ export interface CompressCuesOutcome {
      * means the prompt produced the wrong shape.
      */
     | 'empty-answer'
+    /**
+     * The stream ended because the output budget ran out, with no text produced.
+     *
+     * Upstream's `length-capped` (`hidden-single-shot.ts:154`). Distinct from
+     * `empty-answer` because the cause is known and the fix is a number, not a prompt.
+     */
+    | 'length-capped'
 }
 
 const DEFAULT_BATCH = 30
@@ -100,10 +107,24 @@ const DEFAULT_BATCH = 30
  * `parse-failed` with `answerChars: 0` — the model answered nothing at all, because
  * 30 cues over a dense grammar is comfortably more than 4000 tokens of thinking.
  *
- * 16000 leaves room for that reasoning plus ~1500 tokens of manifest.
+ * 16000 was still not enough: measured 2026-11-29 19:41 with that budget,
+ * `reasoningChars: 31443` and `answerChars: 0` — roughly 15,700 tokens of thinking,
+ * which consumed the whole allowance before the first cue was written.
+ *
+ * Upstream names this condition explicitly (`hidden-single-shot.ts:154`): "ran out of
+ * output budget while reasoning (length-capped at N tokens, no text) — set
+ * dreamer.maxTokens or use a low-reasoning model". 32000 doubles the headroom while
+ * staying far below the routed model's own ceiling.
  */
-const MAX_TOKENS = 16_000
-const DEFAULT_TIMEOUT_MS = 90_000
+const MAX_TOKENS = 32_000
+/**
+ * Per-call deadline, matching upstream's `CHUNK_TIMEOUT_FLOOR_MS` (240 000).
+ *
+ * 90 000 was ours and it is short for a model that reasons for ~31 000 characters
+ * before writing; a call cut at 90 s reports nothing about where it stopped. Still
+ * under the 5-minute dream lease, so a slow call cannot stack behind the next one.
+ */
+const DEFAULT_TIMEOUT_MS = 240_000
 
 /**
  * The prompt, kept close to upstream's wording.
@@ -230,6 +251,7 @@ export async function runCompressCuesTick(deps: CompressCuesDeps): Promise<Compr
 
   let text = ''
   let reasoningChars = 0
+  let finishKind: string | undefined
   try {
     const deadline = new AbortController()
     const timer = setTimeout(() => deadline.abort(), deps.timeoutMs ?? DEFAULT_TIMEOUT_MS)
@@ -248,6 +270,12 @@ export async function runCompressCuesTick(deps: CompressCuesDeps): Promise<Compr
         // not tell it apart from a model that returned a fenced or truncated manifest
         // — all three used to read as `parse-failed`.
         else if (event.type === 'reasoning-delta' && typeof event.text === 'string') reasoningChars += event.text.length
+        else if (event.type === 'finish') {
+          // The provider's own verdict on why the stream ended. `length` with no text
+          // is upstream's `length-capped` case: the budget went into reasoning.
+          const reason = (event as { reason?: { kind?: unknown } }).reason
+          finishKind = typeof reason?.kind === 'string' ? reason.kind : undefined
+        }
       }
     } finally {
       clearTimeout(timer)
@@ -285,9 +313,20 @@ export async function runCompressCuesTick(deps: CompressCuesDeps): Promise<Compr
       hasCloseTag: text.includes('</cues>'),
       hasFence: text.includes('```'),
       maxTokens: MAX_TOKENS,
+      finishKind,
       },
     )
-    return { ...base, pool: pool.length, scanned: due.length, reason: text.length === 0 ? 'empty-answer' : 'parse-failed' }
+    // `length` with no text is the diagnosis upstream spells out: the whole output
+    // budget went into reasoning. Naming it separately means the next reader does not
+    // have to infer it from a character count.
+    return {
+      ...base,
+      pool: pool.length,
+      scanned: due.length,
+      reason: text.length > 0
+        ? 'parse-failed'
+        : finishKind === 'length' ? 'length-capped' : 'empty-answer',
+    }
   }
 
   const byId = new Map(due.map(row => [row.id, row]))

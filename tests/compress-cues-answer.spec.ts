@@ -100,4 +100,58 @@ describe('an empty answer', () => {
       expect(outcome.reason).toBe('empty-answer')
     } finally { h.done() }
   })
+
+  it('names a stream that ended on the length limit as length-capped', async () => {
+    const h = harness()
+    try {
+      const outcome = await runCompressCuesTick({
+        writer: h.writer, identity: ID, route: { provider: 'p', model: 'm' }, now: () => 2_000,
+        // Measured 2026-11-29 19:41: 31 443 reasoning characters, zero answer text,
+        // stream ended by the output limit. Upstream calls this `length-capped` and
+        // points at the token setting; inferring it from a character count is worse.
+        llm: {
+          async *stream() {
+            yield { type: 'reasoning-delta', text: 'r'.repeat(31_443) }
+            yield { type: 'finish', reason: { kind: 'length' } }
+          },
+        } as never,
+      })
+      expect(outcome.reason).toBe('length-capped')
+    } finally { h.done() }
+  })
+
+  it('does not call a plain stop a length cap', async () => {
+    const h = harness()
+    try {
+      const outcome = await runCompressCuesTick({
+        writer: h.writer, identity: ID, route: { provider: 'p', model: 'm' }, now: () => 2_000,
+        llm: {
+          async *stream() {
+            yield { type: 'reasoning-delta', text: 'short thought' }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          },
+        } as never,
+      })
+      // A model that stopped on its own is a prompt problem, not a budget problem.
+      expect(outcome.reason).toBe('empty-answer')
+    } finally { h.done() }
+  })
+
+  it('keeps a text answer out of the length-capped bucket', async () => {
+    const h = harness()
+    try {
+      const outcome = await runCompressCuesTick({
+        writer: h.writer, identity: ID, route: { provider: 'p', model: 'm' }, now: () => 2_000,
+        llm: {
+          async *stream() {
+            // Truncated mid-manifest: there IS text, so the remedy is the prompt or a
+            // larger budget, and `parse-failed` is the honest label.
+            yield { type: 'text-delta', text: '<cues><cue id="1">a→' }
+            yield { type: 'finish', reason: { kind: 'length' } }
+          },
+        } as never,
+      })
+      expect(outcome.reason).toBe('parse-failed')
+    } finally { h.done() }
+  })
 })
