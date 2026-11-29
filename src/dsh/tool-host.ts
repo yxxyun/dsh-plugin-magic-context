@@ -106,18 +106,43 @@ function textOf(result: HostToolResult): string {
 export function hostToolsAsLoopTools(
   host: HostTools,
   allowed: readonly string[] = READ_ONLY_TOOL_NAMES,
+  /**
+   * Observation hook: what the global view held, and what survived the allowlist.
+   *
+   * Injected rather than logged here so this module stays free of the journal, and
+   * so a test can assert the two lists without a logger.
+   */
+  onSchemas?: (report: { readonly available: readonly string[]; readonly kept: readonly string[] }) => void,
 ): ToolLoopTools {
   const allow = new Set(allowed)
   return {
     schemas() {
-      return host
-        .definitions()
+      const all = host.definitions()
+      const kept = all
         .filter(definition => allow.has(definition.name))
         .map(definition => ({
           name: definition.name,
           description: definition.description,
           parameters: definition.parameters,
         }))
+      // Report the names, not just the count.
+      //
+      // `ctx.tools.definitions()` takes an OPTIONAL scope: "the viewing scope (the
+      // agent); omitted = the global view" (`dsh-tools/lib/index.js:454`). A dream
+      // task has no agent, so it asks the global view — and if the filesystem tools
+      // are registered under some agent's scope instead of the root, the global
+      // view is empty and `schemas()` returns nothing.
+      //
+      // Measured 2026-11-29: the tool lane produced 92 `text-delta` events and zero
+      // `tool-call-delta`, which is exactly what a request sent WITHOUT tools looks
+      // like. `tools` is omitted entirely when `schemas.length === 0`, so the model
+      // was never offered them and there was nothing to call. Ten runs of shape
+      // debugging had assumed the opposite.
+      onSchemas?.({
+        available: all.map(definition => definition.name),
+        kept: kept.map(definition => definition.name),
+      })
+      return kept
     },
     async execute(calls: readonly ToolCallRequest[], signal: AbortSignal): Promise<readonly ToolCallOutcome[]> {
       // A name outside the allowlist is refused HERE, not silently sent: the

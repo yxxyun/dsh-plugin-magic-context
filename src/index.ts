@@ -500,7 +500,26 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
           | undefined
         if (service === undefined) return undefined
         if (typeof service.definitions !== 'function' || typeof service.execute !== 'function') return undefined
-        return hostToolsAsLoopTools(service as unknown as Parameters<typeof hostToolsAsLoopTools>[0])
+        return hostToolsAsLoopTools(
+          service as unknown as Parameters<typeof hostToolsAsLoopTools>[0],
+          undefined,
+          // What the GLOBAL view of `ctx.tools` holds.
+          //
+          // A dream task has no agent, and `definitions()` treats an omitted scope
+          // as "the global view" while the main loop resolves through an agent. If
+          // the filesystem tools live under an agent scope, this list is empty, no
+          // tools are sent, and the model — offered nothing — answers in prose.
+          // Measured 2026-11-29: 92 text-delta events, zero tool-call-delta, which
+          // is exactly that shape. Ten runs of debugging had assumed a format bug.
+          report => {
+            journal?.info(
+              'boot',
+              `dream tools: global view has ${String(report.available.length)} definition(s), `
+                + `${String(report.kept.length)} usable [${report.kept.join(' ')}]`,
+              { available: report.available, kept: report.kept },
+            )
+          },
+        )
       },
     },
     curate: {

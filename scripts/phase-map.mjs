@@ -36,6 +36,9 @@ const PHASE_BASE = [
   // The host side of the loop: which tools a background tick may see, and that a
   // name outside that list is refused here rather than forwarded.
   'tests/tool-host.spec.ts',
+  // What the GLOBAL view of ctx.tools holds: an empty one means the request went
+  // out with no tools at all, which reads as "the model chose not to call".
+  'tests/tool-host-schemas.spec.ts',
   // The two verify modes side by side: evidence pasted vs evidence fetched. The
   // pinned difference is that tool mode withholds the file body.
   'tests/verify-tool-mode.spec.ts',
