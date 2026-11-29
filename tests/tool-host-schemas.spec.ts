@@ -31,6 +31,7 @@ describe('the schema report', () => {
     const tools = hostToolsAsLoopTools(
       host(['read', 'grep', 'glob', 'write', 'bash']),
       undefined,
+      undefined,
       report => reports.push({ available: report.available, kept: report.kept }),
     )
     tools.schemas()
@@ -45,7 +46,7 @@ describe('the schema report', () => {
 
   it('reports an empty global view without throwing', () => {
     const reports: Array<{ available: readonly string[]; kept: readonly string[] }> = []
-    const tools = hostToolsAsLoopTools(host([]), undefined, report => reports.push({ available: report.available, kept: report.kept }))
+    const tools = hostToolsAsLoopTools(host([]), undefined, undefined, report => reports.push({ available: report.available, kept: report.kept }))
     expect(tools.schemas()).toEqual([])
     // The empty list is the evidence that the scope question is the problem; a
     // silent zero-length return is what made ten runs of debugging guess wrongly.
@@ -63,7 +64,7 @@ describe('the schema report', () => {
       ...host(['ctx_memory', 'ssh_exec']),
       get: (name: string) => (name === 'read' ? { name: 'read' } : undefined),
     }
-    hostToolsAsLoopTools(hostWithGet, undefined, report => probes.push([...report.probe])).schemas()
+    hostToolsAsLoopTools(hostWithGet, undefined, undefined, report => probes.push([...report.probe])).schemas()
     // Six probes now: the OEM three and their `dsh-ops` republished counterparts.
     // A host that republishes `read` as `ops_inspect_local_file` resolves the lane
     // through the second family, and the probe is what tells the two apart.
@@ -75,7 +76,7 @@ describe('the schema report', () => {
 
   it('omits the probe when the host has no get', () => {
     const probes: string[][] = []
-    hostToolsAsLoopTools(host([]), undefined, report => probes.push([...report.probe])).schemas()
+    hostToolsAsLoopTools(host([]), undefined, undefined, report => probes.push([...report.probe])).schemas()
     // An older host without `get` must not be reported as "everything absent".
     expect(probes[0]).toEqual([])
   })
@@ -90,5 +91,64 @@ describe('the schema report', () => {
     const tools = hostToolsAsLoopTools(host(['read', 'grep', 'glob']), ['glob'])
     // A caller that names its own subset is making a narrower grant on purpose.
     expect(tools.schemas().map(schema => schema.name)).toEqual(['glob'])
+  })
+
+  it('asks about the resolved scope, not the global view', () => {
+    // `dsh-tools` documents the argument as "the viewing scope (the agent), or
+    // undefined for the global view". Measured 2026-11-29: the global view held 21
+    // plugin tools and NO filesystem tool at all, because `dsh-ops` republishes into
+    // "the Agent's own layer" on purpose (`session-shells.js:314`). Passing the agent
+    // is the whole fix — no allowlist spelling could have reached those tools.
+    const seen: unknown[] = []
+    const agent = { id: 'a1' }
+    const scopeHost = {
+      definitions: (scope?: unknown) => {
+        seen.push(scope)
+        // Model the real host: the global view has only plugin tools.
+        const names = scope === undefined ? ['ctx_memory', 'ssh_exec'] : ['ctx_memory', 'read', 'grep', 'glob']
+        return names.map(name => ({ name, description: `${name} tool`, parameters: { type: 'object', properties: {} } }))
+      },
+      execute: async () => ({ results: [] }),
+    }
+    const tools = hostToolsAsLoopTools(scopeHost, undefined, () => agent)
+    expect(tools.schemas().map(schema => schema.name)).toEqual(['read', 'grep', 'glob'])
+    expect(seen).toEqual([agent])
+  })
+
+  it('falls back to the global view when no agent is live', () => {
+    // A tick that fires before any turn has opened an agent still has to run. It
+    // reports what the global view holds rather than pretending it has tools.
+    const seen: unknown[] = []
+    const scopeHost = {
+      definitions: (scope?: unknown) => {
+        seen.push(scope)
+        return [{ name: 'ctx_memory', description: 'x', parameters: { type: 'object', properties: {} } }]
+      },
+      execute: async () => ({ results: [] }),
+    }
+    const tools = hostToolsAsLoopTools(scopeHost, undefined, () => undefined)
+    expect(tools.schemas()).toEqual([])
+    expect(seen).toEqual([undefined])
+  })
+
+  it('re-resolves the scope on every call', () => {
+    // The first turn of a process opens the agent after the plugin mounted, so a
+    // scope captured once would stay undefined for the life of the install — the
+    // same shape as the cold-start bug that once kept the vector lane shut.
+    let live: unknown
+    const names: string[][] = []
+    const scopeHost = {
+      definitions: (scope?: unknown) => {
+        const list = scope === undefined ? ['ctx_memory'] : ['read', 'grep', 'glob']
+        names.push(list)
+        return list.map(name => ({ name, description: 'x', parameters: { type: 'object', properties: {} } }))
+      },
+      execute: async () => ({ results: [] }),
+    }
+    const tools = hostToolsAsLoopTools(scopeHost, undefined, () => live)
+    expect(tools.schemas()).toEqual([])
+    live = { id: 'a1' }
+    expect(tools.schemas().map(schema => schema.name)).toEqual(['read', 'grep', 'glob'])
+    expect(names).toEqual([['ctx_memory'], ['read', 'grep', 'glob']])
   })
 })

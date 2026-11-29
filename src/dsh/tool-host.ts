@@ -89,16 +89,24 @@ export interface HostToolBatchResult {
 
 /** `ctx.tools`, as far as this adapter is concerned. */
 export interface HostTools {
-  definitions(): readonly HostToolDefinition[]
   /**
-   * Optional direct lookup, present on the real `ctx.tools`.
+   * Visible definitions for one viewing scope.
    *
-   * `definitions()` and `get()` answer different questions: `definitions()` lists
-   * what the GLOBAL view holds, `get(name)` asks whether that name is resolvable at
-   * all. When the two disagree the cause is scope, not registration — and scope is
-   * exactly what a dream task (which has no agent) gets wrong.
+   * The scope argument is not optional decoration. `dsh-tools` documents it as
+   * "the viewing scope (the agent), or undefined for the global view", and the two
+   * answers differ by everything: `register()` puts a tool in the calling agent's
+   * layer whenever that context is scoped, and `restrict()` REQUIRES a scoped
+   * context (`tools.restrict() requires a scoped context (agent.ctx)`).
+   *
+   * Measured 2026-11-29: `global view has 21 definition(s), 0 usable`, with all six
+   * candidate names absent — `ctx_*`, `ssh_*`, `team_*`, `purge_*` were there and no
+   * filesystem tool was. `dsh-ops` republishes on purpose "in the Agent's own layer"
+   * (`session-shells.js:314`), so a caller with no agent sees none of them. Renaming
+   * the allowlist could never have fixed that; the scope could.
    */
-  get?(name: string): unknown
+  definitions(scope?: unknown): readonly HostToolDefinition[]
+  /** Direct lookup in one scope; see {@link definitions}. */
+  get?(name: string, scope?: unknown): unknown
   execute(input: {
     readonly calls: ReadonlyArray<{
       readonly type: 'tool-call'
@@ -155,6 +163,14 @@ export function hostToolsAsLoopTools(
    * Injected rather than logged here so this module stays free of the journal, and
    * so a test can assert the two lists without a logger.
    */
+  /**
+   * The viewing scope to ask about. Called on every `schemas()` so a scope that
+   * appears later (the first turn opens an agent) is picked up without a remount.
+   *
+   * Returning `undefined` means "use the global view", which is what a host with no
+   * live agent can offer — and the report then says so explicitly.
+   */
+  resolveScope?: () => unknown,
   onSchemas?: (report: {
     readonly available: readonly string[]
     readonly kept: readonly string[]
@@ -169,7 +185,8 @@ export function hostToolsAsLoopTools(
   const probeNames = [...allow]
   return {
     schemas() {
-      const all = host.definitions()
+      const scope = resolveScope?.()
+      const all = host.definitions(scope)
       const kept = all
         .filter(definition => allow.has(definition.name))
         .map(definition => ({
@@ -197,7 +214,7 @@ export function hostToolsAsLoopTools(
         // "absent" would be a fabricated answer to a question that was never asked.
         probe: host.get === undefined
           ? []
-          : probeNames.map(name => `${name}=${host.get?.(name) === undefined ? 'absent' : 'present'}`),
+          : probeNames.map(name => `${name}=${host.get?.(name, scope) === undefined ? 'absent' : 'present'}`),
       })
       return kept
     },

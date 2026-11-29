@@ -503,18 +503,32 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
         return hostToolsAsLoopTools(
           service as unknown as Parameters<typeof hostToolsAsLoopTools>[0],
           undefined,
-          // What the GLOBAL view of `ctx.tools` holds.
+          // Which agent's view to ask about.
           //
-          // A dream task has no agent, and `definitions()` treats an omitted scope
-          // as "the global view" while the main loop resolves through an agent. If
-          // the filesystem tools live under an agent scope, this list is empty, no
-          // tools are sent, and the model — offered nothing — answers in prose.
-          // Measured 2026-11-29: 92 text-delta events, zero tool-call-delta, which
-          // is exactly that shape. Ten runs of debugging had assumed a format bug.
+          // `ctx.tools.definitions()` takes "the viewing scope (the agent), or
+          // undefined for the global view". A dream task has no agent of its own, but
+          // the host almost always has one live — and `dsh-ops` registers its tools
+          // "in the Agent's own layer" on purpose, so the global view holds only
+          // plugin-level tools (`ctx_*`, `ssh_*`, `team_*`) and no filesystem tool.
+          //
+          // Measured 2026-11-29: `global view has 21 definition(s), 0 usable`, all six
+          // candidate names absent. Borrowing a live agent's view is what turns that
+          // into a working lane. Any agent's view serves: the read-only tools are
+          // the same set in every preset, and `execute` dispatches by name.
+          () => {
+            try {
+              const agents = (ctx as unknown as { agents?: { list?: () => readonly unknown[] } }).agents
+              return agents?.list?.()[0]
+            } catch {
+              return undefined
+            }
+          },
+          // What the view actually holds, so an empty lane explains itself instead
+          // of looking like a model that refused to read.
           report => {
             journal?.info(
               'boot',
-              `dream tools: global view has ${String(report.available.length)} definition(s), `
+              `dream tools: view has ${String(report.available.length)} definition(s), `
                 + `${String(report.kept.length)} usable [${report.kept.join(' ')}] `
                 + `probe [${report.probe.join(' ')}]`,
               { available: report.available, kept: report.kept, probe: report.probe },
