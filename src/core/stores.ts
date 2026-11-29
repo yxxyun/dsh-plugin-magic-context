@@ -604,6 +604,8 @@ export interface AdapterStores {
    * either the cron is empty or it names an instant that cannot occur.
    */
   upsertDreamSchedule(row: DreamScheduleRow): void
+  /** Remove a schedule row. Used to retire a task this build no longer runs. */
+  deleteDreamSchedule(projectPath: string, task: string): void
   /**
    * Tasks whose `next_due_at` has passed, oldest first, across every project.
    *
@@ -2302,6 +2304,11 @@ export function openStores(dataDir: string): AdapterStores {
     return row === undefined ? undefined : toDreamSchedule(row)
   }
 
+  const deleteDreamSchedule = (projectPath: string, task: string): void => {
+    db.prepare('DELETE FROM dream_schedule WHERE project_path = ? AND task = ?')
+      .run(projectPath, task)
+  }
+
   const listDreamSchedules = (projectPath: string): DreamScheduleRow[] =>
     (db.prepare('SELECT * FROM dream_schedule WHERE project_path = ? ORDER BY task')
       .all(projectPath) as unknown as DreamScheduleDbRow[]).map(toDreamSchedule)
@@ -2547,6 +2554,7 @@ export function openStores(dataDir: string): AdapterStores {
     retireNotes,
     pruneNotes,
     getDreamSchedule,
+    deleteDreamSchedule,
     listDreamSchedules,
     listDreamProjects,
     upsertDreamSchedule,

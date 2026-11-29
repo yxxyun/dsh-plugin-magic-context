@@ -138,6 +138,19 @@ export function ensureDreamSchedules(
   projectPath: string,
   now: number,
 ): { seeded: DreamTaskName[]; existing: DreamTaskName[] } {
+  // Retire rows naming a task this build no longer runs.
+  //
+  // The runner already SKIPS them (`runDueDreamTasks`), so they are harmless
+  // except for what they cost: measured 2026-11-29, `auto-stage-global` had
+  // been deleted from the code but left 12 schedule rows behind across 12
+  // projects, and every tick logged `dream: skipping unknown task` — 156 rows
+  // before anyone looked. A schedule row is a claim that a task exists; when
+  // it does not, the row is the lie to remove, not the symptom to log.
+  for (const row of stores.listDreamSchedules(projectPath)) {
+    if (!(CANONICAL_DREAM_TASKS as readonly string[]).includes(row.task)) {
+      stores.deleteDreamSchedule(projectPath, row.task)
+    }
+  }
   const seeded: DreamTaskName[] = []
   const existing: DreamTaskName[] = []
   for (const task of CANONICAL_DREAM_TASKS) {

@@ -206,6 +206,25 @@ describe('ensureDreamSchedules', () => {
   })
 })
 
+  it('retires a schedule row naming a task this build no longer runs', () => {
+    // Measured 2026-11-29: `auto-stage-global` was deleted from the code but left
+    // 12 rows behind, one per project, and every tick logged "skipping unknown
+    // task" — 156 journal rows before anyone looked. The row is the claim that a
+    // task exists; when it does not, the row is the lie to remove.
+    stores.upsertDreamSchedule({
+      projectPath: PROJECT,
+      task: 'auto-stage-global',
+      cron: '17 * * * *',
+      consecutiveFailures: 0,
+      enabled: true,
+      updatedAt: 1,
+    })
+    ensureDreamSchedules(stores, PROJECT, 1_000)
+    expect(stores.listDreamSchedules(PROJECT).some(row => row.task === 'auto-stage-global')).toBe(false)
+    // The canonical tasks are still seeded.
+    expect(stores.listDreamSchedules(PROJECT).length).toBeGreaterThan(0)
+  })
+
 describe('runDueDreamTasks', () => {
   /** Seed one task as due at `nextDueAt` and return the handler's call recorder. */
   const arm = (task: string, nextDueAt: number, cron = '17 4 * * *') => {
