@@ -55,6 +55,13 @@ export interface DreamLease {
   heldBy(leaseKey: string): boolean
 }
 
+/**
+ * How long a lease held by another fiber of THIS process must sit untouched before it is
+ * treated as abandoned. A live holder refreshes on every run, so this only ever reclaims
+ * a row whose owner stopped working.
+ */
+const SAME_PID_GRACE_MS = 60_000
+
 const CREATE_TABLE_SQL = `
 CREATE TABLE IF NOT EXISTS dream_lease(
   lease_key TEXT PRIMARY KEY,
@@ -104,7 +111,19 @@ export function openDreamLease(options: DreamLeaseOptions): DreamLease {
     // scheduler for fifteen minutes after a crash. The delete is fenced on every
     // column we read, so a lease that changed hands in between survives.
     const existing = blocker(leaseKey)
-    if (existing !== null && !pidAlive(existing.ownerPid)) {
+    // A lease left behind by a PREVIOUS fiber of this same process is dead too, but
+    // `pidAlive` cannot see that: the pid is ours, so it looks alive.
+    //
+    // Measured 2026-11-30 00:23 — disabling and re-enabling the plugin to reload it left
+    // `verify for dir:… is leased elsewhere` for the full fifteen-minute TTL, because the
+    // disposed instance had taken the lease moments earlier. The grace period keeps the
+    // rule honest: a holder that is genuinely running refreshes `acquired_at` every run,
+    // so only an abandoned row is older than the grace.
+    const samePidStale = existing !== null
+      && existing.ownerPid === process.pid
+      && existing.holderId !== holderId
+      && now() - existing.acquiredAt > SAME_PID_GRACE_MS
+    if (existing !== null && (!pidAlive(existing.ownerPid) || samePidStale)) {
       const reclaimed = db.prepare(
         `DELETE FROM dream_lease
           WHERE lease_key = ? AND holder_id = ? AND owner_pid = ?

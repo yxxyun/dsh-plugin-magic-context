@@ -253,6 +253,10 @@ export function hostToolsAsLoopTools(
     readonly sent: readonly string[]
     readonly received: readonly string[]
     readonly unmatched: number
+    /** Present when the step's admitted set could not be built. */
+    readonly resolveError?: string
+    /** `present`/`absent`/`probe-failed` per call, as `get()` saw it at dispatch time. */
+    readonly visible?: readonly string[]
   }) => void,
 ): ToolLoopTools {
   const allow = new Set(allowed)
@@ -333,6 +337,8 @@ export function hostToolsAsLoopTools(
       // The host's own loop always resolves a set per step and disposes it afterwards.
       const dispatchAgent = resolveScope?.()
       let toolSet: { dispose: () => void } | undefined
+      /** Why the step's set could not be built, when it could not. */
+      let resolveError: string | undefined
       if (host.resolve !== undefined && dispatchAgent !== undefined) {
         try {
           toolSet = await host.resolve({ agent: dispatchAgent, signal })
@@ -341,9 +347,13 @@ export function hostToolsAsLoopTools(
         } catch (error) {
           // A scope that cannot resolve is not a reason to drop the batch: the calls fall
           // back to whatever the root executor can see, and the outcome says so.
+          //
+          // The REASON travels with it. Swallowing it cost a whole restart cycle on
+          // 2026-11-30 00:02: the journal said `received: []` and nothing else, which is
+          // indistinguishable from "the host has no tools" and "the set failed to build".
           toolSet = undefined
+          resolveError = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
           onExecute?.({ sent: permitted.map(call => call.id), received: [], unmatched: 0 })
-          void error
         }
       }
       try {
@@ -380,12 +390,27 @@ export function hostToolsAsLoopTools(
       // Say so when the ids do not line up. A silent positional match would hide a host
       // contract change, and the next person would have to rediscover it from character
       // counts — which is exactly how this one was found.
+      // Is the definition VISIBLE from here, and did the executor still refuse it?
+      //
+      // `definitions`/`get` read `view(scope).visible`; `execute` goes through
+      // `executable(name, scope, toolSet)` and then the executor's own selection. Logging
+      // both answers separates "the tool is not in this scope" from "the tool is here and
+      // the dispatch path lost it" — the two look identical in `unknown tool "x"`.
+      const visibleNames = permitted.map(call => {
+        try {
+          return host.get?.(call.name, dispatchAgent) === undefined ? 'absent' : 'present'
+        } catch {
+          return 'probe-failed'
+        }
+      })
       const unmatched = permitted.filter(call => !byId.has(call.id)).length
       if (unmatched > 0) {
         onExecute?.({
           sent: permitted.map(call => call.id),
           received: (batch.results ?? []).map(result => String(result.id ?? result.callId ?? '')),
           unmatched,
+          ...resolveError === undefined ? {} : { resolveError },
+          visible: visibleNames,
         })
       }
       const answered = permitted.map((call, index): ToolCallOutcome => {

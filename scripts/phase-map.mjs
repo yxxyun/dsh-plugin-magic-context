@@ -374,6 +374,9 @@ const PHASE_E = [
   // The clock: strictly-after semantics, Vixie dom/dow OR-matching, and an
   // impossible expression resolving to null instead of a far-future date.
   'tests/dream-cron.spec.ts',
+  // A lease left by a previous fiber of this same pid looks alive to `pidAlive`, which
+  // is what stalled the scheduler for a full TTL after a plugin reload.
+  'tests/dream-lease-reclaim.spec.ts',
   // Which lanes may read a file: the transport value, and that it matches the one place
   // a tool set is actually handed over.
   'tests/dream-tool-loop-transport.spec.ts',
