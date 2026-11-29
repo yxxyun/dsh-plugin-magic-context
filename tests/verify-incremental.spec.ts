@@ -248,4 +248,59 @@ describe('verify re-checks a memory whose code moved', () => {
       expect(seen.prompts.join('\n')).toContain(`- id ${String(id)}`)
     } finally { h.done() }
   })
+
+  it('lets a remembered skip expire instead of suppressing the row forever', async () => {
+    // In the `full` path (no git) there is no evidence signal, so a permanent skip would
+    // mean "never verify this again". Measured 2026-11-29 22:53: `verify` returned
+    // `empty-pool` on a 913-row project where every candidate carried a live skip.
+    const h = harness(false)
+    try {
+      const seeded = h.writer.writeMemory({
+        identity: IDENTITY, category: 'ARCHITECTURE',
+        content: 'src/a.ts exports the scheduler', sessionId: 's',
+      })
+      const id = (seeded as { id: number }).id
+      const nineDaysAgo = Date.now() - 9 * 24 * 60 * 60 * 1000
+      h.writer.recordVerifySkip({
+        identity: IDENTITY, id,
+        contentHash: memoryContentHash('src/a.ts exports the scheduler'),
+        at: nineDaysAgo,
+      })
+
+      const seen = { prompts: [] as string[] }
+      await runVerifyTick({
+        writer: h.writer, identity: IDENTITY, projectRoot: h.root,
+        llm: llm(seen) as never, route: ROUTE, sessionId: 's', journal: journal(),
+        now: () => Date.now(),
+      })
+      // Nine days is past the seven-day TTL, so the row must be offered to the model.
+      expect(seen.prompts.join('\n')).toContain(`- id ${String(id)}`)
+    } finally { h.done() }
+  })
+
+  it('still honours a fresh skip in the path that has no other signal', async () => {
+    // The TTL must not become "no skips at all": the point of recording one is that a
+    // repeated decline is not re-asked on every tick.
+    const h = harness(false)
+    try {
+      const seeded = h.writer.writeMemory({
+        identity: IDENTITY, category: 'ARCHITECTURE',
+        content: 'src/b.ts exports the scheduler', sessionId: 's',
+      })
+      const id = (seeded as { id: number }).id
+      h.writer.recordVerifySkip({
+        identity: IDENTITY, id,
+        contentHash: memoryContentHash('src/b.ts exports the scheduler'),
+        at: Date.now(),
+      })
+
+      const seen = { prompts: [] as string[] }
+      await runVerifyTick({
+        writer: h.writer, identity: IDENTITY, projectRoot: h.root,
+        llm: llm(seen) as never, route: ROUTE, sessionId: 's', journal: journal(),
+        now: () => Date.now(),
+      })
+      expect(seen.prompts.join('\n')).not.toContain(`- id ${String(id)}`)
+    } finally { h.done() }
+  })
 })

@@ -40,6 +40,7 @@ function writer(recording: { verified: number[] }) {
       status: 'active',
       updatedAt: 1,
     }],
+    verifySkipState: () => new Map(),
     verifySkipHashes: () => new Map(),
     // The gate reads mappings; absent means "unknown", which the task treats as
     // mapped-but-unmapped and puts in scope.

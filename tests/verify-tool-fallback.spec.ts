@@ -32,6 +32,7 @@ function writer(seen: { verified: number[] }) {
       id: 1, identity: ID, category: 'ARCHITECTURE',
       content: 'a.ts:1 declares the gate', importance: 60, status: 'active', updatedAt: 1,
     }],
+    verifySkipState: () => new Map(),
     verifySkipHashes: () => new Map(),
     memoryFileMappings: () => new Map(),
     markVerified: (_id: string, ids: number[]) => { seen.verified.push(...ids); return ids.length },

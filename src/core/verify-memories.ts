@@ -157,6 +157,17 @@ const DEFAULT_BATCH = 8
  * rewritten `content` for every `stale` row, over up to 16 candidates with file
  * evidence attached — so it needs the larger ceiling, not merely review's.
  */
+/**
+ * How long a recorded skip suppresses re-checking.
+ *
+ * Seven days: long enough that a row the model repeatedly declines is not re-asked on
+ * every two-hour tick, short enough that a project without git still gets swept. Without
+ * an expiry the skip is permanent, and the `full` gate path has no other signal to clear
+ * it — measured 2026-11-29 22:53, `verify` returned `empty-pool` on a 913-row project
+ * because every candidate carried a live skip.
+ */
+const VERIFY_SKIP_TTL_MS = 7 * 24 * 60 * 60 * 1000
+
 const VERIFY_MAX_TOKENS = 16_384
 /**
  * Wall-clock ceiling for one verify call.
@@ -699,16 +710,27 @@ export async function runVerifyTick(deps: VerifyDeps): Promise<VerifyOutcome> {
   // on a project where 341 memories cited files that had just moved. That is the one
   // behaviour the incremental mechanism exists to provide, inverted into a permanent
   // latch.
-  const skipHashes = gate.reason !== 'full' || window.length === 0
+  const skipStates = gate.reason !== 'full' || window.length === 0
     ? undefined
-    : writer.verifySkipHashes(identity, window.map(row => row.id))
+    : writer.verifySkipState(identity, window.map(row => row.id))
   const citing: Array<{ row: MemoryRecord; references: ReturnType<typeof extractFileReferences> }> = []
   for (const row of window) {
     // A remembered skip is stepped over: the sweep already established that the
     // text alone cannot decide, and adding evidence does not help when the
     // problem was the claim, not the file. The hash is re-checked, so a rewritten
     // memory loses its skip.
-    if (skipHashes?.get(row.id) === memoryContentHash(row.content)) continue
+    // A skip expires. Without an expiry it is permanent, and in the `full` path (git
+    // unavailable) there is no other signal to clear it — so a row skipped once would
+    // never be verified again, which is exactly what `empty-pool` on a 913-row project
+    // meant at 2026-11-29 22:53.
+    //
+    // The broad lane exists to re-check rows "not visited this cycle", so periodic
+    // re-checks are part of the design; the TTL gives a skipped row that same second
+    // chance instead of opting it out forever.
+    const skip = skipStates?.get(row.id)
+    if (skip !== undefined
+      && skip.hash === memoryContentHash(row.content)
+      && now - skip.at < VERIFY_SKIP_TTL_MS) continue
     citing.push({ row, references: extractFileReferences(row.content) })
     if (citing.length >= (deps.batchSize ?? DEFAULT_BATCH)) break
   }

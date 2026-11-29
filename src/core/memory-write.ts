@@ -489,6 +489,15 @@ export interface MemoryWriter {
   /** Remembered skip hashes for the given rows (content-hash keyed). */
   verifySkipHashes(identity: string, ids: readonly number[]): ReadonlyMap<number, string>
   /**
+   * The same skips WITH the time each was recorded.
+   *
+   * The hash alone cannot express an expiry, and without one a skip is permanent: in a
+   * project where git is unavailable the gate has no other signal, so a row skipped once
+   * would never be verified again. Measured 2026-11-29 22:53, `verify` returned
+   * `empty-pool` on a 913-row project for exactly this reason.
+   */
+  verifySkipState(identity: string, ids: readonly number[]): ReadonlyMap<number, { hash: string; at: number }>
+  /**
    * The cached cue for each memory, keyed by id.
    *
    * `hash` is sha256 of the RAW content the cue was compressed from, so the
@@ -942,7 +951,8 @@ function mergeSkipMetadata(raw: string | null, key: string, contentHash: string,
 }
 
 /** The remembered skip hash in `metadata_json`, when one is well-formed. */
-function parseSkipHash(raw: string | null, key: string): string | undefined {
+/** The whole recorded skip: hash plus when it was recorded. */
+function parseSkipState(raw: string | null, key: string): { hash: string; at: number } | undefined {
   if (raw === null) return undefined
   try {
     const parsed: unknown = JSON.parse(raw)
@@ -950,11 +960,18 @@ function parseSkipHash(raw: string | null, key: string): string | undefined {
     const skip = (parsed as Record<string, unknown>)[key]
     if (typeof skip !== 'object' || skip === null || Array.isArray(skip)) return undefined
     const hash = (skip as { hash?: unknown }).hash
-    return typeof hash === 'string' && hash.length > 0 ? hash : undefined
+    const at = (skip as { at?: unknown }).at
+    if (typeof hash !== 'string' || hash.length === 0) return undefined
+    return { hash, at: typeof at === 'number' && Number.isFinite(at) ? at : 0 }
   } catch {
     return undefined
   }
 }
+
+function parseSkipHash(raw: string | null, key: string): string | undefined {
+  return parseSkipState(raw, key)?.hash
+}
+
 
 const VERIFY_SKIP_KEY = 'verify_skip'
 const CURATE_SKIP_KEY = 'curate_skip'
@@ -1041,6 +1058,7 @@ export function openMemoryWriter(options: MemoryWriterOptions): MemoryWriter {
       markVerified: () => 0,
       classifyMemories: () => 0,
       recordVerifySkip: () => undefined,
+      verifySkipState: () => new Map<number, { hash: string; at: number }>(),
       verifySkipHashes: () => new Map<number, string>(),
       muralCueState: () => new Map(),
       setMuralCue: () => undefined,
@@ -2022,6 +2040,23 @@ export function openMemoryWriter(options: MemoryWriterOptions): MemoryWriter {
         } catch (error) {
           options.logger.warn(`magic-context memory: recordVerifySkip failed: ${errText(error)}`)
         }
+      },
+      verifySkipState: (identity, ids) => {
+        const remembered = new Map<number, { hash: string; at: number }>()
+        if (ids.length === 0) return remembered
+        try {
+          const placeholders = ids.map(() => '?').join(',')
+          const rows = db.prepare(
+            `SELECT id, metadata_json FROM memories WHERE project_path = ? AND id IN (${placeholders})`,
+          ).all(identity, ...ids) as Array<{ id: number; metadata_json?: string | null }>
+          for (const row of rows) {
+            const state = parseSkipState(row.metadata_json ?? null, VERIFY_SKIP_KEY)
+            if (state !== undefined) remembered.set(Number(row.id), state)
+          }
+        } catch (error) {
+          options.logger.warn(`magic-context memory: verifySkipState failed: ${errText(error)}`)
+        }
+        return remembered
       },
       verifySkipHashes: (identity, ids) => {
         const remembered = new Map<number, string>()
