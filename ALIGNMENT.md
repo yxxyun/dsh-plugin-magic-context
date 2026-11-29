@@ -42,6 +42,24 @@
 | TUI 通知 / dashboard 推送 | DSH 有自己的 GUI 与 dashboard 实现 |
 | `command-handler` 的 `throwSentinel` | OpenCode 的命令协议；DSH 的 `commands.register` 返回结果对象 |
 
+### 目标点名的七项（逐条附本地依据）
+
+对齐口径要求这些机制**不移植**、且理由写在注册表里。以下每一行都能在本地代码或
+上游源码里找到对应位置，而不是「因为 DSH 不一样」。
+
+| # | 上游机制 | 不移植的理由 | 本地依据 | 上游位置 |
+|---|---|---|---|---|
+| 1 | OpenCode 的 part/branch 模型 | DSH 的会话面是**节点替换**，不能往历史中间插一条消息。`compartment` 的 m[0]/m[1] 因此是两个锚点上的两块冻结文本，而不是同一分支上的两段 part | `src/dsh/management-pass.ts`（「the host's surface can only replace a node in place, not insert a message before the history」）；`compartments.ts` 的 `region: 'm0' \| 'm1'` | `transform.rs` 的 part/branch 组装 |
+| 2 | OpenCode 2 的 id-less `system` 行（instruction-supersession） | 该机制存在的**唯一**前提是「指令更新以无 id 的 `system` 行存进 `session_message`」。DSH 没有这种行，也就没有需要按 store identity 退休的指令 | 本地无 `session_message` 表；指令走 developer/system 消息 | `instruction-supersession`，依赖 `hostInstructionRow` |
+| 3 | Pi 的 provider 抽象 | DSH 自带 `@deepseek-ai/dsh-llm` 的 provider/seam；再包一层是对同一件事的第二次抽象 | `src/core/tool-loop.ts` 直接消费 `llm.stream({provider, model, messages, maxTokens, signal})` | `pi-*` |
+| 4 | priced-pass-sizing | 上游按 OpenCode 的「计费 pass」预算排布压缩时机；DSH 有真实 usage 上报与压力百分比，直接用压力而不是模拟计费 | `journal` 的 `pass` 行记 `pressure` / `estSurfaceTokens` / `usage` | `priced-pass-sizing` |
+| 5 | hidden-child 子会话 | 上游用隐藏子会话来隔离一次 dream 调用的上下文。本地 dream 调用**不进会话面**（见下条），没有需要隔离的会话 | `dsh-tools/lib/pipeline.js:186,196`：写会话的唯一开关是 `input.log`，本地不传 | `hidden-child-*` |
+| 6 | local-wire-reading | 上游在 provider 不报 usage 时读本地 wire 推算 token；DSH 的 provider 报 usage，无需旁路读取 | `pass` 行的 `usage` 实测非空：`{"input":484,"cacheRead":350720,"cacheWrite":0}`；`estWireTokens` 恒等于 `estSurfaceTokens`，是估算而非读 wire | `local-wire-reading` |
+| 7 | `workspace` 表 | 共享语义一致（引用式共享：记忆留在原 `project_path`，按成员身份过滤），只是载体不同 —— 本地是 `domain_members` | `src/core/memory-bridge.ts` 的 `peersFor` 读 `domain_members` 成员的 `shareable = 1`，对应上游 `FOREIGN_VISIBLE_SQL` | `mc-store/src/lib.rs:79` 的 `workspace_members` |
+
+**第 5 与第 6 条是同一条链的两端**：因为 dream 调用不写会话面（5），所以不需要隐藏子会话；
+因为 provider 报 usage（6），所以不需要读 wire。两条都是「上游为一个 DSH 不存在的问题付的代价」。
+
 ## 未逐行核对（诚实标注）
 
 这些模块本地**有**对应实现，但我没有逐行比过：
