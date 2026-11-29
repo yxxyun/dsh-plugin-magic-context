@@ -27,6 +27,8 @@ export type JournalLevel = 'info' | 'warn' | 'error'
 /** The canonical event kinds; the report tool groups by these. */
 export type JournalKind =
   | 'boot'
+  /** A maintenance tool batch the host answered by position rather than by call id. */
+  | 'dream-tool-host'
   | 'config-drift'
   | 'session-first-seen'
   | 'pass'

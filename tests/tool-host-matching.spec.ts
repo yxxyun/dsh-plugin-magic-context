@@ -1,0 +1,125 @@
+/**
+ * How the maintenance host answers a tool batch.
+ *
+ * The bug this pins was found by character count, which is a bad way to find a bug.
+ * Measured 2026-11-29 20:30, a verify run reported both of its tool calls `isError: true`
+ * with exactly 30 and 34 characters of text. Those are the lengths of
+ * `tool 'read' returned no result` and `tool 'glob' returned no result` — the tools HAD
+ * executed, and this adapter simply could not find their results because the host did not
+ * echo the call ids it was sent.
+ *
+ * The model was told its calls failed, answered nothing, and the lane fell back to pasted
+ * evidence. Everything downstream looked like "the model refuses to use tools".
+ */
+import { describe, expect, it } from 'vitest'
+import { hostToolsAsLoopTools, type HostToolDefinition } from '../src/dsh/tool-host.ts'
+
+const DEFINITIONS: readonly HostToolDefinition[] = [
+  { name: 'read', description: 'read a file', parameters: { type: 'object' } },
+  { name: 'glob', description: 'list files', parameters: { type: 'object' } },
+]
+
+/** A host that answers with whatever ids the test asks for. */
+function hostAnswering(ids: (sent: readonly string[]) => readonly string[]) {
+  return {
+    definitions: () => DEFINITIONS,
+    get: (name: string) => DEFINITIONS.find(definition => definition.name === name),
+    async execute(input: { calls: ReadonlyArray<{ id: string; name: string }> }) {
+      const answered = ids(input.calls.map(call => call.id))
+      return {
+        results: input.calls.map((call, index) => ({
+          id: answered[index],
+          name: call.name,
+          text: `content of ${call.name}`,
+        })),
+      }
+    },
+  } as never
+}
+
+const calls = [
+  { id: 'call-a', name: 'read', arguments: {} },
+  { id: 'call-b', name: 'glob', arguments: {} },
+]
+
+describe('matching results to calls', () => {
+  it('uses the echoed id when the host provides one', async () => {
+    const tools = hostToolsAsLoopTools(hostAnswering(sent => sent), ['read', 'glob'])
+    const outcomes = await tools.execute(calls, new AbortController().signal)
+    expect(outcomes.map(outcome => outcome.text)).toEqual(['content of read', 'content of glob'])
+    expect(outcomes.every(outcome => !outcome.isError)).toBe(true)
+  })
+
+  it('falls back to position when the host echoes nothing', async () => {
+    // The live shape: results come back without the ids that were sent.
+    const tools = hostToolsAsLoopTools(hostAnswering(() => []), ['read', 'glob'])
+    const outcomes = await tools.execute(calls, new AbortController().signal)
+    // Before this fallback every one of these read as `tool 'x' returned no result`,
+    // and the model answered nothing.
+    expect(outcomes.map(outcome => outcome.text)).toEqual(['content of read', 'content of glob'])
+    expect(outcomes.every(outcome => !outcome.isError)).toBe(true)
+  })
+
+  it('falls back to position when the host invents its own ids', async () => {
+    const tools = hostToolsAsLoopTools(hostAnswering(() => ['host-1', 'host-2']), ['read', 'glob'])
+    const outcomes = await tools.execute(calls, new AbortController().signal)
+    expect(outcomes.map(outcome => outcome.text)).toEqual(['content of read', 'content of glob'])
+    expect(outcomes.every(outcome => !outcome.isError)).toBe(true)
+  })
+
+  it('does not shift answers onto the wrong call when the counts disagree', async () => {
+    // One result for two calls: position is meaningless, so the honest outcome is
+    // "no result" rather than silently giving call A the answer meant for call B.
+    const tools = hostToolsAsLoopTools(
+      {
+        definitions: () => DEFINITIONS,
+        get: (name: string) => DEFINITIONS.find(definition => definition.name === name),
+        async execute() {
+          return { results: [{ id: 'other', name: 'read', text: 'only one result' }] }
+        },
+      } as never,
+      ['read', 'glob'],
+    )
+    const outcomes = await tools.execute(calls, new AbortController().signal)
+    expect(outcomes.every(outcome => outcome.isError)).toBe(true)
+  })
+
+  it('reports the mismatch so the next reader does not count characters', async () => {
+    const reports: Array<{ sent: readonly string[]; received: readonly string[]; unmatched: number }> = []
+    const tools = hostToolsAsLoopTools(
+      hostAnswering(() => []),
+      ['read', 'glob'],
+      undefined,
+      undefined,
+      report => { reports.push(report) },
+    )
+    await tools.execute(calls, new AbortController().signal)
+    expect(reports).toHaveLength(1)
+    expect(reports[0]?.sent).toEqual(['call-a', 'call-b'])
+    expect(reports[0]?.unmatched).toBe(2)
+  })
+
+  it('stays silent when the ids match', async () => {
+    const reports: unknown[] = []
+    const tools = hostToolsAsLoopTools(
+      hostAnswering(sent => sent),
+      ['read', 'glob'],
+      undefined,
+      undefined,
+      report => { reports.push(report) },
+    )
+    await tools.execute(calls, new AbortController().signal)
+    // A hook that fires on every batch would make the journal useless.
+    expect(reports).toEqual([])
+  })
+
+  it('refuses a tool outside the allowlist instead of asking the host', async () => {
+    const tools = hostToolsAsLoopTools(hostAnswering(sent => sent), ['read'])
+    const outcomes = await tools.execute(
+      [{ id: 'call-a', name: 'write', arguments: {} }],
+      new AbortController().signal,
+    )
+    expect(outcomes[0]?.isError).toBe(true)
+    expect(outcomes[0]?.text).toContain('not available to maintenance tasks')
+  })
+})

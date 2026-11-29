@@ -540,6 +540,19 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
               { available: report.available, kept: report.kept, probe: report.probe, scope: report.scope },
             )
           },
+          // How the host answered the batch. A host that does not echo our call ids
+          // makes every tool look like it produced no result, and the model is told its
+          // calls failed — the exact shape measured 2026-11-29 20:30, where both calls
+          // came back `isError` with 30 and 34 characters, the lengths of
+          // `tool 'read' returned no result` and `tool 'glob' returned no result`.
+          report => {
+            journal?.warn(
+              'dream-tool-host',
+              `tool host echoed ${String(report.received.length - report.unmatched)} of `
+                + `${String(report.sent.length)} call id(s); matched the rest by position`,
+              report,
+            )
+          },
         )
       },
     },

@@ -179,6 +179,18 @@ export function hostToolsAsLoopTools(
     /** What the scope resolver produced: an agent id, or `none` for the global view. */
     readonly scope: string
   }) => void,
+  /**
+   * Observation hook for one executed batch.
+   *
+   * Reports how many call ids the host echoed, so a host that answers positionally
+   * instead of by id is visible in the journal rather than inferred from the character
+   * count of `tool 'x' returned no result`.
+   */
+  onExecute?: (report: {
+    readonly sent: readonly string[]
+    readonly received: readonly string[]
+    readonly unmatched: number
+  }) => void,
 ): ToolLoopTools {
   const allow = new Set(allowed)
   // The names worth probing: exactly the ones the allowlist wants, whether or not
@@ -253,8 +265,33 @@ export function hostToolsAsLoopTools(
       for (const result of batch.results ?? []) {
         if (typeof result.id === 'string') byId.set(result.id, result)
       }
-      const answered = permitted.map((call): ToolCallOutcome => {
-        const result = byId.get(call.id)
+      // The host does not always echo the id we sent, and when it does not, EVERY call
+      // reads as unanswered.
+      //
+      // Measured 2026-11-29 20:30: both tool calls in a verify run came back
+      // `isError: true` with exactly 30 and 34 characters — which is the length of
+      // `tool 'read' returned no result` and `tool 'glob' returned no result`. The tools
+      // had executed; this map simply had no entry for them, and the model was told its
+      // calls failed. It then answered nothing, and the lane fell back to pasted
+      // evidence, which is why tool mode looked like it "produced nothing".
+      //
+      // Position is the fallback because the host answers in call order: the results
+      // array is built from the calls array. Used only when the counts agree, so a
+      // dropped result cannot shift every subsequent answer onto the wrong call.
+      const positional = (batch.results ?? []).length === permitted.length ? batch.results ?? [] : []
+      // Say so when the ids do not line up. A silent positional match would hide a host
+      // contract change, and the next person would have to rediscover it from character
+      // counts — which is exactly how this one was found.
+      const unmatched = permitted.filter(call => !byId.has(call.id)).length
+      if (unmatched > 0) {
+        onExecute?.({
+          sent: permitted.map(call => call.id),
+          received: (batch.results ?? []).map(result => String(result.id ?? '')),
+          unmatched,
+        })
+      }
+      const answered = permitted.map((call, index): ToolCallOutcome => {
+        const result = byId.get(call.id) ?? positional[index]
         if (result === undefined) {
           return { id: call.id, name: call.name, text: `tool '${call.name}' returned no result`, isError: true }
         }

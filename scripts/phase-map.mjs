@@ -42,6 +42,9 @@ const PHASE_BASE = [
   // What the GLOBAL view of ctx.tools holds: an empty one means the request went
   // out with no tools at all, which reads as "the model chose not to call".
   'tests/tool-host-schemas.spec.ts',
+  // How the host answers a batch: by call id, or by position when it echoes none.
+  // Every call reading as "returned no result" is what made tool mode look broken.
+  'tests/tool-host-matching.spec.ts',
   // The two verify modes side by side: evidence pasted vs evidence fetched. The
   // pinned difference is that tool mode withholds the file body.
   'tests/verify-tool-mode.spec.ts',
