@@ -51,7 +51,16 @@ import type { MemoryWriter } from '../core/memory-write.ts'
  */
 export type PromotePrimers = (input: {
   readonly projectPath: string
-}) => { readonly created: readonly number[]; readonly refreshed: readonly number[] } | undefined
+}) => Promise<{
+  readonly created: readonly number[]
+  readonly refreshed: readonly number[]
+  /** Candidates in the age window. */
+  readonly candidates: number
+  /** Of those, how many had no vector to cluster with. */
+  readonly withoutVector: number
+  /** Vectors filled in by this run. */
+  readonly embedded: number
+} | undefined>
 
 /** Everything `classify-memories` needs, all of it optional so a host without a
  *  model route simply skips the task instead of failing it. */
@@ -265,7 +274,7 @@ export function buildPromotePrimersHandler(deps: DreamHandlerDeps): DreamTaskHan
         summary: 'the memory store is not available in this build',
       }
     }
-    const outcome = promote({ projectPath: context.projectPath })
+    const outcome = await promote({ projectPath: context.projectPath })
     if (outcome === undefined) {
       return {
         status: 'skipped',
@@ -283,8 +292,13 @@ export function buildPromotePrimersHandler(deps: DreamHandlerDeps): DreamTaskHan
       itemsChanged: outcome.created.length,
       tokensUsed: 0,
       summary: outcome.created.length === 0 && outcome.refreshed.length === 0
-        ? 'no question recurred often enough to become a primer'
-        : `created ${String(outcome.created.length)}, refreshed ${String(outcome.refreshed.length)}`,
+        // Says WHICH reason, not just "nothing happened". A pool with no vectors
+        // cannot cluster no matter how often a question recurs, and for three
+        // months this line named the wrong one.
+        ? `no primer: ${String(outcome.candidates)} candidates, `
+          + `${String(outcome.withoutVector)} without a vector, ${String(outcome.embedded)} embedded this run`
+        : `created ${String(outcome.created.length)}, refreshed ${String(outcome.refreshed.length)}, `
+          + `${String(outcome.embedded)} embedded`,
     }
   }
 }

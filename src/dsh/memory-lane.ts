@@ -25,7 +25,7 @@ import { ensureOwnCorpusStore } from '../core/corpus-store.ts'
 import { GIT_COMMIT_DDL } from '../core/git-commit-store.ts'
 import { searchGitCommits, type GitCommitHit } from '../core/git-commit-search.ts'
 import { indexCommitsForProject } from '../core/git-commit-indexer.ts'
-import { insertPrimerCandidates, PRIMER_DDL } from '../core/primer-store.ts'
+import { updatePrimerCandidateEmbedding, getPrimerCandidatesForProject, insertPrimerCandidates, PRIMER_DDL } from '../core/primer-store.ts'
 import { promotePrimerClusters, searchPrimers as searchPrimersImpl } from '../core/primer-search.ts'
 import { syncMachineDomain } from '../core/machine-domain.ts'
 import { openProfileWriter, type ProfileWriter } from '../core/profile-write.ts'
@@ -153,7 +153,16 @@ export interface MemoryLane {
   promotePrimers:
     | ((input: {
       readonly projectPath: string
-    }) => { readonly created: readonly number[]; readonly refreshed: readonly number[] } | undefined)
+    }) => Promise<{
+      readonly created: readonly number[]
+      readonly refreshed: readonly number[]
+      /** Candidates in the age window. */
+      readonly candidates: number
+      /** Of those, how many had no vector to cluster with. */
+      readonly withoutVector: number
+      /** Vectors filled in by this run. */
+      readonly embedded: number
+    } | undefined>)
     | undefined
   /** The `defineCtxMemoryTool` deps object (identity resolution + recall + search). */
   ctxMemoryRegistration(input: {
@@ -784,9 +793,18 @@ export function openMemoryLane(
       }
     }
 
+  /** How many candidates one promotion run may embed. */
+  const PRIMER_EMBED_PER_RUN = 40
+
   const promotePrimers = memoryWriter === undefined
     ? undefined
-    : (input: { readonly projectPath: string }): { readonly created: readonly number[]; readonly refreshed: readonly number[] } | undefined => {
+    : async (input: { readonly projectPath: string }): Promise<{
+      readonly created: readonly number[]
+      readonly refreshed: readonly number[]
+      readonly candidates: number
+      readonly withoutVector: number
+      readonly embedded: number
+    } | undefined> => {
       const db = commitDb()
       if (db === undefined) return undefined
       try {
@@ -794,8 +812,36 @@ export function openMemoryLane(
       } catch {
         return undefined
       }
+      // Fill missing vectors BEFORE clustering.
+      //
+      // Candidates are written by the pre-step, which is synchronous and must not
+      // block a turn on a model call, so they carry no vector. Clustering without
+      // one falls back to exact text equality — and a pool of questions each asked
+      // once, in different words, clusters into nothing. Measured 2026-11-29:
+      // 0 of 92 candidates had a vector and this task had never created a primer.
+      //
+      // Bounded per run: embedding is a model call, and a backlog of hundreds is a
+      // cost to spread over ticks rather than a burst on one.
+      let embedded = 0
       try {
-        return promotePrimerClusters(db, input.projectPath)
+        if (embedder !== undefined) {
+          const due = getPrimerCandidatesForProject(db, input.projectPath, Date.now())
+            .filter(candidate => candidate.questionEmbedding === null || candidate.questionEmbeddingModelId === null)
+            .slice(0, PRIMER_EMBED_PER_RUN)
+          for (const candidate of due) {
+            const [vector] = await embedder.embed([candidate.question])
+            if (vector === undefined) break
+            updatePrimerCandidateEmbedding(db, candidate.id, vector, embedder.modelId)
+            embedded += 1
+          }
+        }
+      } catch (error) {
+        // A model failure must not stop the promotion pass: whatever vectors
+        // already exist still cluster.
+        ctx.logger.warn(`magic-context primer embedding failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      try {
+        return { ...promotePrimerClusters(db, input.projectPath), embedded }
       } catch (error) {
         ctx.logger.warn(`magic-context primer promotion failed: ${error instanceof Error ? error.message : String(error)}`)
         return undefined

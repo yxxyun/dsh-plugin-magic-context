@@ -162,9 +162,17 @@ export function promotePrimerClusters(
   db: DatabaseSync,
   projectPath: string,
   now: number = Date.now(),
-): { created: number[]; refreshed: number[] } {
+): { created: number[]; refreshed: number[]; candidates: number; withoutVector: number } {
   const candidates = getPrimerCandidatesForProject(db, projectPath, now)
-  if (candidates.length === 0) return { created: [], refreshed: [] }
+  if (candidates.length === 0) return { created: [], refreshed: [], candidates: 0, withoutVector: 0 }
+
+  // Reported, not acted on: the vector backfill runs before this in the handler
+  // (it needs an async embedder, which this pure function does not have). The
+  // count is here so a run that clustered nothing can say whether the reason was
+  // "no recurrence" or "no vectors to compare with" — for three months this task
+  // reported the first while the second was true.
+  const withoutVector = candidates.filter(candidate =>
+    candidate.questionEmbedding === null || candidate.questionEmbeddingModelId === null).length
 
   const clusters = buildPrimerClusters({
     candidates,
@@ -209,7 +217,7 @@ export function promotePrimerClusters(
       now,
     }))
   }
-  return { created, refreshed }
+  return { created, refreshed, candidates: candidates.length, withoutVector }
 }
 
 /** Re-export so a caller can decode a stored vector without importing the store. */

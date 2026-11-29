@@ -116,7 +116,16 @@ export function wireMaintenance(input: {
    */
   promotePrimers?: (input: {
     readonly projectPath: string
-  }) => { readonly created: readonly number[]; readonly refreshed: readonly number[] } | undefined
+  }) => Promise<{
+    readonly created: readonly number[]
+    readonly refreshed: readonly number[]
+    /** Candidates in the age window. */
+    readonly candidates: number
+    /** Of those, how many had no vector to cluster with. */
+    readonly withoutVector: number
+    /** Vectors filled in by this run. */
+    readonly embedded: number
+  } | undefined>
   projects: PreStepProjects
   /** The adapter-level disposer list (timers ride it). */
   disposers: Array<() => void>
