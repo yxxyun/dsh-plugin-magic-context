@@ -26,6 +26,7 @@ const PRECONDITION_RETRY_MS = 5 * 60_000
 import { runClassifyTick, type ClassifyLlm } from '../core/classify-memories.ts'
 import { runVerifyTick, type VerifyLlm } from '../core/verify-memories.ts'
 import type { ToolLoopTools } from '../core/tool-loop.ts'
+import { runMapMemoriesTick } from '../core/map-memories.ts'
 import { runCurateTick, type CurateLlm } from '../core/curate-memories.ts'
 import { archiveExpiredMemories } from '../core/expire-memories.ts'
 import { runSmartNoteTick } from './smart-notes.ts'
@@ -173,6 +174,15 @@ export interface HousekeepingHandlerDeps {
   readonly stores: AdapterStores
   readonly journal?: Journal
   readonly writer?: { readonly dbPath: string }
+  /**
+   * The full memory writer, when the memory lane is up.
+   *
+   * Distinct from `writer` above, which only carries `dbPath` for the lanes that
+   * read the file directly. `map-memories` has to WRITE mapping rows, so it needs
+   * the real contract — and it must be absent, not faked, when the lane is down,
+   * so the task reports "no memory corpus" instead of a silent zero.
+   */
+  readonly memoryWriter?: MemoryWriter
   readonly llm?: { readonly stream: unknown }
   readonly route?: () => { readonly provider: string; readonly model: string } | undefined
   readonly autoStageEnabled?: () => boolean
@@ -661,6 +671,33 @@ export function buildReviewUserMemoriesHandler(deps: DreamHandlerDeps): DreamTas
   }
 }
 
+/** `map-memories`: record which repository files back each memory. */
+export function buildMapMemoriesHandler(deps: DreamHandlerDeps): DreamTaskHandler {
+  return async (context): Promise<DreamTaskResult> => {
+    const seam = deps.housekeeping
+    if (seam === undefined || seam.memoryWriter === undefined) {
+      return { status: 'skipped', summary: 'no memory corpus in this build' }
+    }
+    const outcome = await runMapMemoriesTick({
+      writer: seam.memoryWriter,
+      identity: context.projectPath,
+      ...seam.journal === undefined ? {} : { journal: seam.journal },
+      now: () => context.now,
+    })
+    const changed = outcome.mapped
+    return {
+      status: 'ok',
+      itemsProcessed: outcome.scanned,
+      itemsChanged: changed,
+      tokensUsed: 0,
+      summary: outcome.reason === undefined
+        ? `mapped ${String(outcome.mapped)} (${String(outcome.independent)} file-independent), `
+          + `${String(outcome.files)} file references, of ${String(outcome.pool)} in the project`
+        : `nothing mapped: ${outcome.reason}`,
+    }
+  }
+}
+
 /** `backfill-vectors`: fill the semantic index for memories that have no vector yet. */
 export function buildBackfillVectorsHandler(deps: DreamHandlerDeps): DreamTaskHandler {
   return async (context): Promise<DreamTaskResult> => {
@@ -789,6 +826,7 @@ export function buildIndexCommitsHandler(deps: DreamHandlerDeps): DreamTaskHandl
 export function buildDreamHandlers(deps: DreamHandlerDeps): Record<string, DreamTaskHandler> {
   return {
     'promote-primers': buildPromotePrimersHandler(deps),
+    'map-memories': buildMapMemoriesHandler(deps),
     'classify-memories': buildClassifyHandler(deps),
     verify: buildVerifyHandler(deps),
     curate: buildCurateHandler(deps),

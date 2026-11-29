@@ -26,6 +26,10 @@ export const CANONICAL_DREAM_TASKS = [
   // `promote-primers` leads: it is the only task with no model dependency, so it
   // is the one that proves the scheduler works before any completion is wired in.
   'promote-primers',
+  // `map-memories` leads the memory tasks for the reason upstream states: it
+  // records the file mappings `verify` gates on, so a verify run that starts
+  // before the mapper finishes works from an empty map and re-reads the pool.
+  'map-memories',
   'classify-memories',
   'verify',
   'curate',
@@ -150,6 +154,15 @@ export const DREAM_TASK_CAPABILITIES: Record<DreamTaskName, DreamTaskCapability>
     mutatesMemories: true,
     tokenBudget: 60_000,
   },
+  'map-memories': {
+    // Host-only: the mapping is derived from the memory text by the extractor,
+    // no model call. Upstream uses an agent here (a memory can cite one file
+    // while describing behaviour that lives in another); this adapter starts
+    // with the paths the text names.
+    transport: 'host-only',
+    mutatesMemories: false,
+    tokenBudget: 0,
+  },
   'backfill-vectors': {
     transport: 'host-only',
     // Embedding is the memory lane's own model, not the conversation's: this task
@@ -247,6 +260,9 @@ export const DEFAULT_DREAM_SCHEDULES: Record<DreamTaskName, string> = {
   'review-user-memories': '47 4 * * *',
   // Every 30 minutes: this is the cadence the old sweep ran at, and the memory
   // sample that hangs off it is meant to be a continuous series.
+  // Every two hours, ahead of `verify` (27 */2): the mapper must have run before
+  // the verifier looks, or the verifier works from a map that does not exist yet.
+  'map-memories': '13 */2 * * *',
   'backfill-vectors': '*/30 * * * *',
   // Every two hours; a commit index that lags by one slot is harmless.
   'index-commits': '43 */2 * * *',

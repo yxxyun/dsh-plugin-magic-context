@@ -97,6 +97,14 @@ export type JournalKind =
    *  note came out of it. Separate from `dream-run` because the signal counts are
    *  what makes a quiet week verifiable. */
   | 'dream-retro'
+  /** One `map-memories` run: how many rows gained a mapping and how many were
+   *  recorded as file-independent.
+   *
+   *  Its own kind because the two numbers answer different questions and a
+   *  summary would blur them: a run that mapped 40 rows of which 38 were
+   *  independent did almost nothing for the verify pool, while 40 rows of real
+   *  paths is the pool growing. */
+  | 'dream-map-memories'
   | 'error'
 
 export interface JournalEntry {

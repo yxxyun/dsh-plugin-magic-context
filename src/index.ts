@@ -548,6 +548,9 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
       stores,
       ...journal === undefined ? {} : { journal },
       ...memoryWriter === undefined ? {} : { writer: memoryWriter },
+      // The same writer, under the name that says it is a full contract rather
+      // than the `dbPath`-only handle above. `map-memories` writes mapping rows.
+      ...memoryWriter === undefined ? {} : { memoryWriter },
       ...llm === undefined ? {} : { llm: llm as unknown as { readonly stream: unknown } },
       route: () => lastSessionRoute === undefined
         ? undefined

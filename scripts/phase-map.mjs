@@ -36,6 +36,12 @@ const PHASE_BASE = [
   // The two verify modes side by side: evidence pasted vs evidence fetched. The
   // pinned difference is that tool mode withholds the file body.
   'tests/verify-tool-mode.spec.ts',
+  // The memory→files side table: the difference between "mapped as
+  // file-independent" and "never mapped", and the incremental question.
+  'tests/memory-mapping.spec.ts',
+  // The mapper's one dangerous claim: a row with no extractable path becomes
+  // file-independent, which is stronger than "nothing found".
+  'tests/map-memories.spec.ts',
   'tests/protected-tail.spec.ts',
   'tests/historian-failure.spec.ts',
   'tests/user-facing-codes.spec.ts',
