@@ -78,6 +78,9 @@ const PHASE_BASE = [
   // Where the mural block sits in m[0]: after project-memory, its own block, and
   // never in m[1].
   'tests/mural-block.spec.ts',
+  // The mural's PRODUCER, which did not exist: compress-cues wrote cues and the
+  // renderer had a branch, but nothing connected them.
+  'tests/mural-wiring.spec.ts',
   // promote-primers must name WHY it promoted nothing: "no recurrence" and "no
   // vectors to compare with" are different diagnoses and it reported the first
   // while the second was true.

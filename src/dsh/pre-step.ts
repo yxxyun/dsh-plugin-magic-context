@@ -671,6 +671,16 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
                 eligibleIds: memories?.eligibleIds ?? [],
                 eligibleRows: memories?.eligibleRows ?? [],
                 maxMemoryId: currentMaxMemoryId,
+                // The `<mural>` block's cues, read here because this is the only
+                // place that holds both the recalled ids and the writer.
+                //
+                // Measured 2026-11-29: `compress-cues` had been writing
+                // `memories.mural_cue` and `compartments.ts` had the `<mural>`
+                // branch, but NOTHING passed `muralCues` — producer and renderer
+                // were never connected, so the block could not appear. The task
+                // looked healthy in the journal precisely because its output went
+                // nowhere.
+                ...muralCuesFor(memoryWriter, memoryIdentity, memories),
               },
             },
           ...profile === undefined ? {} : { profile },
@@ -1132,6 +1142,44 @@ export function injectReduceGuidance(deps: PreStepDeps): void {
  *
  * @param text - the user's message text.
  */
+/**
+ * The `<mural>` lines for the rows this pass will render, or an empty object.
+ *
+ * A cue is only usable while its hash still matches the content it was compressed
+ * from. `compress-cues` rewrites a cue when it sees an edit, but an edit landing
+ * between runs leaves the stored cue describing text that is no longer there —
+ * and a stale mnemonic is worse than none, because it is short enough to be
+ * believed. Comparing hashes here costs one sha256 per row and is the only place
+ * that can see both sides.
+ *
+ * Returns `{}` when nothing qualifies so `renderBaseline` keeps its "absent means
+ * skip the block" contract.
+ */
+function muralCuesFor(
+  writer: { muralCueState(identity: string, ids: readonly number[]): ReadonlyMap<number, { cue: string | null; hash: string | null }> } | undefined,
+  identity: string | undefined,
+  memories: { readonly rows: readonly { readonly id: number; readonly content: string }[] } | undefined,
+): { muralCues?: readonly string[] } {
+  if (writer === undefined || identity === undefined || memories === undefined || memories.rows.length === 0) return {}
+  let state: ReadonlyMap<number, { cue: string | null; hash: string | null }>
+  try {
+    state = writer.muralCueState(identity, memories.rows.map(row => row.id))
+  } catch {
+    // A cue that cannot be read is not a reason to fail a fold.
+    return {}
+  }
+  const cues: string[] = []
+  for (const row of memories.rows) {
+    const entry = state.get(row.id)
+    if (entry === undefined || entry.cue === null || entry.hash === null) continue
+    if (entry.cue.trim().length === 0) continue
+    // The hash is over the RAW content, matching what `compress-cues` stored.
+    if (createHash('sha256').update(row.content).digest('hex') !== entry.hash) continue
+    cues.push(entry.cue)
+  }
+  return cues.length === 0 ? {} : { muralCues: cues }
+}
+
 function looksLikeQuestion(text: string): boolean {
   const trimmed = text.trim()
   if (trimmed.length < 6) return false
