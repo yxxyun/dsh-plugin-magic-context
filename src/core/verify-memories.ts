@@ -761,6 +761,21 @@ export async function runVerifyTick(deps: VerifyDeps): Promise<VerifyOutcome> {
     && (!call.ok || parseVerdicts(call.text).length === 0)
   if (toolProducedNothing) {
     const reason = call.ok ? 'manifest unparsable' : call.why
+    // Record what the tool attempt actually produced, not just that it failed.
+    //
+    // Measured 2026-11-29: the tool lane returned 92 text-delta events with zero
+    // tool calls and 451 characters of prose, then the paste fallback verified
+    // three memories. The run LOOKED healthy (items_changed 3) while the tool
+    // path had produced nothing at all — and the journal said only "manifest
+    // unparsable", which is also what a truncated answer and an empty answer
+    // report. Those three need different fixes.
+    deps.journal.warn('dream-verify', `verify: tool mode produced nothing: ${reason}`, {
+      candidates: citing.length,
+      tokensUsed: call.tokensUsed,
+      answerChars: call.ok ? call.text.length : 0,
+      answerHead: call.ok ? call.text.slice(0, 400) : '',
+      hasBrace: call.ok ? call.text.includes('{') : false,
+    })
     // `blocksWithEvidence` was built during the same filesystem pass, so this retry
     // re-reads nothing.
     const fallbackPrompt = VERIFY_INSTRUCTION
