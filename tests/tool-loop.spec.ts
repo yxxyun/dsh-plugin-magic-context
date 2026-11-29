@@ -226,4 +226,27 @@ describe('runToolLoop', () => {
     // prose before the call, so the assistant message carries only the tool-call block.
     expect(shapes[1]).toBe('user[text] assistant[tool-call] tool[text]')
   })
+
+  it('marks the assistant turn as model-sourced', async () => {
+    // `dsh-opencode-go/lib/index.js:1573` reads `message.source.replayState`
+    // unconditionally while serializing history, and `:1326` reads
+    // `message.source.kind`. An assistant message without `source` throws
+    // `Cannot read properties of undefined (reading 'replayState')` during request
+    // construction — which surfaced as `finish=error` for the whole of 2026-11-30.
+    const llm = scriptedLlm([[asks('c1')], [says('ok')]])
+    await runToolLoop({
+      llm,
+      tools: tools([[{ id: 'c1', name: 'read', text: 'x' }]]),
+      route: ROUTE,
+      messages: [userMessage('q')],
+      maxTokens: 100,
+    })
+    const assistant = llm.seen[1]!.find(message => message.role === 'assistant')
+    expect(assistant?.source).toEqual({
+      kind: 'model', provider: ROUTE.provider, model: ROUTE.model,
+    })
+    // No replayState: we composed this request, so the adapter must take the
+    // `foreignAssistant` branch rather than trying to replay provider metadata.
+    expect((assistant?.source as { replayState?: unknown }).replayState).toBeUndefined()
+  })
 })

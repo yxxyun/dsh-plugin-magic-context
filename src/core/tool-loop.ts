@@ -303,6 +303,24 @@ export async function runToolLoop(request: ToolLoopRequest): Promise<ToolLoopOut
     // Record what the model asked for, then answer it.
     messages.push({
       role: 'assistant',
+      // `source` is REQUIRED on an assistant message, and its absence is what produced
+      // `finish=error` for the whole of this investigation.
+      //
+      // `dsh-opencode-go/lib/index.js:1573` does `const replay = message.source.replayState`
+      // unconditionally, and `foreignAssistant` (`:1326`) reads `message.source.kind`. With
+      // no `source`, the first of those throws
+      // `Cannot read properties of undefined (reading 'replayState')` — recorded verbatim
+      // by `finishFailure` on 2026-11-30 07:53, after six rounds of the lane silently
+      // falling back to pasted evidence.
+      //
+      // No `replayState`: `toPiAssistant` (`:1415`) then takes the `foreignAssistant`
+      // path, which converts our blocks without needing provider replay metadata. That is
+      // the correct branch for a request we composed ourselves.
+      source: {
+        kind: 'model',
+        provider: request.route.provider,
+        model: request.route.model,
+      },
       content: [
         ...collected.text.length === 0 ? [] : [{ type: 'text', text: collected.text }],
         ...collected.calls.map(call => ({

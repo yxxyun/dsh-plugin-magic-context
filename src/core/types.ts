@@ -97,7 +97,16 @@ export interface LlmSeamMessage {
    * (`dsh-llm/lib/index.js:102`); it is what marks the message as a tool result rather
    * than a stray user turn in the request the adapter builds.
    */
-  readonly source?: { readonly kind: 'tool'; readonly callId: string }
+  readonly source?:
+    | { readonly kind: 'tool'; readonly callId: string }
+    /**
+     * `assistant` messages only: what produced this turn.
+     *
+     * The runtime reads `message.source.replayState` and `message.source.kind` while
+     * serializing history (`dsh-opencode-go/lib/index.js:1326,1573`); an assistant message
+     * without it throws during request construction.
+     */
+    | { readonly kind: 'model'; readonly provider?: string; readonly model?: string }
   /** `tool` messages only: whether the call failed, on the message like the id. */
   readonly isError?: boolean
 }
