@@ -154,7 +154,29 @@ export interface HostTools {
      * explain.
      */
     readonly agent?: unknown
+    /**
+     * The step's admitted tool set.
+     *
+     * `ToolsService.executable(name, scope, toolSet)` DROPS every registration that
+     * carries a `when` condition when `toolSet` is omitted — while `definitions(scope)`
+     * returns `view.visible`, which ignores `when` entirely. So a lane can report
+     * "6 usable" from the schema probe and have every call answered
+     * `Error: unknown tool "ops_glob"`, which is exactly what happened at 2026-11-29
+     * 23:48. The agent loop always resolves a set per step and disposes it after; a
+     * maintenance lane that skips that step cannot execute conditional tools at all.
+     */
+    readonly toolSet?: unknown
   }): Promise<HostToolBatchResult>
+  /**
+   * Resolve this step's admitted tool set for an agent.
+   *
+   * Mirrors the host's own loop: `resolve({ agent, signal })` → `execute({ agent,
+   * toolSet, … })` → `toolSet.dispose()`. Without it, conditional registrations are
+   * unreachable from a maintenance tick.
+   */
+  resolve?(input: { readonly agent?: unknown; readonly signal: AbortSignal }): Promise<
+    { readonly dispose: () => void } & Record<string, unknown>
+  >
 }
 
 /**
@@ -301,20 +323,41 @@ export function hostToolsAsLoopTools(
       // `'tool/result'` the same way. Omitting `log` is therefore what makes "a dream tick
       // does not pollute the session surface" a structural fact rather than a promise —
       // passing `agent` alone would still append nothing.
-      // The SAME scope the schemas came from. Calling `definitions(scope)` with an agent
-      // and then `execute` without one is what produced `Error: unknown tool "read"`:
-      // the schema list was the agent's view and the dispatch was the root's.
+      // The SAME scope the schemas came from, AND a resolved tool set.
+      //
+      // Two separate omissions each produced `Error: unknown tool "…"`:
+      //   - no `agent`   → `selectExecutor` falls back to the root scope, where the
+      //                    agent-layer filesystem tools are not registered;
+      //   - no `toolSet` → `executable()` drops every `when`-gated registration, while
+      //                    `definitions()` ignores `when` and happily reports the tool.
+      // The host's own loop always resolves a set per step and disposes it afterwards.
       const dispatchAgent = resolveScope?.()
-      const batch = await host.execute({
-        calls: permitted.map(call => ({
-          type: 'tool-call' as const,
-          id: call.id,
-          name: call.name,
-          arguments: call.arguments,
-        })),
-        signal,
-        ...dispatchAgent === undefined ? {} : { agent: dispatchAgent },
-      })
+      let toolSet: { dispose: () => void } | undefined
+      if (host.resolve !== undefined && dispatchAgent !== undefined) {
+        try {
+          toolSet = await host.resolve({ agent: dispatchAgent, signal })
+          const viewable = toolSet as unknown as { view?: unknown }
+          if (typeof viewable.view !== 'function') toolSet = undefined
+        } catch (error) {
+          // A scope that cannot resolve is not a reason to drop the batch: the calls fall
+          // back to whatever the root executor can see, and the outcome says so.
+          toolSet = undefined
+          onExecute?.({ sent: permitted.map(call => call.id), received: [], unmatched: 0 })
+          void error
+        }
+      }
+      try {
+        const batch = await host.execute({
+          calls: permitted.map(call => ({
+            type: 'tool-call' as const,
+            id: call.id,
+            name: call.name,
+            arguments: call.arguments,
+          })),
+          signal,
+          ...dispatchAgent === undefined ? {} : { agent: dispatchAgent },
+          ...toolSet === undefined ? {} : { toolSet },
+        })
       const byId = new Map<string, HostToolResult>()
       for (const result of batch.results ?? []) {
         const key = typeof result.id === 'string' ? result.id : result.callId
@@ -360,8 +403,13 @@ export function hostToolsAsLoopTools(
           text: textOf(result),
           ...payload.isError === true || payload.error !== undefined ? { isError: true } : {},
         }
-      })
-      return [...answered, ...refused]
+        })
+        return [...answered, ...refused]
+      } finally {
+        // The set is per step and must be released: a maintenance tick that leaked one
+        // would pin admitted registrations for the life of the process.
+        toolSet?.dispose()
+      }
     },
   }
 }

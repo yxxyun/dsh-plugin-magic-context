@@ -279,4 +279,94 @@ describe('matching results to calls', () => {
     expect(seenAgents).toEqual([undefined])
     expect(outcomes.every(outcome => !outcome.isError)).toBe(true)
   })
+
+  it('resolves a tool set per batch and disposes it', async () => {
+    // `executable(name, scope, toolSet)` DROPS every `when`-gated registration when the
+    // set is missing, while `definitions(scope)` ignores `when` and reports the tool. That
+    // is why a lane can log "6 usable" and then be answered
+    // `Error: unknown tool "ops_glob"` on every call (2026-11-29 23:48).
+    const agent = { id: 'agent-1' }
+    const order: string[] = []
+    let seenToolSet: unknown
+    const tools = hostToolsAsLoopTools(
+      {
+        definitions: () => DEFINITIONS,
+        get: (name: string) => DEFINITIONS.find(definition => definition.name === name),
+        async resolve(input: { agent?: unknown }) {
+          order.push('resolve')
+          expect(input.agent).toBe(agent)
+          return { dispose: () => { order.push('dispose') }, view: () => new Map() }
+        },
+        async execute(input: { toolSet?: unknown; calls: ReadonlyArray<{ id: string; name: string }> }) {
+          order.push('execute')
+          seenToolSet = input.toolSet
+          return {
+            results: input.calls.map(call => ({
+              callId: call.id,
+              result: { content: [{ type: 'text', text: 'ok' }] },
+            })),
+          }
+        },
+      } as never,
+      ['read', 'glob'],
+      () => agent,
+    )
+    await tools.execute(calls, new AbortController().signal)
+    // Resolve, then dispatch, then release — the host loop's own order.
+    expect(order).toEqual(['resolve', 'execute', 'dispose'])
+    expect(seenToolSet).toBeDefined()
+  })
+
+  it('dispatches without a set when the agent cannot resolve one', async () => {
+    // A failed resolve must not lose the batch: the calls fall back to what the root
+    // executor can see, and the caller still receives outcomes for every call id.
+    let executed = false
+    const tools = hostToolsAsLoopTools(
+      {
+        definitions: () => DEFINITIONS,
+        get: (name: string) => DEFINITIONS.find(definition => definition.name === name),
+        async resolve() { throw new Error('no context') },
+        async execute(input: { toolSet?: unknown; calls: ReadonlyArray<{ id: string; name: string }> }) {
+          executed = true
+          expect(input.toolSet).toBeUndefined()
+          return {
+            results: input.calls.map(call => ({
+              callId: call.id,
+              result: { content: [{ type: 'text', text: 'root answer' }] },
+            })),
+          }
+        },
+      } as never,
+      ['read', 'glob'],
+      () => ({ id: 'agent-1' }),
+    )
+    const outcomes = await tools.execute(calls, new AbortController().signal)
+    expect(executed).toBe(true)
+    expect(outcomes.map(outcome => outcome.text)).toEqual(['root answer', 'root answer'])
+  })
+
+  it('skips resolution entirely when no agent is available', async () => {
+    // Without an agent there is no scope to admit tools for, so asking is pointless and
+    // a host that requires one would only throw.
+    let resolved = false
+    const tools = hostToolsAsLoopTools(
+      {
+        definitions: () => DEFINITIONS,
+        get: (name: string) => DEFINITIONS.find(definition => definition.name === name),
+        async resolve() { resolved = true; return { dispose: () => {}, view: () => new Map() } },
+        async execute(input: { calls: ReadonlyArray<{ id: string; name: string }> }) {
+          return {
+            results: input.calls.map(call => ({
+              callId: call.id,
+              result: { content: [{ type: 'text', text: 'ok' }] },
+            })),
+          }
+        },
+      } as never,
+      ['read', 'glob'],
+      () => undefined,
+    )
+    await tools.execute(calls, new AbortController().signal)
+    expect(resolved).toBe(false)
+  })
 })
