@@ -220,13 +220,32 @@ export async function runCompressCuesTick(deps: CompressCuesDeps): Promise<Compr
 
   const parsed = parseCuesManifest(text)
   if (parsed === null) {
-    deps.journal?.warn('dream-compress-cues', 'compress-cues: no complete <cues> manifest, nothing applied')
+    // Record what came back, not just that it did not parse.
+    //
+    // Measured 2026-11-29: the same build wrote 30/30 cues for one project and then
+    // failed twice in a row for another — once with every cue over budget, once with
+    // no manifest at all. "no complete <cues> manifest" cannot tell a truncated
+    // answer from a fenced one from a model that narrated instead, and those need
+    // different fixes. `answerHead` is the evidence that decides which.
+    deps.journal?.warn('dream-compress-cues', 'compress-cues: no complete <cues> manifest, nothing applied', {
+      batch: due.length,
+      answerChars: text.length,
+      answerHead: text.slice(0, 500),
+      tail: text.slice(-200),
+      hasOpenTag: text.includes('<cues>'),
+      hasCloseTag: text.includes('</cues>'),
+      hasFence: text.includes('```'),
+    })
     return { ...base, pool: pool.length, scanned: due.length, reason: 'parse-failed' }
   }
 
   const byId = new Map(due.map(row => [row.id, row]))
   let written = 0
   let rejected = 0
+  // The over-budget cues themselves, so a run that rejects the whole batch says HOW
+  // far over it went. Without this the summary `30 over budget` cannot distinguish
+  // "the model wrote sentences" from "the budget is too small for this corpus".
+  const overBudget: { id: number; budget: number; length: number; head: string }[] = []
   for (const cue of parsed) {
     const row = byId.get(cue.id)
     // A cue for an id that was not in the pool is dropped: the model must not
@@ -238,6 +257,10 @@ export async function runCompressCuesTick(deps: CompressCuesDeps): Promise<Compr
     if ([...cue.cue].length > budget) {
       writer.recordCueRejection({ identity, memoryId: row.id, contentHash: cueContentHash(row.content) })
       rejected += 1
+      // Keep the first few so the journal shows the shape of the miss.
+      if (overBudget.length < 5) {
+        overBudget.push({ id: row.id, budget, length: [...cue.cue].length, head: cue.cue.slice(0, 80) })
+      }
       continue
     }
     writer.setMuralCue({
@@ -257,7 +280,7 @@ export async function runCompressCuesTick(deps: CompressCuesDeps): Promise<Compr
     'dream-compress-cues',
     `compress-cues: ${String(written)} cues written, ${String(rejected)} over budget, `
       + `${String(due.length)} of ${String(pool.length)} examined`,
-    { pool: pool.length, scanned: due.length, written, rejected },
+    { pool: pool.length, scanned: due.length, written, rejected, ...overBudget.length === 0 ? {} : { overBudget } },
   )
   return { pool: pool.length, scanned: due.length, written, rejected }
 }
