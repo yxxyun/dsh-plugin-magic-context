@@ -156,6 +156,21 @@ export interface ManagementPassInput {
     readonly eligibleRows?: readonly MemoryRow[]
     /** The watermark to freeze when this pass performs a HARD rebuild. */
     readonly maxMemoryId?: number
+    /**
+     * The `<mural>` anchors for this pass's recalled rows.
+     *
+     * Carried inside `memories` because that is what decides which cues apply: the
+     * producer writes them per row, and a cue whose row was not recalled has no
+     * place in the block.
+     *
+     * Measured 2026-11-29: `compress-cues` wrote 30 cues, `muralCuesFor` selected
+     * all 30 for the recalled pool, and the block still never appeared — this
+     * structure is picked apart field by field below, so a field that is not listed
+     * there is dropped no matter how carefully it was computed upstream. The
+     * producer, the selector and the renderer were all correct and connected to
+     * nothing.
+     */
+    readonly muralCues?: readonly string[]
   }
   /**
    * The non-additive change lane: Magic Context's `memory_mutation_log` delta
@@ -763,6 +778,12 @@ function refreshBaseline(
     ...memories?.baselineIds === undefined ? {} : { baselineIds: memories.baselineIds },
     ...memories?.eligibleIds === undefined ? {} : { eligibleIds: memories.eligibleIds },
     ...(forcedMemoryLines.length > 0 ? { forcedMemoryLines } : {}),
+    // The mural rides m[0] and only m[0] (`compartments.ts`: `wantsM0`). Listing it
+    // here is what connects the producer to the renderer; without this line the
+    // cues are computed, passed in, and thrown away by the object literal above.
+    ...memories?.muralCues === undefined || memories.muralCues.length === 0
+      ? {}
+      : { muralCues: memories.muralCues },
     // A HARD fold swallows the delta: the changes are part of the rebuilt m[0].
     // Otherwise the pending (post-cursor) changes render in m[1].
     ...hard || updates === undefined ? {} : { memoryUpdates: updates.updates },

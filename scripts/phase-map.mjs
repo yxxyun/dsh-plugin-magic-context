@@ -97,6 +97,9 @@ const PHASE_BASE = [
   // `muralCuesFor` itself: the gate between the cue column and the rendered block.
   // Every refusal it makes is silent — the block simply does not appear.
   'tests/pre-step-mural-cues.spec.ts',
+  // The field-by-field render input in the management pass: every field not listed
+  // there is dropped, which is how 30 computed cues reached the renderer as nothing.
+  'tests/management-pass-mural.spec.ts',
   // The historian's <primer_candidates> lane: the only reader that sees a whole
   // episode, and the reason every live candidate had a unique question.
   'tests/historian-primer-candidates.spec.ts',
