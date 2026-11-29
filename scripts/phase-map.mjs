@@ -343,6 +343,9 @@ const PHASE_E = [
   // The rules: lease before work, no effects after a failure, the clock moving
   // in the same transaction as the run row, and failure backoff.
   'tests/dream-scheduler.spec.ts',
+  // Seeding follows the task list: a project seeded under an older list picks up
+  // the tasks added since. A per-process guard used to prevent exactly that.
+  'tests/dream-seed-topup.spec.ts',
   // Phase 2: re-ranking importance. The assertions that matter are the failure
   // paths (a failed call or bad manifest writes NOTHING) and the staleness
   // window (a freshly scored row is skipped).

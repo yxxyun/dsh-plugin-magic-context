@@ -394,7 +394,6 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
   // resolution (the only place that knows `config.memory.project ?? cwd`), and
   // used purely as a throttle: it stops a per-turn pre-step from re-writing
   // schedule rows that already exist.
-  const dreamProjects = new Set<string>()
   /** identity → the directory that produced it. The identity is a hash, so
    *  this is the only route back to a path a task can read files from. */
   const dreamRoots = new Map<string, string>()
@@ -724,11 +723,9 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
       //
       // Guarded by a change check, NOT written unconditionally: this runs from
       // the pre-step on every model step, and `setMeta` is a real
-      // `INSERT … ON CONFLICT` — one write transaction per step, which is
-      // exactly the cost `dreamProjects` below exists to avoid (see its
-      // docstring). Writing only when the value differs keeps the first step
-      // after a boot (the case this persistence exists for) and costs nothing
-      // afterwards.
+      // `INSERT … ON CONFLICT` — one write transaction per step. Writing only when
+      // the value differs keeps the first step after a boot (the case this
+      // persistence exists for) and costs nothing afterwards.
       if (dreamRootNeedsPersist(persistedDreamRoots.get(projectIdentity), root)) {
         try {
           stores.setMeta(`${DREAM_ROOT_META_PREFIX}${projectIdentity}`, root)
@@ -738,8 +735,17 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
         }
       }
     }
-    if (dreamProjects.has(projectIdentity)) return
-    dreamProjects.add(projectIdentity)
+    // The seed is idempotent — it only inserts the tasks a project is missing — so
+    // this runs on every execute pass rather than once per process.
+    //
+    // A per-process `has` guard meant a project seeded under an older task list
+    // never learned about tasks added later. Measured 2026-11-29: the canonical list
+    // grew from 11 to 15 entries across three releases, `dir:addef9f024b0` was
+    // seeded at 11 on 11-28 and stayed there — it had no rows for `compress-cues`,
+    // `maintain-docs`, `map-memories`, `refresh-primers` or `verify-broad`, so none
+    // of the new lanes could ever run in the project being worked on. The seeding
+    // was silent about it because there was nothing to report: the code believed the
+    // project was done.
     try {
       const { seeded } = ensureDreamSchedules(stores, projectIdentity, now)
       if (seeded.length > 0) {
@@ -751,7 +757,6 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
     } catch (error) {
       // A scheduler that cannot seed its own rows must not fail the turn that
       // happened to open the project.
-      dreamProjects.delete(projectIdentity)
       ctx.logger.warn(`magic-context: dream schedule seeding failed: ${errText(error)}`)
     }
   }
