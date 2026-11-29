@@ -41,6 +41,9 @@ function writer(recording: { verified: number[] }) {
       updatedAt: 1,
     }],
     verifySkipHashes: () => new Map(),
+    // The gate reads mappings; absent means "unknown", which the task treats as
+    // mapped-but-unmapped and puts in scope.
+    memoryFileMappings: (): Map<number, readonly string[]> => new Map(),
     // Positional, not an object: `markVerified(identity, ids, now)`.
     markVerified: (_identity: string, ids: number[]) => {
       recording.verified.push(...ids)

@@ -45,6 +45,9 @@ const PHASE_BASE = [
   // The gate that brings a byte-identical memory back when its CODE changed:
   // commit-after-verification, uncommitted edit, deletion, never-verified.
   'tests/verify-gate.spec.ts',
+  // The objective's completion evidence: a byte-identical memory comes back when
+  // its cited file is committed again, and does NOT outside a repository.
+  'tests/verify-incremental.spec.ts',
   'tests/protected-tail.spec.ts',
   'tests/historian-failure.spec.ts',
   'tests/user-facing-codes.spec.ts',

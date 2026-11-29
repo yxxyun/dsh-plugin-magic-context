@@ -107,11 +107,17 @@ function insertMemory(input: {
        id, project_path, category, content, normalized_hash, importance, scope, shareable,
        source_type, seen_count, retrieval_count, first_seen_at, created_at, updated_at,
        last_seen_at, status, verification_status, verified_at, metadata_json
-     ) VALUES(?, ?, 'CONSTRAINTS', ?, ?, 50, 'project', 0, 'historian', 1, 0, ?, ?, ?, ?, 'active', ?, NULL, ?)`,
+     ) VALUES(?, ?, 'CONSTRAINTS', ?, ?, 50, 'project', 0, 'historian', 1, 0, ?, ?, ?, ?, 'active', ?, ?, ?)`,
   ).run(
     input.id, IDENTITY, input.content, `hash-${String(input.id)}`,
     NOW - 1000, NOW - 1000, NOW - 1000, NOW - 1000,
     input.verification ?? 'unverified',
+    // `verified_at` must agree with `verification_status`. It used to be NULL
+    // alongside status 'verified', which was harmless while the pool came from
+    // `unverifiedOnly` — and became a real difference once the change gate
+    // started reading the timestamp: a row with no timestamp reads as
+    // never-verified and is re-checked on every tick.
+    input.verification === 'verified' ? NOW - 500 : null,
     input.metadata ?? null,
   )
   db.close()
@@ -209,10 +215,14 @@ describe('runVerifyTick — the pool', () => {
 
     const { llm, prompts } = fakeLlm(() => '{"verdicts":[{"id":1,"verdict":"verified"},{"id":2,"verdict":"verified"}]}')
     const outcome = await runVerifyTick({ ...baseDeps(), llm })
+    // TWO: this projectRoot is a temp directory, not a git repository, so the
+    // change gate cannot tell what moved and falls back to the pre-gate rule —
+    // "unverified rows only". id 3 carries a `verified_at`, so it stays out. The
+    // gate is an optimisation that applies INSIDE a repository; outside one the
+    // content-hash rule is the only signal there is.
     expect(outcome.scanned).toBe(2)
     expect(prompts[0]).toContain('- id 1')
     expect(prompts[0]).toContain('- id 2')
-    // An already-verified row is not the task's business.
     expect(prompts[0]).not.toContain('- id 3')
     // id 2 has no evidence block; id 1 does.
     expect(prompts[0]).toContain('FOUND at director.py')

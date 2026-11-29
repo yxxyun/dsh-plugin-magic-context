@@ -34,6 +34,7 @@
 import type { Journal } from './journal.ts'
 import { LlmDeadlineError, withDeadline } from './llm-deadline.ts'
 import { runToolLoop, userMessage, type ToolLoopLlm, type ToolLoopTools } from './tool-loop.ts'
+import { gateMemories } from './verify-gate.ts'
 import { memoryContentHash, type MemoryRecord, type MemoryWriter } from './memory-write.ts'
 import type { LlmSeamMessage } from './types.ts'
 import { buildFileIndex, extractFileReferences, gatherEvidence, renderEvidence, type FileEvidence } from './memory-evidence.ts'
@@ -462,27 +463,65 @@ export async function runVerifyTick(deps: VerifyDeps): Promise<VerifyOutcome> {
   if (deps.llm === undefined || deps.route === undefined) return stop('no-route')
   if (deps.projectRoot === undefined || deps.projectRoot.length === 0) return stop('no-project-root')
 
-  const window = writer.listMemories(identity, { now, limit: SCAN, unverifiedOnly: true })
+  // The pool is not "unverified rows": it is "rows that need a look", which
+  // includes verified rows whose CODE moved. `unverifiedOnly` answered the first
+  // half and made the second unreachable — a memory could say
+  // "director.py:707 gates the aspect ratio", stay byte-identical, and never be
+  // looked at again while the file was rewritten three times.
+  const all = writer.listMemories(identity, { now, limit: SCAN })
+  const mappings = all.length === 0 ? new Map<number, readonly string[]>() : writer.memoryFileMappings(identity, all.map(row => row.id))
+  // `verifiedAt` per row: the gate compares each memory's own verification time,
+  // because two rows verified a week apart have different "since" windows.
+  const verifiedAtById = new Map<number, number>()
+  for (const row of all) {
+    const at = typeof row.verifiedAt === 'number' ? row.verifiedAt : 0
+    if (at > 0) verifiedAtById.set(row.id, at)
+  }
+  const gate = deps.projectRoot === undefined || all.length === 0
+    ? { inScope: all.map(row => row.id), fresh: [] as number[], reason: 'full' as const }
+    : await gateMemories({
+      projectDirectory: deps.projectRoot,
+      now,
+      // A row with no mapping row is mapped-but-unknown, so it goes in scope:
+      // `memoryFileMappings` omits ids with no rows at all, and treating those
+      // as "file-independent" would silently retire every unmapped memory.
+      memories: all.map(row => ({
+        id: row.id,
+        verifiedAt: verifiedAtById.get(row.id) ?? 0,
+        files: mappings.get(row.id) ?? ['__unmapped__'],
+      })),
+    })
+  const inScope = new Set(gate.inScope)
+  // Fallback to the OLD rule when the gate could not do its job.
+  //
+  // `gate.reason === 'full'` means git was unavailable (not a repository, no
+  // HEAD) and every row came back in scope. Taking that literally would re-check
+  // the whole pool on every tick — and in DSH many projects are conversation
+  // directories, not repositories, so "unavailable" is the common case, not the
+  // edge. In that situation the content-hash skip is the only signal available,
+  // and it is the one that was in use before the gate existed.
+  const window = gate.reason === 'full'
+    ? all.filter(row => (verifiedAtById.get(row.id) ?? 0) === 0)
+    : all.filter(row => inScope.has(row.id))
   const skipHashes = window.length === 0 ? undefined : writer.verifySkipHashes(identity, window.map(row => row.id))
   const citing: Array<{ row: MemoryRecord; references: ReturnType<typeof extractFileReferences> }> = []
   for (const row of window) {
     // A remembered skip is stepped over: the sweep already established that the
     // text alone cannot decide, and adding evidence does not help when the
-    // problem was the claim, not the file.
+    // problem was the claim, not the file. The hash is re-checked, so a rewritten
+    // memory loses its skip.
     if (skipHashes?.get(row.id) === memoryContentHash(row.content)) continue
-    // EVERY unverified row is eligible, not only the ones citing a file.
-    //
-    // This task used to take only rows with file references, leaving the rest to
-    // the maintenance sweep — two lanes reading one pool, and the 30-minute sweep
-    // always won it. Upstream has a single `verify`, and so does this: rows
-    // without references get a prompt that says so, and the absence-of-evidence
-    // guard below already refuses to archive on nothing.
     citing.push({ row, references: extractFileReferences(row.content) })
     if (citing.length >= (deps.batchSize ?? DEFAULT_BATCH)) break
   }
   if (citing.length === 0) {
-    deps.journal.info('dream-verify', 'verify: nothing unverified', { pool: window.length })
-    return { ...base, pool: window.length, reason: 'empty-pool' }
+    deps.journal.info('dream-verify', 'verify: nothing needs a look', {
+      pool: all.length,
+      inScope: window.length,
+      fresh: gate.fresh.length,
+      gate: gate.reason,
+    })
+    return { ...base, pool: all.length, reason: 'empty-pool' }
   }
 
   // One index per root, built once. A root that truncates is reported: an index

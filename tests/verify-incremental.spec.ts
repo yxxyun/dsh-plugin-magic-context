@@ -1,0 +1,161 @@
+/**
+ * The gate wired into verify: a byte-identical memory comes back when its code moved.
+ *
+ * This is the file that proves the objective's second completion criterion. The
+ * two cases below differ ONLY in whether the project is a git repository:
+ *
+ *   - inside a repo, a memory whose content never changed but whose cited file
+ *     was committed after its `verified_at` re-enters the pool;
+ *   - outside a repo, the gate gives up and the pre-gate rule applies.
+ *
+ * Before this change the first case was impossible: the pool was
+ * `unverifiedOnly`, so a verified row could never come back at all.
+ */
+import { describe, expect, it } from 'vitest'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { ensureOwnCorpusStore } from '../src/core/corpus-store.ts'
+import { openMemoryWriter } from '../src/core/memory-write.ts'
+import { runVerifyTick } from '../src/core/verify-memories.ts'
+
+const silent = () => ({ info() {}, warn() {}, error() {}, debug() {} })
+const journal = () => ({ info() {}, warn() {}, error() {} }) as never
+const IDENTITY = 'git:gate-test'
+const ROUTE = { provider: 'p', model: 'm' }
+
+function harness(withGit: boolean) {
+  const dir = mkdtempSync(join(tmpdir(), withGit ? 'mc-gate-repo-' : 'mc-gate-plain-'))
+  const root = join(dir, 'project')
+  mkdirSync(join(root, 'src'), { recursive: true })
+  writeFileSync(join(root, 'src/a.ts'), 'export const x = 1\n')
+
+  const git = (...args: string[]): void => {
+    execFileSync('git', args, {
+      cwd: root,
+      stdio: 'ignore',
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t',
+        GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t',
+      },
+    })
+  }
+  if (withGit) {
+    git('init', '-q')
+    git('config', 'commit.gpgsign', 'false')
+    // Backdate the first commit. Without this it lands at "now", which is LATER
+    // than any verification the test can record — so the very first run would
+    // already see a change and the case would pass for the wrong reason.
+    const hourAgo = new Date(Date.now() - 3_600_000).toISOString()
+    execFileSync('git', ['add', '-A'], { cwd: root, stdio: 'ignore' })
+    execFileSync('git', ['commit', '-q', '-m', 'first'], {
+      cwd: root,
+      stdio: 'ignore',
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t',
+        GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t',
+        GIT_AUTHOR_DATE: hourAgo,
+        GIT_COMMITTER_DATE: hourAgo,
+      },
+    })
+  }
+
+  const dbPath = join(dir, 'memories.db')
+  ensureOwnCorpusStore(dbPath)
+  const writer = openMemoryWriter({ dbPath, logger: silent(), now: () => Date.now() })
+  return {
+    root,
+    writer,
+    dbPath,
+    git,
+    done: () => {
+      try { writer.close() } catch { /* closed */ }
+      rmSync(dir, { recursive: true, force: true })
+    },
+  }
+}
+
+/** A stream that records the prompt and answers with a verdict for every id seen. */
+function llm(seen: { prompts: string[] }) {
+  return {
+    stream(options: { messages: readonly { content: readonly { text?: string }[] }[] }) {
+      const text = options.messages.map(message => message.content.map(block => block.text ?? '').join('')).join('\n')
+      seen.prompts.push(text)
+      const ids = [...text.matchAll(/- id (\d+)/g)].map(match => Number(match[1]))
+      return (async function* () {
+        yield { type: 'text-delta', index: 0, text: JSON.stringify({ verdicts: ids.map(id => ({ id, verdict: 'verified' })) }) }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      })()
+    },
+  }
+}
+
+describe('verify re-checks a memory whose code moved', () => {
+  it('brings back a verified memory after its file is committed again', async () => {
+    const h = harness(true)
+    try {
+      const seeded = h.writer.writeMemory({
+        identity: IDENTITY, category: 'ARCHITECTURE',
+        content: 'src/a.ts:1 declares the export', sessionId: 's',
+      })
+      expect(seeded.ok).toBe(true)
+      const id = (seeded as { id: number }).id
+      h.writer.recordMemoryMapping({ identity: IDENTITY, memoryId: id, files: ['src/a.ts'], now: Date.now() })
+      // Verified NOW: the first commit is an hour old, so nothing has moved yet.
+      h.writer.recordMemoryVerification({ identity: IDENTITY, memoryId: id, now: Date.now() })
+      h.writer.markVerified(IDENTITY, [id], Date.now())
+
+      // 1) Nothing has moved: the row is fresh and must NOT be in the prompt.
+      const quiet = { prompts: [] as string[] }
+      await runVerifyTick({
+        writer: h.writer, identity: IDENTITY, projectRoot: h.root,
+        llm: llm(quiet) as never, route: ROUTE, sessionId: 's', journal: journal(),
+        now: () => Date.now(),
+      })
+      expect(quiet.prompts.join('\n')).not.toContain(`- id ${String(id)}`)
+
+      // 2) Change the file and commit. The memory TEXT is untouched.
+      writeFileSync(join(h.root, 'src/a.ts'), 'export const x = 2\n')
+      h.git('add', '-A')
+      h.git('commit', '-q', '-m', 'second')
+
+      const after = { prompts: [] as string[] }
+      const outcome = await runVerifyTick({
+        writer: h.writer, identity: IDENTITY, projectRoot: h.root,
+        llm: llm(after) as never, route: ROUTE, sessionId: 's', journal: journal(),
+        now: () => Date.now(),
+      })
+      // This is the objective's completion evidence: same content hash, back in
+      // the pool, because the file it describes changed.
+      expect(after.prompts.join('\n')).toContain(`- id ${String(id)}`)
+      expect(outcome.pool).toBeGreaterThan(0)
+    } finally { h.done() }
+  })
+
+  it('falls back to unverified-only outside a repository', async () => {
+    const h = harness(false)
+    try {
+      const seeded = h.writer.writeMemory({
+        identity: IDENTITY, category: 'ARCHITECTURE',
+        content: 'src/a.ts:1 declares the export', sessionId: 's',
+      })
+      const id = (seeded as { id: number }).id
+      h.writer.recordMemoryMapping({ identity: IDENTITY, memoryId: id, files: ['src/a.ts'], now: Date.now() })
+      h.writer.markVerified(IDENTITY, [id], Date.now())
+
+      const seen = { prompts: [] as string[] }
+      await runVerifyTick({
+        writer: h.writer, identity: IDENTITY, projectRoot: h.root,
+        llm: llm(seen) as never, route: ROUTE, sessionId: 's', journal: journal(),
+        now: () => Date.now(),
+      })
+      // No git ⇒ no evidence about what moved ⇒ the pre-gate rule. Re-checking
+      // the entire pool every tick is not an acceptable substitute, and in DSH
+      // most projects are conversation directories rather than repositories.
+      expect(seen.prompts.join('\n')).not.toContain(`- id ${String(id)}`)
+    } finally { h.done() }
+  })
+})
