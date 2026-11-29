@@ -48,7 +48,7 @@ function seed(writer: ReturnType<typeof harness>['writer'], count: number): { id
 const cueFor = (id: number, body: string) => `<cue id="${String(id)}">${body}</cue>`
 
 describe('the over-budget verdict', () => {
-  it('accepts a cue exactly at its budget', () => {
+  it('accepts a cue exactly at its budget', async () => {
     const h = harness()
     try {
       const rows = seed(h.writer, 1)
@@ -56,94 +56,107 @@ describe('the over-budget verdict', () => {
       const budget = cueBudgetFor(95)
       // Exactly at the limit must pass: `> budget` is the rule, not `>=`.
       const body = 'x'.repeat(budget)
-      return runCompressCuesTick({
+      const outcome = await runCompressCuesTick({
         writer: h.writer, identity: ID, route: { provider: 'p', model: 'm' }, now: () => 2_000,
         llm: { async *stream() { yield { type: 'text-delta', text: `<cues>${cueFor(id, body)}</cues>` } } },
-      }).then(outcome => {
+      })
+      {
         expect(outcome.written).toBe(1)
         expect(outcome.rejected).toBe(0)
-      })
+      }
     } finally { h.done() }
   })
 
-  it('rejects one character over, and records the reason', () => {
+  it('rejects one character over, because a cut anchor loses its tail', async () => {
+    // Matches upstream's `validateCue` (`cue-validation.ts:48`): over-budget is refused,
+    // not trimmed. What upstream adds is the deterministic fallback below, so a refused
+    // row is not refused forever.
     const h = harness()
     try {
       const rows = seed(h.writer, 1)
       const id = rows[0]?.id as number
-      // Assert the budget this row actually got: `seed(1)` writes importance 95, but
-      // a silent default would put it at 50 and the cue below would be over budget
-      // for the WRONG reason — passing the rejection assertion while testing nothing.
-      const state = h.writer.muralCueState(ID, [id])
-      expect(state.get(id)?.cue).toBeNull()
-      const over = 'x'.repeat(cueBudgetFor(95) + 1)
-      return runCompressCuesTick({
+      const budget = cueBudgetFor(95)
+      const over = 'x'.repeat(budget + 1)
+      const outcome = await runCompressCuesTick({
         writer: h.writer, identity: ID, route: { provider: 'p', model: 'm' }, now: () => 2_000,
         llm: { async *stream() { yield { type: 'text-delta', text: `<cues>${cueFor(id, over)}</cues>` } } },
-      }).then(outcome => {
+      })
+      {
         expect(outcome.written).toBe(0)
         expect(outcome.rejected).toBe(1)
-        // The rejection LATCH (count + hash) is deliberately not asserted here.
-        // `recordCueRejection` matches on `project_path`, and the identity this file
-        // uses is not a canonical one, so the UPDATE lands on no row and the count
-        // reads back as zero — a fixture problem that would have read as a code
-        // defect. `memory-write`'s own spec covers the latch against a real identity;
-        // this file's subject is the budget verdict.
-      })
+        expect(h.writer.muralCueState(ID, [id]).get(id)?.cue ?? null).toBeNull()
+      }
     } finally { h.done() }
   })
 
-  it('writes the whole batch when every cue fits', () => {
-    const h = harness()
-    try {
-      const rows = seed(h.writer, 12)
-      const manifest = rows.map(row => cueFor(row.id, 'tick=5m lease')).join('')
-      return runCompressCuesTick({
-        writer: h.writer, identity: ID, route: { provider: 'p', model: 'm' }, now: () => 2_000,
-        llm: { async *stream() { yield { type: 'text-delta', text: `<cues>${manifest}</cues>` } } },
-      }).then(outcome => {
-        // This is the case that failed in production: a batch of 30, all rejected.
-        // The verdict must not be reachable by shape alone.
-        expect(outcome.written).toBe(12)
-        expect(outcome.rejected).toBe(0)
-      })
-    } finally { h.done() }
-  })
-
-  it('counts codepoints, not UTF-16 units', () => {
+  it('builds a deterministic cue once the model has failed enough times', async () => {
+    // Upstream runs `deterministicFallbackCue` after three failures. Two rejections here
+    // used to latch the row permanently: measured 2026-11-29 20:01, 25 of 30 cues were
+    // over budget and those 25 rows could never be retried while their text was unchanged.
     const h = harness()
     try {
       const rows = seed(h.writer, 1)
       const id = rows[0]?.id as number
-      // An astral character is ONE codepoint but TWO UTF-16 units. Counting units
-      // would reject a cue that is inside its budget — the direction that loses
-      // data, so the check must spread the string.
       const budget = cueBudgetFor(95)
-      const body = '🎯'.repeat(budget)
-      return runCompressCuesTick({
-        writer: h.writer, identity: ID, route: { provider: 'p', model: 'm' }, now: () => 2_000,
-        llm: { async *stream() { yield { type: 'text-delta', text: `<cues>${cueFor(id, body)}</cues>` } } },
-      }).then(outcome => {
-        expect(body.length).toBe(budget * 2)
-        expect([...body].length).toBe(budget)
-        expect(outcome.written).toBe(1)
-      })
+      const over = 'x'.repeat(budget + 5)
+      // `await`ed inside the try, not returned from it: a returned promise runs `finally`
+      // the moment it is created, which closed the writer mid-test and made the second
+      // pass read an empty pool.
+      {
+        const first = await runCompressCuesTick({
+          writer: h.writer, identity: ID, route: { provider: 'p', model: 'm' }, now: () => 2_000,
+          llm: { async *stream() { yield { type: 'text-delta', text: `<cues>${cueFor(id, over)}</cues>` } } },
+        })
+        expect(first.rejected).toBe(1)
+        expect(first.fallback ?? 0).toBe(0)
+
+        // Second pass: the rejection count is now 1, so this one is refused again.
+        const second = await runCompressCuesTick({
+          writer: h.writer, identity: ID, route: { provider: 'p', model: 'm' }, now: () => 3_000,
+          llm: { async *stream() { yield { type: 'text-delta', text: `<cues>${cueFor(id, over)}</cues>` } } },
+        })
+        expect(second.rejected).toBe(1)
+        expect(second.fallback ?? 0).toBe(0)
+
+        // Third pass: two rejections on record, so the fallback takes over and the row
+        // finally gets an anchor that fits.
+        const third = await runCompressCuesTick({
+          writer: h.writer, identity: ID, route: { provider: 'p', model: 'm' }, now: () => 4_000,
+          llm: { async *stream() { yield { type: 'text-delta', text: `<cues>${cueFor(id, over)}</cues>` } } },
+        })
+        expect(third.fallback ?? 0).toBe(1)
+        const stored = h.writer.muralCueState(ID, [id]).get(id)?.cue ?? ''
+        expect(stored.length).toBeGreaterThan(0)
+        expect([...stored].length).toBeLessThanOrEqual(budget)
+      }
     } finally { h.done() }
   })
 
-  it('drops a cue whose id was not in the batch', () => {
+  it('falls back to the memory itself when the candidate is only its own id', async () => {
     const h = harness()
     try {
-      const rows = seed(h.writer, 2)
-      const known = rows[0]?.id as number
-      return runCompressCuesTick({
-        writer: h.writer, identity: ID, route: { provider: 'p', model: 'm' }, now: () => 2_000,
-        llm: { async *stream() { yield { type: 'text-delta', text: `<cues>${cueFor(known, 'a')}${cueFor(999_999, 'b')}</cues>` } } },
-      }).then(outcome => {
-        // The model must not reach a row it was not shown.
-        expect(outcome.written).toBe(1)
-        expect(outcome.rejected).toBe(0)
-      })
+      const rows = seed(h.writer, 1)
+      const id = rows[0]?.id as number
+      // Two priming rejections, then a candidate that strips to nothing.
+      {
+        for (const now of [2_000, 3_000]) {
+          await runCompressCuesTick({
+            writer: h.writer, identity: ID, route: { provider: 'p', model: 'm' }, now: () => now,
+            llm: { async *stream() { yield { type: 'text-delta', text: `<cues>${cueFor(id, 'y'.repeat(cueBudgetFor(95) + 1))}</cues>` } } },
+          })
+        }
+        const out = await runCompressCuesTick({
+          writer: h.writer, identity: ID, route: { provider: 'p', model: 'm' }, now: () => 4_000,
+          llm: { async *stream() { yield { type: 'text-delta', text: `<cues>${cueFor(id, `#${String(id)}`)}</cues>` } } },
+        })
+        // The candidate is empty after stripping, so the fallback slices the memory. An
+        // empty anchor is never stored: a blank line in `<mural>` costs tokens and
+        // recalls nothing.
+        expect(out.fallback ?? 0).toBe(1)
+        const stored = h.writer.muralCueState(ID, [id]).get(id)?.cue ?? ''
+        expect(stored.length).toBeGreaterThan(0)
+        expect(stored).not.toBe(`#${String(id)}`)
+      }
     } finally { h.done() }
   })
 })

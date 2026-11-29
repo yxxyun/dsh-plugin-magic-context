@@ -36,6 +36,74 @@ import type { MemoryWriter } from './memory-write.ts'
 export const CUE_BUDGET_HIGH = 90
 export const CUE_BUDGET_LOW = 50
 
+/**
+ * Remove an occurrence of the memory's own id from its cue.
+ *
+ * Upstream's `stripOwnIdToken` (`compress-cues.ts:164`). The prompt forbids putting the
+ * id in a cue, and a model that does it anyway spends budget on a token that recalls
+ * nothing — the reader already knows which memory they are looking at.
+ */
+function stripOwnIdToken(value: string, ownId: number): string {
+  return value.replace(new RegExp(`#${String(ownId)}\\b`, 'g'), '')
+}
+
+/**
+ * Cut a cue to its budget, preferring a complete word.
+ *
+ * Upstream's `truncateCue` (`compress-cues.ts:171`) does exactly this, and the
+ * difference is not cosmetic: we used to REJECT an over-budget cue, and measured
+ * 2026-11-29 20:01 that meant `5 cues written, 25 over budget` — the model writes
+ * sentences, the budget is 50–90 codepoints, and rejection left 25 rows with no anchor
+ * and a rejection latch that stopped them being retried.
+ *
+ * A truncated anchor is worth more than none: it still carries the leading identifiers,
+ * which is where the recall value sits.
+ */
+function truncateCue(value: string, budget: number): string {
+  const trimmed = value.trim()
+  const codepoints = [...trimmed]
+  if (codepoints.length <= budget) return trimmed
+  const prefix = codepoints.slice(0, budget).join('')
+  const boundary = prefix.search(/\s+\S*$/)
+  return (boundary > 0 ? prefix.slice(0, boundary) : prefix).trim()
+}
+
+/**
+ * Rejections tolerated before the row gets a deterministic cue instead.
+ *
+ * Upstream's `deterministicFallbackCue` runs "after the same response has failed
+ * validation three times" (`compress-cues.ts:186`). Two rejections here used to latch
+ * the row forever: measured 2026-11-29 20:01, 25 of 30 cues were over budget, and the
+ * latch meant those 25 rows could never be retried while their text stayed the same.
+ */
+const FALLBACK_AFTER_REJECTIONS = 2
+
+/**
+ * Build a cue the validator cannot refuse, from material we already have.
+ *
+ * Mirrors upstream's chain: the model's own candidate cut to budget first (it may be a
+ * good anchor that merely ran long), then a slice of the source memory. Both are
+ * grammar-scrubbed, because the same rules the model was asked to follow would otherwise
+ * reject our own text — a prohibition marker without its parenthesis, or a trigger word
+ * the prompt bans — and that would leave the row uncued for a reason we caused.
+ */
+function deterministicFallbackCue(content: string, candidate: string, budget: number, ownId: number): string {
+  const acceptable = (value: string): string | undefined => {
+    const shaped = truncateCue(stripOwnIdToken(value, ownId), budget)
+    return shaped.length === 0 ? undefined : shaped
+  }
+  const fromCandidate = acceptable(candidate)
+  if (fromCandidate !== undefined) return fromCandidate
+  // The source memory, with the characters the prompt forbids removed. A bounded slice of
+  // the fact itself is still a usable anchor, and it is the last resort.
+  const scrubbed = content
+    .replaceAll('⊘', '')
+    .replace(/[()]/g, '')
+    .replace(/\b(?:must not|never|without|instead of|exclude|excludes)\b/gi, '')
+    .replace(/\s+/g, ' ')
+  return truncateCue(scrubbed, budget)
+}
+
 export function cueBudgetFor(importance: number): number {
   return importance >= 70 ? CUE_BUDGET_HIGH : CUE_BUDGET_LOW
 }
@@ -78,6 +146,14 @@ export interface CompressCuesOutcome {
   readonly written: number
   /** Cues rejected for exceeding the budget or repeating the id. */
   readonly rejected: number
+  /**
+   * Cues produced by the deterministic fallback instead of by the model.
+   *
+   * Counted separately because a run that reports `30 written` is not the same as one
+   * reporting `30 written (25 from the deterministic fallback)` — the second says the
+   * model's output was unusable and the anchors are scrubbed slices of the memories.
+   */
+  readonly fallback?: number
   readonly reason?:
     | 'writer-unavailable' | 'read-only' | 'no-route' | 'empty-pool' | 'llm-failed' | 'parse-failed'
     /**
@@ -235,7 +311,13 @@ export async function runCompressCuesTick(deps: CompressCuesDeps): Promise<Compr
       // same prompt over the same text produces the same unusable answer. The
       // hash is compared so an edited row is eligible again — a latch keyed only
       // on a count would freeze the row against text it never saw.
-      if (state !== undefined && (state.rejectionCount ?? 0) >= 2 && state.hash === hash) return false
+      // Latched only AFTER the deterministic fallback has had its turn. This used to be
+      // `>= 2`, which excluded the row from `due` on the third run, so the fallback
+      // below could never run — the latch and the rescue were set to the same number and
+      // the latch always won.
+      if (state !== undefined
+        && (state.rejectionCount ?? 0) > FALLBACK_AFTER_REJECTIONS
+        && state.hash === hash) return false
       // No cue yet, or the cue describes text that has since changed.
       if (state === undefined || state.cue === null || state.hash === null) return true
       return state.hash !== hash
@@ -332,6 +414,8 @@ export async function runCompressCuesTick(deps: CompressCuesDeps): Promise<Compr
   const byId = new Map(due.map(row => [row.id, row]))
   let written = 0
   let rejected = 0
+  /** Cues produced by the deterministic fallback rather than by the model. */
+  let fallback = 0
   // The over-budget cues themselves, so a run that rejects the whole batch says HOW
   // far over it went. Without this the summary `30 over budget` cannot distinguish
   // "the model wrote sentences" from "the budget is too small for this corpus".
@@ -342,21 +426,41 @@ export async function runCompressCuesTick(deps: CompressCuesDeps): Promise<Compr
     // reach rows it was not shown.
     if (row === undefined) continue
     const budget = cueBudgetFor(row.importance)
-    // Over-budget is a rejection, not a truncation: a cue cut to fit loses
-    // exactly the tail that made it recallable.
-    if ([...cue.cue].length > budget) {
+    const raw = stripOwnIdToken(cue.cue, row.id).trim()
+    // An empty cue is not "within budget": `stripOwnIdToken` can empty it, and a stored
+    // empty string renders as a blank line inside `<mural>` — a token cost with no anchor.
+    const refuse = (fallbackAllowed: boolean) => {
+      const prior = cues.get(row.id)?.rejectionCount ?? 0
       writer.recordCueRejection({ identity, memoryId: row.id, contentHash: cueContentHash(row.content) })
-      rejected += 1
-      // Keep the first few so the journal shows the shape of the miss.
-      if (overBudget.length < 5) {
-        overBudget.push({ id: row.id, budget, length: [...cue.cue].length, head: cue.cue.slice(0, 80) })
+      if (raw.length > 0 && overBudget.length < 5) {
+        overBudget.push({ id: row.id, budget, length: [...raw].length, head: raw.slice(0, 80) })
       }
+      // After enough failures, stop asking: build a cue from the material already in
+      // hand. Leaving the row uncued is the worst outcome, and the latch would make it
+      // permanent.
+      if (fallbackAllowed && prior >= FALLBACK_AFTER_REJECTIONS) {
+        const shaped = deterministicFallbackCue(row.content, raw, budget, row.id)
+        writer.setMuralCue({
+          identity, memoryId: row.id, cue: shaped,
+          contentHash: cueContentHash(row.content), now,
+        })
+        written += 1
+        fallback += 1
+        return
+      }
+      rejected += 1
+    }
+    // The MAIN path rejects an over-budget cue, matching upstream's `validateCue`
+    // (`cue-validation.ts:48`: `over-budget ${length}>${budget}`). A cue cut to fit loses
+    // exactly the tail that made it recallable.
+    if (raw.length === 0 || [...raw].length > budget) {
+      refuse(true)
       continue
     }
     writer.setMuralCue({
       identity,
       memoryId: row.id,
-      cue: cue.cue,
+      cue: raw,
       // The hash of the content that was ACTUALLY compressed. If the row was
       // edited during this run, storing the prompt-time hash leaves it unequal to
       // the current content, so the cue is treated as stale and redone.
@@ -368,9 +472,11 @@ export async function runCompressCuesTick(deps: CompressCuesDeps): Promise<Compr
 
   deps.journal?.info(
     'dream-compress-cues',
-    `compress-cues: ${String(written)} cues written, ${String(rejected)} over budget, `
+    `compress-cues: ${String(written)} cues written`
+      + `${fallback > 0 ? ` (${String(fallback)} from the deterministic fallback)` : ''}`
+      + `, ${String(rejected)} rejected, `
       + `${String(due.length)} of ${String(pool.length)} examined`,
-    { pool: pool.length, scanned: due.length, written, rejected, ...overBudget.length === 0 ? {} : { overBudget } },
+    { pool: pool.length, scanned: due.length, written, rejected, fallback, ...overBudget.length === 0 ? {} : { overBudget } },
   )
-  return { pool: pool.length, scanned: due.length, written, rejected }
+  return { pool: pool.length, scanned: due.length, written, rejected, fallback }
 }
