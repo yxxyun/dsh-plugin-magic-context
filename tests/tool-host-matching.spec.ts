@@ -99,8 +99,8 @@ describe('matching results to calls', () => {
     expect(reports[0]?.unmatched).toBe(2)
   })
 
-  it('stays silent when the ids match', async () => {
-    const reports: unknown[] = []
+  it('reports every batch, so a healthy one is distinguishable from a silent one', async () => {
+    const reports: Array<{ unmatched?: number; visible?: readonly string[]; hasAgent?: boolean }> = []
     const tools = hostToolsAsLoopTools(
       hostAnswering(sent => sent),
       ['read', 'glob'],
@@ -109,8 +109,13 @@ describe('matching results to calls', () => {
       report => { reports.push(report) },
     )
     await tools.execute(calls, new AbortController().signal)
-    // A hook that fires on every batch would make the journal useless.
-    expect(reports).toEqual([])
+    // This used to be gated on `unmatched > 0`, which hid the two facts that decide what
+    // `unknown tool "x"` means: did a scope resolve, and could the host see the
+    // definitions. Four reload cycles were spent on that question.
+    expect(reports).toHaveLength(1)
+    expect(reports[0]?.unmatched).toBe(0)
+    expect(reports[0]?.visible).toEqual(['present', 'present'])
+    expect(reports[0]?.hasAgent).toBe(false)
   })
 
   it('refuses a tool outside the allowlist instead of asking the host', async () => {

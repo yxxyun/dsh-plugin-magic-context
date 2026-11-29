@@ -257,6 +257,10 @@ export function hostToolsAsLoopTools(
     readonly resolveError?: string
     /** `present`/`absent`/`probe-failed` per call, as `get()` saw it at dispatch time. */
     readonly visible?: readonly string[]
+    /** Whether a scope resolver produced an agent for this batch. */
+    readonly hasAgent?: boolean
+    /** Whether a step set was obtained; our tools do not need one, `when`-gated ones do. */
+    readonly hasToolSet?: boolean
   }) => void,
 ): ToolLoopTools {
   const allow = new Set(allowed)
@@ -353,7 +357,12 @@ export function hostToolsAsLoopTools(
           // indistinguishable from "the host has no tools" and "the set failed to build".
           toolSet = undefined
           resolveError = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
-          onExecute?.({ sent: permitted.map(call => call.id), received: [], unmatched: 0 })
+          // Carried on THIS report, not only on the mismatch branch: a failed resolve
+          // never reaches that branch, and the first attempt at this diagnostic recorded
+          // the reason into a variable the emitter did not read.
+          onExecute?.({
+            sent: permitted.map(call => call.id), received: [], unmatched: 0, resolveError,
+          })
         }
       }
       try {
@@ -404,15 +413,21 @@ export function hostToolsAsLoopTools(
         }
       })
       const unmatched = permitted.filter(call => !byId.has(call.id)).length
-      if (unmatched > 0) {
-        onExecute?.({
-          sent: permitted.map(call => call.id),
-          received: (batch.results ?? []).map(result => String(result.id ?? result.callId ?? '')),
-          unmatched,
-          ...resolveError === undefined ? {} : { resolveError },
-          visible: visibleNames,
-        })
-      }
+      // Emitted for EVERY batch, not only a failing one.
+      //
+      // Gating this on `unmatched > 0` hid the two facts that mattered: that the agent
+      // resolved, and that the host could see the definitions. Both are cheap to record
+      // and both decide whether "unknown tool" means a scope problem or a dispatch
+      // problem — the question that cost four reload cycles.
+      onExecute?.({
+        sent: permitted.map(call => call.id),
+        received: (batch.results ?? []).map(result => String(result.id ?? result.callId ?? '')),
+        unmatched,
+        ...resolveError === undefined ? {} : { resolveError },
+        visible: visibleNames,
+        hasAgent: dispatchAgent !== undefined,
+        hasToolSet: toolSet !== undefined,
+      })
       const answered = permitted.map((call, index): ToolCallOutcome => {
         const result = byId.get(call.id) ?? positional[index]
         if (result === undefined) {
