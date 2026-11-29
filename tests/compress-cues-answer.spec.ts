@@ -120,6 +120,25 @@ describe('an empty answer', () => {
     } finally { h.done() }
   })
 
+  it('recognises the routed provider’s spelling of the same condition', async () => {
+    const h = harness()
+    try {
+      const outcome = await runCompressCuesTick({
+        writer: h.writer, identity: ID, route: { provider: 'p', model: 'm' }, now: () => 2_000,
+        // Measured 2026-11-29 20:35 on `workbuddy/deepseek-v4.1-flash`: the stream ends
+        // with `max-tokens`, not `length`. Checking only `length` reported a genuine
+        // budget exhaustion as `empty-answer`, which points at the prompt instead.
+        llm: {
+          async *stream() {
+            yield { type: 'reasoning-delta', text: 'r'.repeat(81_311) }
+            yield { type: 'finish', reason: { kind: 'max-tokens' } }
+          },
+        } as never,
+      })
+      expect(outcome.reason).toBe('length-capped')
+    } finally { h.done() }
+  })
+
   it('does not call a plain stop a length cap', async () => {
     const h = harness()
     try {

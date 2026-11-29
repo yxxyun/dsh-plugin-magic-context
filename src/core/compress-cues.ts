@@ -76,6 +76,18 @@ function truncateCue(value: string, budget: number): string {
  * the row forever: measured 2026-11-29 20:01, 25 of 30 cues were over budget, and the
  * latch meant those 25 rows could never be retried while their text stayed the same.
  */
+/**
+ * Did the stream stop because the output budget ran out?
+ *
+ * The providers spell it differently: `longest` adapters emit `length`, the routed
+ * `workbuddy/deepseek-v4.1-flash` emits `max-tokens`. Measured 2026-11-29 20:35, only
+ * `length` was checked, so a genuine budget exhaustion was reported as `empty-answer` —
+ * the wrong diagnosis, pointing at the prompt instead of the budget.
+ */
+function isLengthFinish(kind: string | undefined): boolean {
+  return kind === 'length' || kind === 'max-tokens'
+}
+
 const FALLBACK_AFTER_REJECTIONS = 2
 
 /**
@@ -191,7 +203,19 @@ export interface CompressCuesOutcome {
     | 'length-capped'
 }
 
-const DEFAULT_BATCH = 30
+/**
+ * Rows per model call.
+ *
+ * 30 was too many for a model whose reasoning EXPANDS to fill whatever budget it is
+ * given: measured 2026-11-29, a 16 000-token allowance produced 31 443 reasoning
+ * characters, and doubling it to 32 000 produced 81 311 — still zero answer text,
+ * `finish: max-tokens`. More budget cannot fix a runaway; less work per call can.
+ *
+ * 10 keeps a chunk's reasoning near 27 000 characters (~13 500 tokens) inside the same
+ * 32 000 allowance, and the handler drains up to eight chunks per tick, so a tick still
+ * covers 80 rows.
+ */
+const DEFAULT_BATCH = 10
 /**
  * Output budget for one batch.
  *
@@ -427,7 +451,7 @@ export async function runCompressCuesTick(deps: CompressCuesDeps): Promise<Compr
       scanned: due.length,
       reason: text.length > 0
         ? 'parse-failed'
-        : finishKind === 'length' ? 'length-capped' : 'empty-answer',
+        : isLengthFinish(finishKind) ? 'length-capped' : 'empty-answer',
     }
   }
 
