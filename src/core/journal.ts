@@ -119,6 +119,12 @@ export type JournalKind =
    *  a row that keeps failing is a question the model cannot answer from this
    *  repository — worth seeing, not worth retrying every tick. */
   | 'dream-refresh-primers'
+  /** One `maintain-docs` run: whether a proposal was written, and why not.
+   *
+   *  `no-docs` and `no-changes` are the common outcomes and both are results, not
+   *  failures — a lane that only reports proposals cannot be told apart from one
+   *  whose target files do not exist. */
+  | 'dream-maintain-docs'
   | 'error'
 
 export interface JournalEntry {

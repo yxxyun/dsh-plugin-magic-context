@@ -67,6 +67,9 @@ const PHASE_BASE = [
   // refresh-primers: the due ordering (refresh age, NOT observation recency) and
   // the rule that a too-short investigation keeps the old answer.
   'tests/refresh-primers.spec.ts',
+  // maintain-docs: propose-never-edit, base-hash dedupe, and the two "nothing to
+  // do" outcomes that must be named rather than passed silently.
+  'tests/maintain-docs.spec.ts',
   'tests/protected-tail.spec.ts',
   'tests/historian-failure.spec.ts',
   'tests/user-facing-codes.spec.ts',

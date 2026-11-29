@@ -29,6 +29,7 @@ import type { ToolLoopTools } from '../core/tool-loop.ts'
 import { runMapMemoriesTick } from '../core/map-memories.ts'
 import { runCompressCuesTick, type CompressCuesLlm } from '../core/compress-cues.ts'
 import { runRefreshPrimersTick, type RefreshPrimersLlm } from '../core/refresh-primers.ts'
+import { runMaintainDocsTick, type MaintainDocsLlm } from '../core/maintain-docs.ts'
 import { runCurateTick, type CurateLlm } from '../core/curate-memories.ts'
 import { archiveExpiredMemories } from '../core/expire-memories.ts'
 import { runSmartNoteTick } from './smart-notes.ts'
@@ -229,6 +230,25 @@ export interface HousekeepingHandlerDeps {
    * the lane reporting "no primer store" forever.
    */
   readonly primerStore?: () => PrimerStorePort | undefined
+  /**
+   * Doc files `maintain-docs` should consider.
+   *
+   * Defaults to upstream's two names inside the task. Overridable because those
+   * names encode one project's convention, and a lane that can only ever report
+   * `no-docs` is indistinguishable from one that is broken.
+   */
+  readonly docFiles?: readonly string[]
+  /**
+   * Files changed since the docs were last edited.
+   *
+   * Injected rather than computed here: whether this project can answer at all
+   * depends on git, and the task treats "cannot answer" as a normal state
+   * (closed-book) rather than a failure.
+   */
+  readonly changedSince?: (projectRoot: string, docPaths: readonly string[]) => Promise<{
+    readonly files: readonly string[]
+    readonly unavailable?: string
+  }>
   readonly llm?: { readonly stream: unknown }
   readonly route?: () => { readonly provider: string; readonly model: string } | undefined
   readonly autoStageEnabled?: () => boolean
@@ -834,6 +854,40 @@ export function buildRefreshPrimersHandler(deps: DreamHandlerDeps): DreamTaskHan
   }
 }
 
+/** `maintain-docs`: propose corrections to the project docs; never edit them. */
+export function buildMaintainDocsHandler(deps: DreamHandlerDeps): DreamTaskHandler {
+  return async (context): Promise<DreamTaskResult> => {
+    const seam = deps.housekeeping
+    const route = seam?.route?.()
+    if (route === undefined) return { status: 'skipped', summary: 'no llm route is known yet' }
+    if (seam?.llm === undefined) return { status: 'skipped', summary: 'no llm in this build' }
+    // The project root is the only place the docs can be: a task that guesses
+    // would propose changes to a tree nobody is working in.
+    const root = seam.projectRootOf?.(context.projectPath)
+    if (root === undefined) {
+      return { status: 'skipped', summary: 'no project root is known for this project yet' }
+    }
+    const outcome = await runMaintainDocsTick({
+      projectRoot: root,
+      ...seam.docFiles === undefined ? {} : { docs: seam.docFiles },
+      llm: seam.llm as unknown as MaintainDocsLlm,
+      route,
+      ...seam.journal === undefined ? {} : { journal: seam.journal },
+      now: context.now,
+      ...seam.changedSince === undefined ? {} : { changeSummary: seam.changedSince },
+    })
+    return {
+      status: 'ok',
+      itemsProcessed: outcome.docs,
+      itemsChanged: outcome.proposed,
+      tokensUsed: 0,
+      summary: outcome.reason === undefined
+        ? `proposal written covering ${String(outcome.docs)} doc(s)`
+        : `no proposal: ${outcome.reason}`,
+    }
+  }
+}
+
 /** `backfill-vectors`: fill the semantic index for memories that have no vector yet. */
 export function buildBackfillVectorsHandler(deps: DreamHandlerDeps): DreamTaskHandler {
   return async (context): Promise<DreamTaskResult> => {
@@ -968,6 +1022,7 @@ export function buildDreamHandlers(deps: DreamHandlerDeps): Record<string, Dream
     'verify-broad': buildVerifyHandler(deps),
     'compress-cues': buildCompressCuesHandler(deps),
     'refresh-primers': buildRefreshPrimersHandler(deps),
+    'maintain-docs': buildMaintainDocsHandler(deps),
     curate: buildCurateHandler(deps),
     retrospective: buildRetrospectiveHandler(deps),
     'evaluate-smart-notes': buildEvaluateSmartNotesHandler(deps),

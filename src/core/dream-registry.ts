@@ -30,6 +30,10 @@ export const CANONICAL_DREAM_TASKS = [
   // written months ago is a confident wrong statement recalled without anyone
   // re-checking it.
   'refresh-primers',
+  // Proposes doc corrections; never edits. Two fixed filenames by default, which
+  // is why it can legitimately report `no-docs` forever in a project that keeps
+  // its documentation elsewhere — named, not silent.
+  'maintain-docs',
   // `map-memories` leads the memory tasks for the reason upstream states: it
   // records the file mappings `verify` gates on, so a verify run that starts
   // before the mapper finishes works from an empty map and re-reads the pool.
@@ -145,6 +149,13 @@ export const DREAM_TASK_CAPABILITIES: Record<DreamTaskName, DreamTaskCapability>
     modelRole: 're-check each memory against the files it cites, ignoring the change gate',
     mutatesMemories: true,
     tokenBudget: 200_000,
+  },
+  'maintain-docs': {
+    transport: 'single-shot',
+    modelRole: 'decide whether the project docs still describe it, and propose corrections',
+    // Proposals land in a side directory; no memory row is touched.
+    mutatesMemories: false,
+    tokenBudget: 40_000,
   },
   'refresh-primers': {
     transport: 'single-shot',
@@ -290,6 +301,9 @@ export const DEFAULT_DREAM_SCHEDULES: Record<DreamTaskName, string> = {
   // Two hours after promotion (17 4), so a primer created tonight has its first
   // answer before morning rather than waiting a day.
   'refresh-primers': '17 6 * * *',
+  // Sunday 06:47, after the weekly batch. Weekly because docs change with the
+  // architecture, not with the day.
+  'maintain-docs': '47 6 * * 0',
   // Saturday 03:37, ahead of the weekday batch and well clear of the Sunday
   // retrospective. It runs on a schedule now, but `curateDryRun` still defaults
   // to true — the schedule decides when a report is produced, and the config
