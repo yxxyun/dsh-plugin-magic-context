@@ -159,4 +159,36 @@ describe('the over-budget verdict', () => {
       }
     } finally { h.done() }
   })
+
+  it('skips rows the caller already handled in this tick', async () => {
+    const h = harness()
+    try {
+      const rows = seed(h.writer, 4)
+      const ids = rows.map(row => row.id)
+      const good = ids.map(id => cueFor(id, 'short anchor')).join('')
+      const outcome = await runCompressCuesTick({
+        writer: h.writer, identity: ID, route: { provider: 'p', model: 'm' }, now: () => 2_000,
+        // The handler drains several chunks per tick and passes back what it touched;
+        // asking about the same rows twice would spend the budget on answers held already.
+        excludeIds: [ids[0] as number, ids[1] as number],
+        llm: { async *stream() { yield { type: 'text-delta', text: `<cues>${good}</cues>` } } },
+      })
+      expect(outcome.scanned).toBe(2)
+      expect(outcome.handledIds).toEqual([ids[2], ids[3]])
+      expect(outcome.written).toBe(2)
+    } finally { h.done() }
+  })
+
+  it('reports the ids it examined so a caller can exclude them next', async () => {
+    const h = harness()
+    try {
+      const rows = seed(h.writer, 2)
+      const ids = rows.map(row => row.id)
+      const outcome = await runCompressCuesTick({
+        writer: h.writer, identity: ID, route: { provider: 'p', model: 'm' }, now: () => 2_000,
+        llm: { async *stream() { yield { type: 'text-delta', text: `<cues>${ids.map(id => cueFor(id, 'a→b')).join('')}</cues>` } } },
+      })
+      expect(outcome.handledIds).toEqual(ids)
+    } finally { h.done() }
+  })
 })

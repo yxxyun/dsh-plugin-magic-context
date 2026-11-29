@@ -137,6 +137,16 @@ export interface CompressCuesDeps {
   readonly journal?: Journal
   readonly now?: () => number
   readonly batchSize?: number
+  /**
+   * Rows this caller has already handled in the current tick.
+   *
+   * Upstream drains the whole candidate set in ONE run, in chunks of
+   * `COMPRESS_CUES_CHUNK_SIZE` (40) — `compress-cues.ts:266` builds every chunk and the
+   * worker walks them inside the run's deadline. This function does one batch, so the
+   * handler loops and passes what it has already touched; without that the second
+   * iteration would re-ask the model about the same rows and burn the budget twice.
+   */
+  readonly excludeIds?: readonly number[]
   readonly timeoutMs?: number
 }
 
@@ -154,6 +164,14 @@ export interface CompressCuesOutcome {
    * model's output was unusable and the anchors are scrubbed slices of the memories.
    */
   readonly fallback?: number
+  /**
+   * The rows this batch actually examined.
+   *
+   * Returned so a caller draining several chunks in one tick can pass them back as
+   * `excludeIds`: seeding the queue with the same rows twice would ask the model the same
+   * question twice and spend the budget on answers already in hand.
+   */
+  readonly handledIds?: readonly number[]
   readonly reason?:
     | 'writer-unavailable' | 'read-only' | 'no-route' | 'empty-pool' | 'llm-failed' | 'parse-failed'
     /**
@@ -302,9 +320,11 @@ export async function runCompressCuesTick(deps: CompressCuesDeps): Promise<Compr
   const pool = writer.listMemories(identity, { now })
   if (pool.length === 0) return { ...base, reason: 'empty-pool' }
 
+  const excluded = new Set(deps.excludeIds ?? [])
   const cues = writer.muralCueState(identity, pool.map(row => row.id))
   const due = pool
     .filter(row => {
+      if (excluded.has(row.id)) return false
       const state = cues.get(row.id)
       const hash = cueContentHash(row.content)
       // A cue that already failed validation for THIS content is not retried: the
@@ -325,7 +345,7 @@ export async function runCompressCuesTick(deps: CompressCuesDeps): Promise<Compr
     .slice(0, deps.batchSize ?? DEFAULT_BATCH)
   if (due.length === 0) {
     deps.journal?.info('dream-compress-cues', 'compress-cues: every cue is current', { pool: pool.length })
-    return { ...base, pool: pool.length }
+    return { ...base, pool: pool.length, handledIds: [] }
   }
 
   const prompt = COMPRESS_CUES_PROMPT_HEAD
@@ -478,5 +498,5 @@ export async function runCompressCuesTick(deps: CompressCuesDeps): Promise<Compr
       + `${String(due.length)} of ${String(pool.length)} examined`,
     { pool: pool.length, scanned: due.length, written, rejected, fallback, ...overBudget.length === 0 ? {} : { overBudget } },
   )
-  return { pool: pool.length, scanned: due.length, written, rejected, fallback }
+  return { pool: pool.length, scanned: due.length, written, rejected, fallback, handledIds: due.map(row => row.id) }
 }

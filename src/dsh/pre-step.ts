@@ -597,6 +597,15 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
               members: memories.members?.length,
               // 0 means the recalled set carried no fresh cue, which is a different
               // problem from the block not being wired.
+              // Two numbers, because one cannot separate two very different causes:
+              // `muralCandidates` counts recalled rows that HAVE a cue at all, and
+              // `muralCues` counts those whose cue still matches the row's text. Zero
+              // candidates means the recalled subset simply has no anchors yet; zero
+              // cues with candidates means every anchor is stale.
+              muralCandidates: memoryWriter === undefined || memoryIdentity === undefined
+                ? 0
+                : [...(memoryWriter.muralCueState(memoryIdentity, memories.rows.map(row => row.id)).values())]
+                  .filter(entry => entry.cue !== null && entry.hash !== null).length,
               muralCues: mural.muralCues?.length ?? 0,
               projects: [...new Set(memories.rows.map(row => row.projectPath.slice(0, 24)))],
             },

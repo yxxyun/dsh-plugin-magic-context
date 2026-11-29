@@ -848,6 +848,17 @@ export function buildMapMemoriesHandler(deps: DreamHandlerDeps): DreamTaskHandle
   }
 }
 
+/**
+ * How many model calls one `compress-cues` tick may make.
+ *
+ * Upstream walks every chunk of 40 inside one run; eight calls is the same spirit with a
+ * ceiling that keeps a slow or verbose model from holding the dream lease.
+ */
+const CHUNK_CEILING = 8
+
+/** Wall-clock ceiling for one tick's chunk drain, well under the 5-minute lease. */
+const CHUNK_BUDGET_MS = 240_000
+
 /** `compress-cues`: one mnemonic anchor per memory, for the mural block. */
 export function buildCompressCuesHandler(deps: DreamHandlerDeps): DreamTaskHandler {
   return async (context): Promise<DreamTaskResult> => {
@@ -866,17 +877,66 @@ export function buildCompressCuesHandler(deps: DreamHandlerDeps): DreamTaskHandl
       ...seam.journal === undefined ? {} : { journal: seam.journal },
       now: () => context.now,
     })
-    const failed = outcome.reason === 'llm-failed' || outcome.reason === 'parse-failed'
+    // Drain the candidate set in several chunks, the way upstream does inside one run
+    // (`compress-cues.ts:266` walks every chunk of 40 within the run's deadline).
+    //
+    // One batch per tick meant 625 memories took 21 daily runs to cover, so the mural
+    // could only ever show the rows one batch happened to reach. Measured 2026-11-29:
+    // the recalled 40 rows and the cued rows were different subsets, and `<mural>`
+    // reported 0 cues for a project that had 30.
+    //
+    // Bounded on three sides so a slow model cannot hold the lease: chunk count, total
+    // wall time, and "stop as soon as a chunk makes no progress" — that last one is what
+    // ends the loop when the model starts returning unusable answers.
+    const handled: number[] = []
+    let written = 0
+    let rejected = 0
+    let scanned = 0
+    let pool = outcome.pool
+    let lastReason: typeof outcome.reason = outcome.reason
+    const startedAt = Date.now()
+    const chunks: number = CHUNK_CEILING
+    let round = 0
+    let current = outcome
+    while (round < chunks) {
+      written += current.written
+      rejected += current.rejected
+      scanned += current.scanned
+      pool = current.pool
+      lastReason = current.reason
+      if (current.reason !== undefined && current.reason !== 'empty-pool') break
+      // Nothing examined means every remaining row is already cued or latched.
+      if (current.scanned === 0) break
+      const ids = current.handledIds ?? []
+      if (ids.length === 0) break
+      handled.push(...ids)
+      if (Date.now() - startedAt > CHUNK_BUDGET_MS) break
+      round += 1
+      if (round >= chunks) break
+      current = await runCompressCuesTick({
+        ...seam.llm === undefined ? {} : { llm: seam.llm as unknown as CompressCuesLlm },
+        writer: seam.memoryWriter,
+        identity: context.projectPath,
+        route,
+        ...seam.journal === undefined ? {} : { journal: seam.journal },
+        excludeIds: handled,
+        now: () => context.now,
+      })
+    }
+    const failed = lastReason === 'llm-failed' || lastReason === 'parse-failed'
     return {
       status: failed ? 'failed' : 'ok',
-      itemsProcessed: outcome.scanned,
-      itemsChanged: outcome.written,
+      itemsProcessed: scanned,
+      itemsChanged: written,
       tokensUsed: 0,
-      summary: outcome.reason === undefined
-        ? `${String(outcome.written)} cues written, ${String(outcome.rejected)} over budget, `
-          + `${String(outcome.scanned)} of ${String(outcome.pool)} examined`
-        : `nothing written: ${outcome.reason}`,
-      ...failed ? { error: outcome.reason } : {},
+      summary: lastReason === undefined
+        ? `${String(written)} cues written, ${String(rejected)} over budget, `
+          + `${String(scanned)} of ${String(pool)} examined`
+          + `${round > 0 ? ` in ${String(round + 1)} chunks` : ''}`
+        : written > 0
+          ? `${String(written)} cues written before: ${lastReason}`
+          : `nothing written: ${lastReason}`,
+      ...failed ? { error: lastReason } : {},
     }
   }
 }
