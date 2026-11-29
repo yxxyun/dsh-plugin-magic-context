@@ -496,7 +496,7 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
       // state it had at injection time. Absent ⇒ the lane pastes evidence.
       tools: () => {
         const service = (ctx as unknown as { tools?: unknown }).tools as
-          | { definitions?: unknown; execute?: unknown }
+          | { definitions?: unknown; execute?: unknown; get?: unknown }
           | undefined
         if (service === undefined) return undefined
         if (typeof service.definitions !== 'function' || typeof service.execute !== 'function') return undefined
@@ -515,8 +515,9 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
             journal?.info(
               'boot',
               `dream tools: global view has ${String(report.available.length)} definition(s), `
-                + `${String(report.kept.length)} usable [${report.kept.join(' ')}]`,
-              { available: report.available, kept: report.kept },
+                + `${String(report.kept.length)} usable [${report.kept.join(' ')}] `
+                + `probe [${report.probe.join(' ')}]`,
+              { available: report.available, kept: report.kept, probe: report.probe },
             )
           },
         )

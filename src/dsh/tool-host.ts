@@ -56,6 +56,15 @@ export interface HostToolBatchResult {
 /** `ctx.tools`, as far as this adapter is concerned. */
 export interface HostTools {
   definitions(): readonly HostToolDefinition[]
+  /**
+   * Optional direct lookup, present on the real `ctx.tools`.
+   *
+   * `definitions()` and `get()` answer different questions: `definitions()` lists
+   * what the GLOBAL view holds, `get(name)` asks whether that name is resolvable at
+   * all. When the two disagree the cause is scope, not registration — and scope is
+   * exactly what a dream task (which has no agent) gets wrong.
+   */
+  get?(name: string): unknown
   execute(input: {
     readonly calls: ReadonlyArray<{
       readonly type: 'tool-call'
@@ -112,9 +121,18 @@ export function hostToolsAsLoopTools(
    * Injected rather than logged here so this module stays free of the journal, and
    * so a test can assert the two lists without a logger.
    */
-  onSchemas?: (report: { readonly available: readonly string[]; readonly kept: readonly string[] }) => void,
+  onSchemas?: (report: {
+    readonly available: readonly string[]
+    readonly kept: readonly string[]
+    /** `name=present` for each probed name, when the host exposes `get`. */
+    readonly probe: readonly string[]
+  }) => void,
 ): ToolLoopTools {
   const allow = new Set(allowed)
+  // The names worth probing: exactly the ones the allowlist wants, whether or not
+  // they showed up in the global view. A name that `get()` resolves but
+  // `definitions()` omits is registered under a scope this caller cannot see.
+  const probeNames = [...allow]
   return {
     schemas() {
       const all = host.definitions()
@@ -141,6 +159,11 @@ export function hostToolsAsLoopTools(
       onSchemas?.({
         available: all.map(definition => definition.name),
         kept: kept.map(definition => definition.name),
+        // Absent `get` means the probe says nothing at all — reporting every name as
+        // "absent" would be a fabricated answer to a question that was never asked.
+        probe: host.get === undefined
+          ? []
+          : probeNames.map(name => `${name}=${host.get?.(name) === undefined ? 'absent' : 'present'}`),
       })
       return kept
     },

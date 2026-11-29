@@ -45,11 +45,33 @@ describe('the schema report', () => {
 
   it('reports an empty global view without throwing', () => {
     const reports: Array<{ available: readonly string[]; kept: readonly string[] }> = []
-    const tools = hostToolsAsLoopTools(host([]), undefined, report => reports.push({ ...report }))
+    const tools = hostToolsAsLoopTools(host([]), undefined, report => reports.push({ available: report.available, kept: report.kept }))
     expect(tools.schemas()).toEqual([])
     // The empty list is the evidence that the scope question is the problem; a
     // silent zero-length return is what made ten runs of debugging guess wrongly.
     expect(reports[0]).toEqual({ available: [], kept: [] })
+  })
+
+  it('probes each allowlisted name, so "absent" and "invisible" differ', () => {
+    // `definitions()` reports the GLOBAL view; `get(name)` asks whether the name is
+    // resolvable at all. A name that resolves but is not listed is registered under
+    // a scope this caller cannot see — the difference between "the tool is missing"
+    // and "the tool is mounted somewhere I am not looking", which need different
+    // fixes.
+    const probes: string[][] = []
+    const hostWithGet = {
+      ...host(['ctx_memory', 'ssh_exec']),
+      get: (name: string) => (name === 'read' ? { name: 'read' } : undefined),
+    }
+    hostToolsAsLoopTools(hostWithGet, undefined, report => probes.push([...report.probe])).schemas()
+    expect(probes[0]).toEqual(['read=present', 'grep=absent', 'glob=absent'])
+  })
+
+  it('omits the probe when the host has no get', () => {
+    const probes: string[][] = []
+    hostToolsAsLoopTools(host([]), undefined, report => probes.push([...report.probe])).schemas()
+    // An older host without `get` must not be reported as "everything absent".
+    expect(probes[0]).toEqual([])
   })
 
   it('still filters to the read-only names when the host offers everything', () => {
