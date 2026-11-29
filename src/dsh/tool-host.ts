@@ -140,6 +140,20 @@ export interface HostTools {
       readonly arguments: string
     }>
     readonly signal: AbortSignal
+    /**
+     * The agent whose view the calls must be dispatched in.
+     *
+     * `scripts` needs it for the same reason `definitions` does: `dsh-tools` routes
+     * `execute` through `selectExecutor(input.agent)`, and with no agent it falls back to
+     * `this.root` — the global scope. The filesystem tools are registered in the AGENT
+     * layer (`dsh-ops` does it deliberately), so a root-scoped dispatch answers
+     * `Error: unknown tool "read"`.
+     *
+     * Measured 2026-11-29 23:25 — that is exactly what the failing calls said, and the
+     * message is 26 characters, which is the number the length arithmetic could not
+     * explain.
+     */
+    readonly agent?: unknown
   }): Promise<HostToolBatchResult>
 }
 
@@ -287,6 +301,10 @@ export function hostToolsAsLoopTools(
       // `'tool/result'` the same way. Omitting `log` is therefore what makes "a dream tick
       // does not pollute the session surface" a structural fact rather than a promise —
       // passing `agent` alone would still append nothing.
+      // The SAME scope the schemas came from. Calling `definitions(scope)` with an agent
+      // and then `execute` without one is what produced `Error: unknown tool "read"`:
+      // the schema list was the agent's view and the dispatch was the root's.
+      const dispatchAgent = resolveScope?.()
       const batch = await host.execute({
         calls: permitted.map(call => ({
           type: 'tool-call' as const,
@@ -295,6 +313,7 @@ export function hostToolsAsLoopTools(
           arguments: call.arguments,
         })),
         signal,
+        ...dispatchAgent === undefined ? {} : { agent: dispatchAgent },
       })
       const byId = new Map<string, HostToolResult>()
       for (const result of batch.results ?? []) {

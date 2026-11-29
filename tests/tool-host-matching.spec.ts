@@ -224,4 +224,59 @@ describe('matching results to calls', () => {
     expect(outcomes.every(outcome => outcome.isError)).toBe(true)
     expect(outcomes[0]?.text).toBe('no such file: src/a.ts')
   })
+
+  it('dispatches in the same scope the schemas came from', async () => {
+    // `dsh-tools` routes `execute` through `selectExecutor(input.agent)` and falls back to
+    // `this.root` without one. The filesystem tools live in the AGENT layer, so a
+    // root-scoped dispatch answers `Error: unknown tool "read"` — 26 characters, which is
+    // the number the length arithmetic could not explain (2026-11-29 23:25).
+    const agent = { id: 'agent-1' }
+    const seenAgents: unknown[] = []
+    const tools = hostToolsAsLoopTools(
+      {
+        definitions: () => DEFINITIONS,
+        get: (name: string) => DEFINITIONS.find(definition => definition.name === name),
+        async execute(input: { agent?: unknown; calls: ReadonlyArray<{ id: string; name: string }> }) {
+          seenAgents.push(input.agent)
+          return {
+            results: input.calls.map(call => ({
+              callId: call.id,
+              result: { content: [{ type: 'text', text: `content of ${call.name}` }] },
+            })),
+          }
+        },
+      } as never,
+      ['read', 'glob'],
+      () => agent,
+    )
+    await tools.execute(calls, new AbortController().signal)
+    // Same object the resolver returned: a copy or an id would not select the executor.
+    expect(seenAgents).toEqual([agent])
+  })
+
+  it('still dispatches when no agent is available', async () => {
+    // A deployment with no live agent has only the global view, and asking for one must
+    // not crash the batch — the root scope simply answers with fewer tools.
+    const seenAgents: unknown[] = []
+    const tools = hostToolsAsLoopTools(
+      {
+        definitions: () => DEFINITIONS,
+        get: (name: string) => DEFINITIONS.find(definition => definition.name === name),
+        async execute(input: { agent?: unknown; calls: ReadonlyArray<{ id: string; name: string }> }) {
+          seenAgents.push(input.agent)
+          return {
+            results: input.calls.map(call => ({
+              callId: call.id,
+              result: { content: [{ type: 'text', text: 'ok' }] },
+            })),
+          }
+        },
+      } as never,
+      ['read', 'glob'],
+      () => undefined,
+    )
+    const outcomes = await tools.execute(calls, new AbortController().signal)
+    expect(seenAgents).toEqual([undefined])
+    expect(outcomes.every(outcome => !outcome.isError)).toBe(true)
+  })
 })
