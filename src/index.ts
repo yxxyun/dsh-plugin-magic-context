@@ -77,6 +77,7 @@ import { registerCtxDreamCommand } from './dsh/dream-command.ts'
 import { registerCtxEmbedCommand } from './dsh/embed-command.ts'
 import { registerCtxWrapupCommand } from './dsh/wrapup.ts'
 import { registerCtxProfileCommand } from './dsh/command-surface.ts'
+import { hostToolsAsLoopTools } from './dsh/tool-host.ts'
 import { SearchHintTracker } from './dsh/search-hint.ts'
 import { registerMagicCompactionEngine, type EngineHandle } from './dsh/compaction-engine.ts'
 import { liveJournal } from './dsh/live-journal.ts'
@@ -488,6 +489,17 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
       // this closure is built.
       projectRootOf: (identity: string) => dreamRoots.get(identity),
       config: readDreamConfig,
+      // The loop's tool half, resolved per run for the same reason the root is:
+      // `tools` mounts independently and a captured value would freeze whichever
+      // state it had at injection time. Absent ⇒ the lane pastes evidence.
+      tools: () => {
+        const service = (ctx as unknown as { tools?: unknown }).tools as
+          | { definitions?: unknown; execute?: unknown }
+          | undefined
+        if (service === undefined) return undefined
+        if (typeof service.definitions !== 'function' || typeof service.execute !== 'function') return undefined
+        return hostToolsAsLoopTools(service as unknown as Parameters<typeof hostToolsAsLoopTools>[0])
+      },
     },
     curate: {
       ...memoryWriter === undefined ? {} : { writer: memoryWriter },

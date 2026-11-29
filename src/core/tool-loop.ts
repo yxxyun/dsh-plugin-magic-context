@@ -70,6 +70,9 @@ export interface ToolLoopLlm {
     readonly system?: string
     readonly tools?: ReadonlyArray<{ name: string; description: string; parameters: Record<string, unknown> }>
     readonly maxTokens: number
+    /** Who is asking. The host stamps attribution from this; a loop without one
+     *  is an anonymous caller and some providers refuse the request outright. */
+    readonly sessionId?: string
     readonly signal?: AbortSignal
   }): AsyncIterable<unknown>
 }
@@ -88,6 +91,8 @@ export interface ToolLoopRequest {
    * journal, instead of a tick that never returns.
    */
   readonly maxSteps?: number
+  /** Forwarded to every model call; the host uses it for attribution. */
+  readonly sessionId?: string
   readonly signal?: AbortSignal
 }
 
@@ -130,6 +135,7 @@ export async function runToolLoop(request: ToolLoopRequest): Promise<ToolLoopOut
       ...request.system === undefined ? {} : { system: request.system },
       ...schemas.length === 0 ? {} : { tools: schemas },
       maxTokens: request.maxTokens,
+      ...request.sessionId === undefined ? {} : { sessionId: request.sessionId },
       signal,
     })
     for await (const raw of stream) {

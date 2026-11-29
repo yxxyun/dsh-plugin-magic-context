@@ -33,6 +33,9 @@ const PHASE_BASE = [
   // The host side of the loop: which tools a background tick may see, and that a
   // name outside that list is refused here rather than forwarded.
   'tests/tool-host.spec.ts',
+  // The two verify modes side by side: evidence pasted vs evidence fetched. The
+  // pinned difference is that tool mode withholds the file body.
+  'tests/verify-tool-mode.spec.ts',
   'tests/protected-tail.spec.ts',
   'tests/historian-failure.spec.ts',
   'tests/user-facing-codes.spec.ts',

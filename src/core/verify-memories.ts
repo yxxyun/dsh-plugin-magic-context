@@ -33,6 +33,7 @@
 
 import type { Journal } from './journal.ts'
 import { LlmDeadlineError, withDeadline } from './llm-deadline.ts'
+import { runToolLoop, userMessage, type ToolLoopLlm, type ToolLoopTools } from './tool-loop.ts'
 import { memoryContentHash, type MemoryRecord, type MemoryWriter } from './memory-write.ts'
 import type { LlmSeamMessage } from './types.ts'
 import { buildFileIndex, extractFileReferences, gatherEvidence, renderEvidence, type FileEvidence } from './memory-evidence.ts'
@@ -65,6 +66,20 @@ export interface VerifyDeps {
    */
   readonly extraRoots?: readonly string[]
   readonly llm?: VerifyLlm
+  /**
+   * The tool loop, when the host can grant it. Present ⇒ the model reads the
+   * cited files ITSELF instead of being handed every file's text in the prompt.
+   *
+   * That is the difference between the two modes in one line: the evidence
+   * prompt must read every cited file up front, which is why a pool large enough
+   * to matter cannot be verified at all today, and why upstream only runs its
+   * incremental lane once every memory carries a mapping. A model that can call
+   * `read` fetches the two files it needs and skips the rest.
+   *
+   * Absent ⇒ the evidence prompt below, unchanged. A host without tools still
+   * verifies; it just pays for the whole tree.
+   */
+  readonly tools?: ToolLoopTools
   readonly route?: { readonly provider: string; readonly model: string }
   readonly sessionId: string
   readonly journal: Journal
@@ -128,6 +143,32 @@ const VERIFY_TIMEOUT_MS = 300_000
 /** How many unverified rows to examine when looking for ones that cite files. */
 const SCAN = 200
 const CONTENT_PREVIEW = 700
+
+/**
+ * The same job, with the files reachable instead of pasted.
+ *
+ * Kept separate from `VERIFY_INSTRUCTION` rather than merged: that one tells the
+ * model "the evidence below is fact, do not claim anything it does not say",
+ * which is wrong here — in this mode the model HAS to go and look, and the
+ * instruction that forbids extrapolation would forbid the read.
+ */
+const VERIFY_TOOL_INSTRUCTION = [
+  'You are auditing project memories for a coding agent. You have read-only tools: read, grep, glob. Use them.',
+  'Each memory may cite files. Where it does, READ the cited file (or grep for the identifier it names) before judging it — a claim about a line of code is checkable, and guessing defeats the purpose.',
+  'For each memory return one verdict:',
+  '- "verified": still accurate. Only after you have looked at what it cites.',
+  '- "stale": outdated or partly wrong. Provide the corrected "content" (same style, self-contained, no hedging).',
+  '- "wrong": plain incorrect or actively harmful. Provide a short "reason".',
+  '- "skip": cannot judge. Use this when a tool came back empty or the reference is too vague to resolve.',
+  'A cited file that does NOT exist is evidence, not a verdict: a fact can stay true after its file is renamed, and a memory can describe a DIFFERENT repository than this one. Do not answer "wrong" on absence alone.',
+  'A row that cites no file at all: judge it from its text alone. "verified" when the claim is a general statement you can accept, "skip" when the text does not let you tell, and never "wrong" — with no evidence there is nothing that could contradict it.',
+  'HARD RULE: when every cited reference is missing or unreadable, you must not answer "wrong". Answer "skip" if the claim is plausible on its own terms, or "stale" with corrected content if the text itself shows the fact changed. An archive is irreversible from here and a mistaken one deletes a fact nobody can find again.',
+  'Answer "wrong" only when what you read actively CONTRADICTS the memory — the file exists and its content says something else, or the cited line is past the end of a file that does exist.',
+  'An AMBIGUOUS reference (several files share the name) means the memory is imprecise, not wrong. Use glob or grep to narrow it; if you cannot, prefer "skip".',
+  'Spend at most three tool calls per memory. If the budget runs out before you can decide, answer "skip" for that one and move on — uncertainty is not evidence of staleness.',
+  'Reply with ONLY this JSON object after your investigation, with one entry per memory id you were given:',
+  '{"verdicts":[{"id":<number>,"verdict":"verified"|"stale"|"wrong"|"skip","content"?:"...","reason"?:"..."}]}',
+].join('\n')
 
 const VERIFY_INSTRUCTION = [
   'You are auditing project memories for a coding agent. Each memory may cite files; where it does, the actual filesystem evidence is given below it.',
@@ -314,6 +355,48 @@ async function collectText(
  * Order matters only for reporting: the project root's hit is the one a reader
  * expects to see, and it wins ties against extra roots for `found`-with-one-hit.
  */
+/**
+ * The tool-mode call: same return shape as `collectText`, different engine.
+ *
+ * It reports `ok` only when the loop actually finished; a loop cut off by the
+ * step ceiling still yields text, and applying verdicts parsed from an
+ * interrupted investigation would be applying a half-read answer.
+ */
+async function collectTextWithTools(
+  deps: VerifyDeps,
+  prompt: string,
+): Promise<{ ok: true; text: string; tokensUsed: number } | { ok: false; why: string; tokensUsed: number }> {
+  const tools = deps.tools
+  if (tools === undefined || deps.llm === undefined || deps.route === undefined) {
+    return { ok: false, why: 'tool loop requested but no tools or route', tokensUsed: 0 }
+  }
+  try {
+    const outcome = await runToolLoop({
+      llm: deps.llm as unknown as ToolLoopLlm,
+      tools,
+      route: deps.route,
+      messages: [userMessage(prompt)],
+      maxTokens: VERIFY_MAX_TOKENS,
+      sessionId: deps.sessionId,
+      maxSteps: VERIFY_TOOL_MAX_STEPS,
+    })
+    if (outcome.truncated) {
+      return {
+        ok: false,
+        why: `tool loop hit the ${String(VERIFY_TOOL_MAX_STEPS)}-step ceiling while still calling tools`,
+        tokensUsed: 0,
+      }
+    }
+    return { ok: true, text: outcome.text, tokensUsed: 0 }
+  } catch (error) {
+    return { ok: false, why: error instanceof Error ? error.message : String(error), tokensUsed: 0 }
+  }
+}
+
+/** Enough for locate-then-read on a few memories, not enough to wander. */
+const VERIFY_TOOL_MAX_STEPS = 8
+
+
 function mergeAcrossRoots(
   references: ReturnType<typeof extractFileReferences>,
   indexes: ReadonlyArray<{ root: string; index: ReturnType<typeof buildFileIndex> }>,
@@ -454,15 +537,21 @@ export async function runVerifyTick(deps: VerifyDeps): Promise<VerifyOutcome> {
       }
     }
     evidenceByRow.set(entry.row.id, { found, missing, ambiguous, unreadable })
-    blocks.push(renderRow(entry.row, renderEvidence(evidence)))
+    // Tool mode does not paste the files: it names them and lets the model read
+    // what it needs. Pasting them anyway would cost the same tokens AND give the
+    // model two sources to reconcile, one of which it cannot re-check.
+    blocks.push(renderRow(entry.row, deps.tools === undefined ? renderEvidence(evidence) : ''))
   }
 
-  const prompt = VERIFY_INSTRUCTION
+  const instruction = deps.tools === undefined ? VERIFY_INSTRUCTION : VERIFY_TOOL_INSTRUCTION
+  const prompt = instruction
     + `\n\nProject identity: ${identity}`
     + `\nProject root: ${deps.projectRoot}`
     + `\nMemories (${String(citing.length)}):\n`
     + blocks.join('\n')
-  const call = await collectText(deps, prompt)
+  const call = deps.tools === undefined
+    ? await collectText(deps, prompt)
+    : await collectTextWithTools(deps, prompt)
   if (!call.ok) {
     deps.journal.warn('dream-verify', `verify: call failed, nothing applied: ${call.why}`, {
       candidates: citing.length,

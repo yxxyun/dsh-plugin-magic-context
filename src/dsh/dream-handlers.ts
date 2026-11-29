@@ -25,6 +25,7 @@ import type { DreamTaskHandler, DreamTaskResult } from '../core/dream-runner.ts'
 const PRECONDITION_RETRY_MS = 5 * 60_000
 import { runClassifyTick, type ClassifyLlm } from '../core/classify-memories.ts'
 import { runVerifyTick, type VerifyLlm } from '../core/verify-memories.ts'
+import type { ToolLoopTools } from '../core/tool-loop.ts'
 import { runCurateTick, type CurateLlm } from '../core/curate-memories.ts'
 import { archiveExpiredMemories } from '../core/expire-memories.ts'
 import { runSmartNoteTick } from './smart-notes.ts'
@@ -100,6 +101,15 @@ export interface VerifyHandlerDeps {
   readonly extraRoots?: readonly string[]
   /** Live tunables, resolved per run — see `ClassifyHandlerDeps.config`. */
   readonly config?: () => DreamRuntimeConfig
+  /**
+   * Read-only tools for the verify lane, when the host exposes them.
+   *
+   * A function, not a value: the service may mount after this seam is built, and
+   * a captured `undefined` would keep the lane in paste mode forever. Undefined
+   * at call time ⇒ paste mode, which still works — it just pays for every cited
+   * file instead of the ones the model asks about.
+   */
+  readonly tools?: () => ToolLoopTools | undefined
 }
 
 export interface CurateHandlerDeps {
@@ -373,6 +383,10 @@ export function buildVerifyHandler(deps: DreamHandlerDeps): DreamTaskHandler {
       now: () => context.now,
       ...(verifyBatch ?? 0) === 0 ? {} : { batchSize: verifyBatch as number },
       ...(verifyRoots === undefined || verifyRoots.length === 0 ? {} : { extraRoots: verifyRoots }),
+      ...verify.tools === undefined ? {} : (() => {
+        const tools = verify.tools()
+        return tools === undefined ? {} : { tools }
+      })(),
     })
     const failed = outcome.reason === 'llm-failed' || outcome.reason === 'parse-failed'
     const changed = outcome.verified + outcome.updated + outcome.archived + outcome.skipped
