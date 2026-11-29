@@ -128,6 +128,10 @@ export async function runToolLoop(request: ToolLoopRequest): Promise<ToolLoopOut
 
   for (let step = 0; step < maxSteps; step += 1) {
     const collected = { text: '', calls: [] as ToolCallRequest[] }
+    // In-flight tool calls by block index: opened by `block-start`, filled by
+    // `tool-call-delta`, closed by `block-end`. Reset per step, because block
+    // indices restart at 0 for each assistant turn.
+    const pending = new Map<number, { id: string; name: string; arguments: string }>()
     const stream = request.llm.stream({
       provider: request.route.provider,
       model: request.route.model,
@@ -139,7 +143,7 @@ export async function runToolLoop(request: ToolLoopRequest): Promise<ToolLoopOut
       signal,
     })
     for await (const raw of stream) {
-      accumulate(raw, collected)
+      accumulate(raw, collected, pending)
     }
     steps.push(collected.text)
 
@@ -201,6 +205,13 @@ export async function runToolLoop(request: ToolLoopRequest): Promise<ToolLoopOut
 function accumulate(
   raw: unknown,
   out: { text: string; calls: ToolCallRequest[] },
+  /**
+   * In-flight calls by block index.
+   *
+   * `block-start` opens one, `tool-call-delta` fills it, `block-end` closes it.
+   * The loop owns this map so a single `accumulate` call needs no state of its own.
+   */
+  pending: Map<number, { id: string; name: string; arguments: string }>,
 ): void {
   if (typeof raw !== 'object' || raw === null) return
   const event = raw as {
@@ -211,11 +222,65 @@ function accumulate(
     name?: unknown
     arguments?: unknown
     toolCall?: unknown
+    blockType?: unknown
+    argumentsDelta?: unknown
+    block?: unknown
   }
   if (event.type === 'text-delta' && typeof event.text === 'string') {
     out.text += event.text
     return
   }
+
+  // The wire shape the DSH adapters actually emit, which is not what this
+  // function originally expected.
+  //
+  // A provider signals a tool call in three chunks (`dsh-llm/lib/types/
+  // assembler.js` treats them the same way):
+  //
+  //   { type: 'block-start',      index, blockType: 'tool-call' }
+  //   { type: 'tool-call-delta',  index, id, name?, argumentsDelta }
+  //   { type: 'block-end',        index, block: { type:'tool-call', id, name, arguments } }
+  //
+  // Measured 2026-11-29: `verify` failed six runs in a row with `parse-failed`
+  // while the journal showed the model emitting `<｜DSML｜ invoke name="glob">` as
+  // TEXT. It was not writing tool syntax instead of calling: the adapter did turn
+  // those calls into the chunks above, and this function recognised none of them,
+  // so `calls` stayed empty, the loop believed the model wanted no tools, and the
+  // leftover text went to the verdict parser. The same model calls tools normally
+  // in the main session — the difference was this function, not the model.
+  //
+  // `block-end` is authoritative: it carries the provider's own parsed arguments.
+  // The delta path exists so an interrupted stream still yields what arrived.
+  if (event.type === 'block-start') {
+    if (event.blockType === 'tool-call' && typeof event.index === 'number') {
+      pending.set(event.index, { id: '', name: '', arguments: '' })
+    }
+    return
+  }
+  if (event.type === 'tool-call-delta' && typeof event.index === 'number') {
+    const slot = pending.get(event.index) ?? { id: '', name: '', arguments: '' }
+    if (typeof event.id === 'string' && event.id.length > 0) slot.id = event.id
+    if (typeof event.name === 'string' && event.name.length > 0) slot.name = event.name
+    if (typeof event.argumentsDelta === 'string') slot.arguments += event.argumentsDelta
+    pending.set(event.index, slot)
+    return
+  }
+  if (event.type === 'block-end' && typeof event.block === 'object' && event.block !== null) {
+    const block = event.block as { type?: unknown; id?: unknown; name?: unknown; arguments?: unknown }
+    // Only tool calls become calls; a text block closing is just the end of prose.
+    if (block.type === 'tool-call' && typeof block.name === 'string' && block.name.length > 0) {
+      const id = typeof block.id === 'string' && block.id.length > 0
+        ? block.id
+        : `call-${String(out.calls.length)}`
+      out.calls.push({
+        id,
+        name: block.name,
+        arguments: typeof block.arguments === 'string' ? block.arguments : JSON.stringify(block.arguments ?? {}),
+      })
+    }
+    return
+  }
+
   // Two shapes reach here: a flat `tool-call` event, and a nested `toolCall`
   // carried on a step event. Both are reduced to the same request record.
   const nested = typeof event.toolCall === 'object' && event.toolCall !== null

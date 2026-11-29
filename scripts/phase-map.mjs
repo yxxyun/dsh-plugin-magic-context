@@ -30,6 +30,9 @@ const PHASE_BASE = [
   // ceiling, and that a silent tool gap becomes an error result rather than a
   // missing id.
   'tests/tool-loop.spec.ts',
+  // The chunk shapes the DSH adapters actually emit for a tool call. Recognising
+  // none of them made verify read leftover text as its answer for six runs.
+  'tests/tool-loop-wire-shapes.spec.ts',
   // The host side of the loop: which tools a background tick may see, and that a
   // name outside that list is refused here rather than forwarded.
   'tests/tool-host.spec.ts',
