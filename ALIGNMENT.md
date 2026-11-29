@@ -199,6 +199,24 @@ DROP INDEX IF EXISTS idx_memory_chunks_model;
 
 ## 已知缺口
 
+### 第二层判据的实测（可复现）
+
+`scripts/gate-window-probe.mjs` 直接驱动 `gateMemories`，用真实 `memories.db`
+与真实 git 工作区做前后对照，不依赖两小时调度：
+
+```
+池 636 行，其中 147 行有文件映射
+目标记忆 id=917  文件=src/core/maintenance.ts
+改动前: gate=incremental  inScope=116  目标 917 不在池中
+改动后: gate=incremental  inScope=118  目标 917 在池中
+```
+
+改动只是往文件末尾追加一行注释，**记忆文本不变** —— 正是判据描述的条件。
+`inScope` 从 116 涨到 118：目标行与另一条引用同文件的记忆一起回到池中。
+
+跑法：`node scripts/gate-window-probe.mjs`（`PROBE_PROJECT` / `PROBE_REPO` 可覆盖）。
+脚本结束时把文件写回原内容，`git status` 保持干净。
+
 ### `tool-loop` 只覆盖 2/5 条车道
 
 上游对五个任务声明 `requiresTools + transport:"tool-loop"`。本地实际接线的只有：
