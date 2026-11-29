@@ -186,4 +186,45 @@ describe('runCompressCuesTick', () => {
       expect(last.scanned).toBe(0)
     } finally { h.done() }
   })
+
+  it('cues the rows recall will surface first', async () => {
+    // The mural can only show a cue for a row recall actually returns, and recall's pool
+    // has no ORDER BY — rowid order, ascending id. `listMemories` orders by category, so
+    // the two lanes used to walk disjoint parts of the corpus: measured 2026-11-30 01:08,
+    // a project with 35 cues reported `muralCandidates: 0` for its 40 recalled rows.
+    const h = harness()
+    try {
+      // Insert with categories that sort the OTHER way, so a category-ordered batch would
+      // pick the newest ids and this test would fail for the right reason.
+      // Insert in DESCENDING category order: the alphabetically-first category
+      // (ARCHITECTURE) then holds the LOWEST ids. A category-ordered batch would therefore
+      // pick the highest ids and this test would fail — which is the whole point.
+      for (const category of ['WORKFLOW', 'CONSTRAINTS', 'ARCHITECTURE'] as const) {
+        for (let n = 0; n < 3; n += 1) {
+          h.writer.writeMemory({
+            identity: ID, category, importance: 95,
+            content: `fact ${String(n)} in ${category}`, sessionId: 's',
+          })
+        }
+      }
+      // Ask the writer for its own ids rather than trusting the insert's return value.
+      const ids = h.writer.listMemories(ID, { now: 2_000 }).map(row => row.id).sort((left, right) => left - right)
+      const asked: number[][] = []
+      const llm = {
+        stream(input: { messages: ReadonlyArray<{ content: ReadonlyArray<{ text?: string }> }> }) {
+          const text = input.messages.map(message => message.content.map(part => part.text ?? '').join('')).join('\n')
+          asked.push([...text.matchAll(/\[([0-9]+)\]/g)].map(match => Number(match[1])))
+          return (async function* () {
+            yield { type: 'text-delta', text: '<cues></cues>' }
+          })()
+        },
+      }
+      await runCompressCuesTick({
+        writer: h.writer, identity: ID, route: ROUTE,
+        llm: llm as never, now: () => 2_000, batchSize: 3,
+      })
+      // The three lowest ids, whatever their categories.
+      expect(asked[0]).toEqual(ids.slice(0, 3).sort((left, right) => left - right))
+    } finally { h.done() }
+  })
 })

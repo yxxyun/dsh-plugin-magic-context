@@ -374,4 +374,128 @@ describe('matching results to calls', () => {
     await tools.execute(calls, new AbortController().signal)
     expect(resolved).toBe(false)
   })
+
+  it('dispatches directly when the host sees the tool but refuses to route it', async () => {
+    // Measured 2026-11-30 00:49: `get(name, agent)` answered `present` for both calls
+    // while `execute` answered `Error: unknown tool "ops_glob"` twice. `ToolsService`
+    // delegates to the selected executor, and a PTC-style executor routes lookups through
+    // its own source — so a lane with no step set can see a tool and still not dispatch it.
+    const agent = { id: 'agent-1' }
+    const called: Array<{ name: string; args: unknown; agent: unknown }> = []
+    const tools = hostToolsAsLoopTools(
+      {
+        definitions: () => DEFINITIONS,
+        get: (name: string) =>
+          DEFINITIONS.find(definition => definition.name === name) === undefined
+            ? undefined
+            : {
+              name,
+              execute: async (args: unknown, exec: { agent?: unknown }) => {
+                called.push({ name, args, agent: exec.agent })
+                return { content: [{ type: 'text', text: `${name} says hi` }] }
+              },
+            },
+        async execute(input: { calls: ReadonlyArray<{ id: string; name: string }> }) {
+          // The host acknowledges the calls and reports the tool as unknown.
+          return {
+            results: input.calls.map(call => ({
+              callId: call.id,
+              result: { content: [{ type: 'text', text: `Error: unknown tool "${call.name}"` }], isError: true },
+            })),
+          }
+        },
+      } as never,
+      ['read', 'glob'],
+      () => agent,
+    )
+    const outcomes = await tools.execute(calls, new AbortController().signal)
+    expect(outcomes.map(outcome => outcome.text)).toEqual(['read says hi', 'glob says hi'])
+    expect(outcomes.every(outcome => !outcome.isError)).toBe(true)
+    expect(called.every(entry => entry.agent === agent)).toBe(true)
+  })
+
+  it('reports the definition’s own failure instead of hiding it', async () => {
+    const tools = hostToolsAsLoopTools(
+      {
+        definitions: () => DEFINITIONS,
+        get: (name: string) => ({
+          name,
+          execute: async () => { throw new Error('ENOENT: src/gone.ts') },
+        }),
+        async execute(input: { calls: ReadonlyArray<{ id: string; name: string }> }) {
+          return {
+            results: input.calls.map(call => ({
+              callId: call.id,
+              result: { content: [{ type: 'text', text: `Error: unknown tool "${call.name}"` }], isError: true },
+            })),
+          }
+        },
+      } as never,
+      ['read', 'glob'],
+      () => ({ id: 'agent-1' }),
+    )
+    const outcomes = await tools.execute(calls, new AbortController().signal)
+    // The message the tool produced, not a generic adapter complaint: the model can act
+    // on a missing file and cannot act on "unknown tool".
+    expect(outcomes[0]?.text).toBe('ENOENT: src/gone.ts')
+    expect(outcomes.every(outcome => outcome.isError)).toBe(true)
+  })
+
+  it('tells the host which model the step runs under', async () => {
+    // `web_search` registers with `when: ({ modelSelection }) => …searchReady(provider)`.
+    // Resolving without a model selection made that condition throw a TypeError, and
+    // `ToolsService.resolve` fails the WHOLE set on one bad condition — so a single
+    // web-search tool disarmed every tool a maintenance lane had (2026-11-30 00:41).
+    const seen: Array<{ provider?: string; model?: string } | undefined> = []
+    const tools = hostToolsAsLoopTools(
+      {
+        definitions: () => DEFINITIONS,
+        get: (name: string) => DEFINITIONS.find(definition => definition.name === name),
+        async resolve(input: { modelSelection?: { provider?: string; model?: string } }) {
+          seen.push(input.modelSelection)
+          return { dispose: () => {}, view: () => new Map() }
+        },
+        async execute(input: { calls: ReadonlyArray<{ id: string; name: string }> }) {
+          return {
+            results: input.calls.map(call => ({
+              callId: call.id,
+              result: { content: [{ type: 'text', text: 'ok' }] },
+            })),
+          }
+        },
+      } as never,
+      ['read', 'glob'],
+      () => ({ id: 'agent-1' }),
+    )
+    await tools.execute(calls, new AbortController().signal, { provider: 'workbuddy', model: 'deepseek-v4.1-flash' })
+    expect(seen[0]).toEqual({ provider: 'workbuddy', model: 'deepseek-v4.1-flash' })
+  })
+
+  it('omits the selection rather than inventing one', async () => {
+    // A caller with no route must not fabricate a provider: `searchReady('')` would be a
+    // different question from the one the condition asks.
+    const seen: unknown[] = []
+    const tools = hostToolsAsLoopTools(
+      {
+        definitions: () => DEFINITIONS,
+        get: (name: string) => DEFINITIONS.find(definition => definition.name === name),
+        async resolve(input: { modelSelection?: unknown }) {
+          seen.push(input.modelSelection)
+          return { dispose: () => {}, view: () => new Map() }
+        },
+        async execute(input: { calls: ReadonlyArray<{ id: string; name: string }> }) {
+          return {
+            results: input.calls.map(call => ({
+              callId: call.id,
+              result: { content: [{ type: 'text', text: 'ok' }] },
+            })),
+          }
+        },
+      } as never,
+      ['read', 'glob'],
+      () => ({ id: 'agent-1' }),
+    )
+    await tools.execute(calls, new AbortController().signal)
+    expect(seen[0]).toBeUndefined()
+  })
 })

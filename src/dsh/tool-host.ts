@@ -174,9 +174,29 @@ export interface HostTools {
    * toolSet, … })` → `toolSet.dispose()`. Without it, conditional registrations are
    * unreachable from a maintenance tick.
    */
-  resolve?(input: { readonly agent?: unknown; readonly signal: AbortSignal }): Promise<
+  resolve?(input: {
+    readonly agent?: unknown
+    readonly signal: AbortSignal
+    /** The route this step runs under; `when` conditions read it. */
+    readonly modelSelection?: { readonly provider?: string; readonly model?: string }
+  }): Promise<
     { readonly dispose: () => void } & Record<string, unknown>
   >
+}
+
+/**
+ * A tool call's arguments as the host hands them over: a JSON string.
+ *
+ * Malformed JSON becomes `{}` rather than throwing: a tool that needs arguments will say
+ * so itself, and a parse error here would be reported as an adapter failure.
+ */
+function parseArguments(raw: string): unknown {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return parsed
+  } catch {
+    return {}
+  }
 }
 
 /**
@@ -308,7 +328,11 @@ export function hostToolsAsLoopTools(
       })
       return kept
     },
-    async execute(calls: readonly ToolCallRequest[], signal: AbortSignal): Promise<readonly ToolCallOutcome[]> {
+    async execute(
+      calls: readonly ToolCallRequest[],
+      signal: AbortSignal,
+      context?: { readonly provider?: string; readonly model?: string },
+    ): Promise<readonly ToolCallOutcome[]> {
       // A name outside the allowlist is refused HERE, not silently sent: the
       // model may name anything it has seen in a prompt, and a refusal it can
       // read is better than a call that never comes back.
@@ -345,7 +369,17 @@ export function hostToolsAsLoopTools(
       let resolveError: string | undefined
       if (host.resolve !== undefined && dispatchAgent !== undefined) {
         try {
-          toolSet = await host.resolve({ agent: dispatchAgent, signal })
+          // `modelSelection` is not optional in practice: `web_search`'s `when` reads
+          // `modelSelection.provider`, and the host fails the entire set when one
+          // condition throws. Passing the step's real route keeps that tool evaluable
+          // instead of silently disarming every other tool in the lane.
+          toolSet = await host.resolve({
+            agent: dispatchAgent,
+            signal,
+            ...context === undefined ? {} : {
+              modelSelection: { provider: context.provider, model: context.model },
+            },
+          })
           const viewable = toolSet as unknown as { view?: unknown }
           if (typeof viewable.view !== 'function') toolSet = undefined
         } catch (error) {
@@ -444,7 +478,49 @@ export function hostToolsAsLoopTools(
           ...payload.isError === true || payload.error !== undefined ? { isError: true } : {},
         }
         })
-        return [...answered, ...refused]
+
+        // When the host says "unknown tool" but the definition IS visible from this
+        // scope, the dispatch path is the problem, not the tool.
+        //
+        // Measured 2026-11-30 00:49: `get(name, agent)` answered `present` for both calls
+        // while `execute` answered `Error: unknown tool "ops_glob"` twice. `ToolsService`
+        // delegates to the selected EXECUTOR, and a PTC-style executor routes lookups
+        // through its own `source.get` rather than `tools.executable` — so a lane that
+        // resolved no step set can see a tool and still not dispatch it.
+        //
+        // The definition's own `execute` is the same code the pipeline would run; the
+        // read-only allowlist above is what decides whether anything runs at all, and it
+        // is enforced before this point.
+        const rescued = await Promise.all(answered.map(async (outcome, index) => {
+          if (outcome.isError !== true || !outcome.text.includes('unknown tool')) return outcome
+          const call = permitted[index]
+          if (call === undefined) return outcome
+          const definition = host.get?.(call.name, dispatchAgent) as
+            | { execute?: (args: unknown, exec: unknown) => Promise<unknown> | unknown }
+            | undefined
+          if (definition?.execute === undefined) return outcome
+          try {
+            const raw = await definition.execute(parseArguments(call.arguments), {
+              callId: call.id,
+              name: call.name,
+              arguments: parseArguments(call.arguments),
+              ...dispatchAgent === undefined ? {} : { agent: dispatchAgent },
+              ...toolSet === undefined ? {} : { toolSet },
+              signal,
+            })
+            const text = textOf(raw as HostToolResult)
+            const failed = (raw as { isError?: unknown })?.isError === true
+            return { id: call.id, name: call.name, text, ...failed ? { isError: true } : {} }
+          } catch (error) {
+            return {
+              id: call.id,
+              name: call.name,
+              text: error instanceof Error ? error.message : String(error),
+              isError: true,
+            }
+          }
+        }))
+        return [...rescued, ...refused]
       } finally {
         // The set is per step and must be released: a maintenance tick that leaked one
         // would pin admitted registrations for the life of the process.

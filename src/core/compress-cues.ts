@@ -366,6 +366,18 @@ export async function runCompressCuesTick(deps: CompressCuesDeps): Promise<Compr
       if (state === undefined || state.cue === null || state.hash === null) return true
       return state.hash !== hash
     })
+    // Oldest ids first, because that is the order recall uses.
+    //
+    // The mural can only show a cue for a row recall actually surfaces, and
+    // `memory-bridge.ts` builds its pool with no ORDER BY — rowid order, i.e. ascending
+    // id. `listMemories` orders by `category, updated_at DESC, id`, so the two lanes were
+    // walking disjoint parts of the corpus: measured 2026-11-30 01:08, a project with 35
+    // cues reported `muralCandidates: 0` for the 40 rows it had just recalled.
+    //
+    // Sorting here makes the lanes converge instead of hoping they intersect. Upstream
+    // has the same shape of problem and solves it the same way: cue the rows the block
+    // will actually render.
+    .sort((left, right) => left.id - right.id)
     .slice(0, deps.batchSize ?? DEFAULT_BATCH)
   if (due.length === 0) {
     deps.journal?.info('dream-compress-cues', 'compress-cues: every cue is current', { pool: pool.length })

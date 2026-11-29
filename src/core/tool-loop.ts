@@ -57,8 +57,20 @@ export interface ToolCallOutcome {
 export interface ToolLoopTools {
   /** `ToolSchema`-shaped descriptors, already filtered to what this task may use. */
   schemas(): ReadonlyArray<{ name: string; description: string; parameters: Record<string, unknown> }>
-  /** Execute a batch. Must resolve every id, including failures. */
-  execute(calls: readonly ToolCallRequest[], signal: AbortSignal): Promise<readonly ToolCallOutcome[]>
+  /**
+   * Execute a batch. Must resolve every id, including failures.
+   *
+   * `context.model` is the route this step is running under. The host's step resolution
+   * needs it: `web_search` registers with `when: ({ modelSelection }) => …`, so a resolve
+   * call without it throws `TypeError` on `undefined.provider`, and `ToolsService.resolve`
+   * treats one failing condition as a failure of the WHOLE set. Measured 2026-11-30 00:41
+   * — that single tool cost the maintenance lane every tool it had.
+   */
+  execute(
+    calls: readonly ToolCallRequest[],
+    signal: AbortSignal,
+    context?: { readonly provider?: string; readonly model?: string },
+  ): Promise<readonly ToolCallOutcome[]>
 }
 
 /** The llm half: `ctx.llm.stream` narrowed to what the loop needs. */
@@ -240,7 +252,10 @@ export async function runToolLoop(request: ToolLoopRequest): Promise<ToolLoopOut
       ],
     })
 
-    const outcomes = await request.tools.execute(collected.calls, signal)
+    const outcomes = await request.tools.execute(collected.calls, signal, {
+      provider: request.route.provider,
+      model: request.route.model,
+    })
     const byId = new Map(outcomes.map(outcome => [outcome.id, outcome]))
     for (const call of collected.calls) {
       // A tool that produced no outcome is reported as an error rather than
