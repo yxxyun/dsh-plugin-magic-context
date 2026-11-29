@@ -162,7 +162,7 @@ const CONTENT_PREVIEW = 700
  * which is wrong here — in this mode the model HAS to go and look, and the
  * instruction that forbids extrapolation would forbid the read.
  */
-const VERIFY_TOOL_INSTRUCTION = [
+export const VERIFY_TOOL_INSTRUCTION = [
   'You are auditing project memories for a coding agent. You have read-only tools: read, grep, glob. Use them.',
   'Each memory may cite files. Where it does, READ the cited file (or grep for the identifier it names) before judging it — a claim about a line of code is checkable, and guessing defeats the purpose.',
   'For each memory return one verdict:',
@@ -175,13 +175,17 @@ const VERIFY_TOOL_INSTRUCTION = [
   'HARD RULE: when every cited reference is missing or unreadable, you must not answer "wrong". Answer "skip" if the claim is plausible on its own terms, or "stale" with corrected content if the text itself shows the fact changed. An archive is irreversible from here and a mistaken one deletes a fact nobody can find again.',
   'Answer "wrong" only when what you read actively CONTRADICTS the memory — the file exists and its content says something else, or the cited line is past the end of a file that does exist.',
   'An AMBIGUOUS reference (several files share the name) means the memory is imprecise, not wrong. Use glob or grep to narrow it; if you cannot, prefer "skip".',
+  // Same rule as the paste-mode instruction: a directive is not a code fact, and
+  // the path it names is only where the rule was learned.
+  'A BEHAVIORAL DIRECTIVE (when to act, how to work, who decides, tool discipline) can only be "verified" or "skip" — never "stale" and never "wrong". A path named inside a directive does NOT make the directive a code fact, and a file failing to corroborate a rule is never grounds to change or archive it.',
+  'Changing or archiving requires a CODE FACT you can positively contradict: an API/symbol/path that no longer exists, or a constant that now holds a different value.',
   'Spend at most three tool calls per memory. If the budget runs out before you can decide, answer "skip" for that one and move on — uncertainty is not evidence of staleness.',
   'Reply with ONLY this JSON object after your investigation, with one entry per memory id you were given:',
   '{"verdicts":[{"id":<number>,"verdict":"verified"|"stale"|"wrong"|"skip","files"?:"path/a.ts,path/b.ts","content"?:"...","reason"?:"..."}]}',
   'On a "verified" verdict, ALWAYS include "files": the complete current set of repository files that back this memory, comma-separated, as you actually checked them. That set replaces the mapping future runs use.',
 ].join('\n')
 
-const VERIFY_INSTRUCTION = [
+export const VERIFY_INSTRUCTION = [
   'You are auditing project memories for a coding agent. Each memory may cite files; where it does, the actual filesystem evidence is given below it.',
   'For each memory return one verdict:',
   '- "verified": still accurate. If the evidence shows the cited file and lines, this means the fact still matches them.',
@@ -194,6 +198,14 @@ const VERIFY_INSTRUCTION = [
   'HARD RULE: when EVERY cited reference is NOT FOUND, you must not answer "wrong". Answer "skip" if the claim is plausible on its own terms, or "stale" with corrected content if you can see from the text that the fact itself has changed. An archive is irreversible from here and a mistaken one deletes a fact nobody can find again.',
   'Answer "wrong" only when the evidence actively CONTRADICTS the memory — a cited file exists but its content says something else, or the cited line is past the end of a file that does exist.',
   'An AMBIGUOUS reference (several files share the name) means the memory is imprecise, not wrong. Prefer "skip" or "stale" with a corrected path only if the memory itself makes the right file clear.',
+  // The distinction upstream states at verify-prompt.ts:36 and the one this
+  // adapter was missing. A directive ("always X", "never Y", "ask before Z") is
+  // not a code fact, so a repository file can neither confirm nor refute it — and
+  // the file it NAMES is only an illustration of where the rule was learned.
+  // Without this line the model reads "the cited line does not say that" as
+  // grounds for a verdict, and archives rules that are still in force.
+  'A BEHAVIORAL DIRECTIVE (when to act, how to work, who decides, tool discipline) can only be "verified" or "skip" — never "stale" and never "wrong". A path named inside a directive does NOT make the directive a code fact, and a file failing to corroborate a rule is never grounds to change or archive it.',
+  'Changing or archiving requires a CODE FACT the file positively contradicts: an API/symbol/path that no longer exists, or a constant that now holds a different value.',
   'On a "verified" verdict, ALWAYS include "files": the complete current set of repository files that back this memory, comma-separated. It may differ from the mapping you were given if a file moved — report what you actually checked against, because that set is what future runs will use.',
   'Reply with ONLY a JSON object: {"verdicts":[{"id":<number>,"verdict":"verified"|"stale"|"wrong"|"skip","files"?:"path/a.ts,path/b.ts","content"?:"...","reason"?:"..."}]}',
 ].join('\n')
