@@ -19,6 +19,7 @@ import { join } from 'node:path'
 import { ensureOwnCorpusStore } from '../src/core/corpus-store.ts'
 import { openMemoryWriter } from '../src/core/memory-write.ts'
 import { runVerifyTick } from '../src/core/verify-memories.ts'
+import { memoryContentHash } from '../src/core/memory-write.ts'
 
 const silent = () => ({ info() {}, warn() {}, error() {}, debug() {} })
 const journal = () => ({ info() {}, warn() {}, error() {} }) as never
@@ -209,6 +210,42 @@ describe('verify re-checks a memory whose code moved', () => {
         scanLimit: 50,
       })
       expect(outcome.pool).toBe(50)
+    } finally { h.done() }
+  })
+
+  it('drops a remembered skip when the cited file changes', async () => {
+    // Upstream's rule (`verify-gate.ts:254`): "never verified, or skipped evidence
+    // changed". A skip recorded against old evidence must not survive new evidence.
+    //
+    // Measured 2026-11-29 21:55: the gate put 341 rows in scope and every one was skipped
+    // by a remembered hash, so the lane said "nothing needs a look" on a project where 341
+    // memories cited files that had just moved — the incremental mechanism inverted into a
+    // permanent latch.
+    const h = harness(true)
+    try {
+      const seeded = h.writer.writeMemory({
+        identity: IDENTITY, category: 'ARCHITECTURE',
+        content: 'src/a.ts exports the scheduler', sessionId: 's',
+      })
+      const id = (seeded as { id: number }).id
+      // Record the skip exactly as a previous sweep would have: keyed to the CURRENT
+      // content, so it is still "live" and only the evidence can invalidate it.
+      h.writer.recordVerifySkip({
+        identity: IDENTITY, id,
+        contentHash: memoryContentHash('src/a.ts exports the scheduler'),
+        at: Date.now(),
+      })
+
+      const seen = { prompts: [] as string[] }
+      const outcome = await runVerifyTick({
+        writer: h.writer, identity: IDENTITY, projectRoot: h.root,
+        llm: llm(seen) as never, route: ROUTE, sessionId: 's', journal: journal(),
+        now: () => Date.now(),
+      })
+      // `pool` proves the row was read; `inScope` proves the gate reopened it despite the
+      // remembered skip.
+      expect(outcome.pool).toBe(1)
+      expect(seen.prompts.join('\n')).toContain(`- id ${String(id)}`)
     } finally { h.done() }
   })
 })

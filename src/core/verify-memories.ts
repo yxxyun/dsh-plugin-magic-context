@@ -686,7 +686,22 @@ export async function runVerifyTick(deps: VerifyDeps): Promise<VerifyOutcome> {
   const window = gate.reason === 'full'
     ? all.filter(row => (verifiedAtById.get(row.id) ?? 0) === 0)
     : all.filter(row => inScope.has(row.id))
-  const skipHashes = window.length === 0 ? undefined : writer.verifySkipHashes(identity, window.map(row => row.id))
+  // Remembered skips apply ONLY when the gate had no evidence signal to offer.
+  //
+  // `gate.reason === 'full'` means git was unavailable, so `inScope` is "everything" and
+  // the content hash is the only thing that can decide. In every other case `inScope`
+  // means the cited files CHANGED, and upstream's rule (`verify-gate.ts:254`: "never
+  // verified, or skipped evidence changed") re-includes exactly those rows — a skip
+  // recorded against old evidence must not survive new evidence.
+  //
+  // Measured 2026-11-29 21:55: the incremental gate put 341 rows in scope and every one
+  // of them was skipped by a remembered hash, so the lane reported "nothing needs a look"
+  // on a project where 341 memories cited files that had just moved. That is the one
+  // behaviour the incremental mechanism exists to provide, inverted into a permanent
+  // latch.
+  const skipHashes = gate.reason !== 'full' || window.length === 0
+    ? undefined
+    : writer.verifySkipHashes(identity, window.map(row => row.id))
   const citing: Array<{ row: MemoryRecord; references: ReturnType<typeof extractFileReferences> }> = []
   for (const row of window) {
     // A remembered skip is stepped over: the sweep already established that the
