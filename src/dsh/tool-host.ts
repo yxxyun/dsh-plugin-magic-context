@@ -279,6 +279,14 @@ export function hostToolsAsLoopTools(
         }))
       if (permitted.length === 0) return refused
 
+      // No `agent`, and deliberately no `log`.
+      //
+      // Surface writes in the host are gated on `input.log`, not on `agent`:
+      // `dsh-tools/lib/pipeline.js:186` starts with `if (this.input.log === void 0) return
+      // void 0` before `agent.session.append('tool/call', …)`, and `:196` guards
+      // `'tool/result'` the same way. Omitting `log` is therefore what makes "a dream tick
+      // does not pollute the session surface" a structural fact rather than a promise —
+      // passing `agent` alone would still append nothing.
       const batch = await host.execute({
         calls: permitted.map(call => ({
           type: 'tool-call' as const,
