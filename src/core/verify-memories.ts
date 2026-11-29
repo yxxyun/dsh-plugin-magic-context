@@ -177,7 +177,8 @@ const VERIFY_TOOL_INSTRUCTION = [
   'An AMBIGUOUS reference (several files share the name) means the memory is imprecise, not wrong. Use glob or grep to narrow it; if you cannot, prefer "skip".',
   'Spend at most three tool calls per memory. If the budget runs out before you can decide, answer "skip" for that one and move on — uncertainty is not evidence of staleness.',
   'Reply with ONLY this JSON object after your investigation, with one entry per memory id you were given:',
-  '{"verdicts":[{"id":<number>,"verdict":"verified"|"stale"|"wrong"|"skip","content"?:"...","reason"?:"..."}]}',
+  '{"verdicts":[{"id":<number>,"verdict":"verified"|"stale"|"wrong"|"skip","files"?:"path/a.ts,path/b.ts","content"?:"...","reason"?:"..."}]}',
+  'On a "verified" verdict, ALWAYS include "files": the complete current set of repository files that back this memory, comma-separated, as you actually checked them. That set replaces the mapping future runs use.',
 ].join('\n')
 
 const VERIFY_INSTRUCTION = [
@@ -193,7 +194,8 @@ const VERIFY_INSTRUCTION = [
   'HARD RULE: when EVERY cited reference is NOT FOUND, you must not answer "wrong". Answer "skip" if the claim is plausible on its own terms, or "stale" with corrected content if you can see from the text that the fact itself has changed. An archive is irreversible from here and a mistaken one deletes a fact nobody can find again.',
   'Answer "wrong" only when the evidence actively CONTRADICTS the memory — a cited file exists but its content says something else, or the cited line is past the end of a file that does exist.',
   'An AMBIGUOUS reference (several files share the name) means the memory is imprecise, not wrong. Prefer "skip" or "stale" with a corrected path only if the memory itself makes the right file clear.',
-  'Reply with ONLY a JSON object: {"verdicts":[{"id":<number>,"verdict":"verified"|"stale"|"wrong"|"skip","content"?:"...","reason"?:"..."}]}',
+  'On a "verified" verdict, ALWAYS include "files": the complete current set of repository files that back this memory, comma-separated. It may differ from the mapping you were given if a file moved — report what you actually checked against, because that set is what future runs will use.',
+  'Reply with ONLY a JSON object: {"verdicts":[{"id":<number>,"verdict":"verified"|"stale"|"wrong"|"skip","files"?:"path/a.ts,path/b.ts","content"?:"...","reason"?:"..."}]}',
 ].join('\n')
 
 interface Verdict {
@@ -201,6 +203,18 @@ interface Verdict {
   verdict: string
   content?: string
   reason?: string
+  /**
+   * The backing files the model actually verified against.
+   *
+   * Upstream requires this on `verified` and states why (verify-prompt.ts:51):
+   * "files = the COMPLETE current backing set … It may differ from the given
+   * mapping if a file moved — record what you actually verified against."
+   *
+   * Without it the mapping can only ever be as good as `map-memories`'s regex,
+   * and a memory whose file moved is re-verified forever: the map points at the
+   * old path, the gate never finds a change there, and the new path is invisible.
+   */
+  files?: string[]
 }
 
 /** Parse the verdict manifest, salvaging a truncated array like the sweep does. */
@@ -250,6 +264,23 @@ export function repairBadJsonEscapes(text: string): string {
   return out
 }
 
+/**
+ * The `files` field, in either shape a model produces.
+ *
+ * The prompt's example shows a comma-separated attribute (`files="a.ts,b.ts"`)
+ * because upstream's manifest is XML; a JSON answer naturally carries an array.
+ * Accepting both keeps the field usable without making the prompt teach JSON
+ * punctuation instead of the task.
+ */
+function filesOf(value: unknown): string[] | undefined {
+  const raw: unknown[] = Array.isArray(value) ? value : typeof value === 'string' ? value.split(',') : []
+  const files = raw
+    .filter((item): item is string => typeof item === 'string')
+    .map(item => item.trim())
+    .filter(item => item.length > 0)
+  return files.length === 0 ? undefined : [...new Set(files)]
+}
+
 export function parseVerdicts(text: string): Verdict[] {
   const start = text.indexOf('{')
   const end = text.lastIndexOf('}')
@@ -297,7 +328,7 @@ export function parseVerdicts(text: string): Verdict[] {
   if (!Array.isArray(verdicts)) return []
   const out: Verdict[] = []
   for (const item of verdicts) {
-    const row = item as { id?: unknown; verdict?: unknown; content?: unknown; reason?: unknown }
+    const row = item as { id?: unknown; verdict?: unknown; content?: unknown; reason?: unknown; files?: unknown }
     if (typeof row.id !== 'number' || !Number.isInteger(row.id) || row.id <= 0) continue
     if (typeof row.verdict !== 'string') continue
     out.push({
@@ -305,6 +336,9 @@ export function parseVerdicts(text: string): Verdict[] {
       verdict: row.verdict,
       ...typeof row.content === 'string' && row.content.trim().length > 0 ? { content: row.content.trim() } : {},
       ...typeof row.reason === 'string' && row.reason.trim().length > 0 ? { reason: row.reason.trim() } : {},
+      // `files` may arrive as an array or as the comma-separated string the
+      // prompt's own example uses; both mean the same set.
+      ...filesOf(row.files) === undefined ? {} : { files: filesOf(row.files) as string[] },
     })
   }
   return out
@@ -734,6 +768,22 @@ export async function runVerifyTick(deps: VerifyDeps): Promise<VerifyOutcome> {
     if (row === undefined) continue
     if (verdict.verdict === 'verified') {
       verifiedIds.push(row.id)
+      // Re-record the backing set when the model reported one it actually read.
+      //
+      // This is the only path by which a WRONG mapping heals: `map-memories`
+      // resolves paths from text with a regex, so a file that moved leaves the map
+      // pointing at a path that no longer exists, the gate finds no change there,
+      // and the memory is re-verified forever without ever being corrected.
+      // Upstream requires it for exactly this reason (verify-prompt.ts:51).
+      if (verdict.files !== undefined) {
+        writer.recordMemoryMapping({
+          identity,
+          memoryId: row.id,
+          files: verdict.files,
+          now,
+          origin: 'host',
+        })
+      }
     } else if (verdict.verdict === 'stale' && verdict.content !== undefined) {
       const result = writer.updateMemory({ identity, id: row.id, content: verdict.content })
       if (result.ok) updated += 1

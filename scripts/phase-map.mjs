@@ -42,6 +42,9 @@ const PHASE_BASE = [
   // The verdict parser against the corpus it runs on: unescaped Windows paths were
   // failing every verify run on one project.
   'tests/verify-parse-escapes.spec.ts',
+  // The `files` field on a verified verdict: the only path by which a wrong
+  // mapping heals.
+  'tests/verify-verdict-files.spec.ts',
   // The memory→files side table: the difference between "mapped as
   // file-independent" and "never mapped", and the incremental question.
   'tests/memory-mapping.spec.ts',
