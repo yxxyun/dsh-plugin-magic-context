@@ -34,7 +34,12 @@ import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 /** The version this build creates and understands. Own lineage, inherited shape. */
-export const CORPUS_SCHEMA_VERSION = 95
+/**
+ * 96: the `memory_verifications` side table (upstream v95 already had it; this
+ * adapter's corpus stopped at 95 without it, so the number moves forward rather
+ * than pretending the table was always there).
+ */
+export const CORPUS_SCHEMA_VERSION = 96
 
 /** Marker row for a corpus imported from the legacy shared store. The main
  * fence lane reads `MAX(version) WHERE version < 10000`, so sidecar markers
@@ -111,6 +116,37 @@ const SCHEMA_DDL = `
     PRIMARY KEY(memory_id, model_id)
   );
 
+
+  /**
+   * Which repository files back each memory, and when each was last checked.
+   *
+   * Upstream's table, kept column-for-column (storage-memory-verifications.ts
+   * and storage-db.ts:1587), because the semantics are subtle in a way a
+   * redesign would lose:
+   *
+   *  - verified_at = 0 means MAPPED but not yet content-verified. map-memories
+   *    writes rows with 0; verify promotes them to a timestamp. A single
+   *    "verified" boolean could not express "we know which files to look at, we
+   *    have not looked yet", and that state is the whole point of the mapper.
+   *  - file_path = '' (MEMORY_VERIFICATION_SENTINEL) means the memory is
+   *    file-independent — a decision someone made, recorded so the mapper never
+   *    asks about it again. NULL would have been ambiguous with "no rows yet".
+   *  - mapping_origin separates rows a mapper authored from rows a host wrote
+   *    as a fallback, so a later pass can tell whose judgement it is trusting.
+   *
+   * NOTE: this comment lives inside a template literal. Never put a backtick in
+   * it — the first one ends the SQL string, and the resulting parse error points
+   * at an innocent line two hundred characters later.
+   */
+  CREATE TABLE IF NOT EXISTS memory_verifications (
+    memory_id    INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+    file_path    TEXT NOT NULL,
+    verified_at  INTEGER NOT NULL,
+    mapped_at    INTEGER NOT NULL DEFAULT 0,
+    mapping_origin TEXT NOT NULL DEFAULT 'mapper',
+    PRIMARY KEY (memory_id, file_path)
+  );
+  CREATE INDEX IF NOT EXISTS idx_memory_verifications_memory ON memory_verifications(memory_id);
 
   CREATE TABLE memory_mutation_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

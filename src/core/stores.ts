@@ -607,6 +607,14 @@ export interface AdapterStores {
   /** Remove a schedule row. Used to retire a task this build no longer runs. */
   deleteDreamSchedule(projectPath: string, task: string): void
   /**
+   * Schedule rows whose task name is not in `known`, grouped by task.
+   *
+   * Grouped rather than flat because the caller retires whole tasks ("this one
+   * no longer exists"), and a flat list would make it delete by row without ever
+   * naming what it removed.
+   */
+  listUnknownDreamTasks(known: readonly string[]): Array<{ task: string; projects: string[] }>
+  /**
    * Tasks whose `next_due_at` has passed, oldest first, across every project.
    *
    * `enabled = 0` and `next_due_at IS NULL` rows are excluded here rather than
@@ -2309,6 +2317,18 @@ export function openStores(dataDir: string): AdapterStores {
       .run(projectPath, task)
   }
 
+  const listUnknownDreamTasks = (known: readonly string[]): Array<{ task: string; projects: string[] }> => {
+    const rows = db.prepare('SELECT task, project_path FROM dream_schedule ORDER BY task, project_path')
+      .all() as Array<{ task: string; project_path: string }>
+    const allowed = new Set(known)
+    const grouped = new Map<string, string[]>()
+    for (const row of rows) {
+      if (allowed.has(row.task)) continue
+      grouped.set(row.task, [...grouped.get(row.task) ?? [], row.project_path])
+    }
+    return [...grouped.entries()].map(([task, projects]) => ({ task, projects }))
+  }
+
   const listDreamSchedules = (projectPath: string): DreamScheduleRow[] =>
     (db.prepare('SELECT * FROM dream_schedule WHERE project_path = ? ORDER BY task')
       .all(projectPath) as unknown as DreamScheduleDbRow[]).map(toDreamSchedule)
@@ -2555,6 +2575,7 @@ export function openStores(dataDir: string): AdapterStores {
     pruneNotes,
     getDreamSchedule,
     deleteDreamSchedule,
+    listUnknownDreamTasks,
     listDreamSchedules,
     listDreamProjects,
     upsertDreamSchedule,

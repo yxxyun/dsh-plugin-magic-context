@@ -38,8 +38,8 @@ const OWN = 'git:1111111111111111111111111111111111111111'
 const OTHER = 'git:2222222222222222222222222222222222222222'
 // MC's storage contract, and one published revision past it: bump with
 // `MEMORY_SCHEMA_MAX_VERSION` so the fenced case keeps fencing something.
-const SUPPORTED = 95
-const NEWER = 96
+const SUPPORTED = 96
+const NEWER = 97
 const T0 = 1_700_000_000_000
 
 const silentLogger = { info: () => {}, warn: () => {} }
@@ -275,10 +275,10 @@ describe('a store that could not be read says why (fence user-visible surface)',
     try {
       const tool = build({
         writer,
-        unavailable: 'schema v95 is newer than the adapter understands (v94)',
+        unavailable: 'schema v97 is newer than the adapter understands (v96)',
       })
       const result = await tool.execute({ action: 'list' }, RUN_CTX) as { reason?: string; empty?: boolean; lines?: string[] }
-      expect(result.reason).toBe('schema v95 is newer than the adapter understands (v94)')
+      expect(result.reason).toBe('schema v97 is newer than the adapter understands (v96)')
       expect(result.empty).toBeUndefined()
       expect(result.lines).toBeUndefined()
     } finally {

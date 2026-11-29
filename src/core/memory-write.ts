@@ -489,6 +489,43 @@ export interface MemoryWriter {
   /** Remembered skip hashes for the given rows (content-hash keyed). */
   verifySkipHashes(identity: string, ids: readonly number[]): ReadonlyMap<number, string>
   /**
+   * Record which repository files back a memory.
+   *
+   * `verifiedAt: 0` means mapped-but-not-yet-checked, which is the state
+   * `map-memories` writes. An empty file list records the file-independent
+   * sentinel — a decision, not an absence, so the mapper is never asked again.
+   */
+  recordMemoryMapping(input: {
+    identity: string
+    memoryId: number
+    files: readonly string[]
+    now: number
+    origin?: 'mapper' | 'host'
+  }): number
+  /** Mark every mapped file of one memory as checked at `now`. */
+  recordMemoryVerification(input: { identity: string; memoryId: number; now: number }): number
+  /**
+   * The files each memory is mapped to, keyed by memory id. A memory whose only
+   * row is the sentinel maps to an empty array.
+   */
+  memoryFileMappings(identity: string, ids: readonly number[]): ReadonlyMap<number, readonly string[]>
+  /**
+   * Active rows of this project that have no mapping row yet.
+   *
+   * The mapper's queue. Returns ids rather than rows because the caller already
+   * has the pool and only needs to know which of it is unmapped.
+   */
+  unmappedMemoryIds(identity: string, ids: readonly number[]): readonly number[]
+  /**
+   * Ids whose mapping was checked before `changedFiles` were modified.
+   *
+   * This is the incremental verify's whole question: "which memories cite a file
+   * that has moved since I last looked at it". `changedFiles` are repository
+   * paths; a memory citing any of them is a candidate for re-verification even
+   * though its own text never changed.
+   */
+  memoriesTouchedBy(identity: string, changedFiles: readonly string[]): readonly number[]
+  /**
    * Maintenance/curate: live rows of one project that carry a vector in
    * `modelId`'s space, newest first.
    *
@@ -962,6 +999,11 @@ export function openMemoryWriter(options: MemoryWriterOptions): MemoryWriter {
       classifyMemories: () => 0,
       recordVerifySkip: () => undefined,
       verifySkipHashes: () => new Map<number, string>(),
+      recordMemoryMapping: () => 0,
+      recordMemoryVerification: () => 0,
+      memoryFileMappings: () => new Map<number, readonly string[]>(),
+      unmappedMemoryIds: () => [],
+      memoriesTouchedBy: () => [],
       listVectors: () => [],
       recordCurateSkip: () => undefined,
       curateSkipHashes: () => new Map<number, string>(),
@@ -1951,6 +1993,108 @@ export function openMemoryWriter(options: MemoryWriterOptions): MemoryWriter {
           options.logger.warn(`magic-context memory: verifySkipHashes failed: ${errText(error)}`)
         }
         return remembered
+      },
+      /**
+       * The mapping side table. Guarded on the table's existence because a
+       * corpus created before schema 96 has no `memory_verifications`, and a
+       * verify run against it must degrade to "nothing mapped" rather than throw
+       * inside a maintenance tick nobody is watching.
+       */
+      recordMemoryMapping: ({ identity, memoryId, files, now, origin }) => {
+        if (!tables.has('memory_verifications')) return 0
+        try {
+          // Sentinel for "this memory has no backing file": an empty string, not
+          // NULL — a recorded decision, so the mapper skips it next time.
+          const unique = [...new Set(files.filter(file => file.length > 0))].sort()
+          const rows = unique.length > 0 ? unique : ['']
+          db.exec('BEGIN')
+          try {
+            db.prepare('DELETE FROM memory_verifications WHERE memory_id = ?').run(memoryId)
+            const insert = db.prepare(
+              'INSERT INTO memory_verifications(memory_id, file_path, verified_at, mapped_at, mapping_origin)'
+                + ' VALUES (?, ?, 0, ?, ?)',
+            )
+            for (const file of rows) insert.run(memoryId, file, now, origin ?? 'mapper')
+            db.exec('COMMIT')
+          } catch (error) {
+            db.exec('ROLLBACK')
+            throw error
+          }
+          void identity
+          return rows.length
+        } catch (error) {
+          options.logger.warn(`magic-context memory: recordMemoryMapping failed: ${errText(error)}`)
+          return 0
+        }
+      },
+      recordMemoryVerification: ({ memoryId, now }) => {
+        if (!tables.has('memory_verifications')) return 0
+        try {
+          const result = db.prepare(
+            'UPDATE memory_verifications SET verified_at = ?, mapped_at = ? WHERE memory_id = ?',
+          ).run(now, now, memoryId)
+          return Number(result.changes)
+        } catch (error) {
+          options.logger.warn(`magic-context memory: recordMemoryVerification failed: ${errText(error)}`)
+          return 0
+        }
+      },
+      memoryFileMappings: (identity, ids) => {
+        const out = new Map<number, readonly string[]>()
+        if (ids.length === 0 || !tables.has('memory_verifications')) return out
+        try {
+          const placeholders = ids.map(() => '?').join(',')
+          const rows = db.prepare(
+            'SELECT memory_id, file_path FROM memory_verifications'
+              + ` WHERE memory_id IN (${placeholders}) ORDER BY memory_id, file_path`,
+          ).all(...ids) as Array<{ memory_id: number; file_path: string }>
+          for (const row of rows) {
+            const id = Number(row.memory_id)
+            const files = out.get(id) ?? []
+            // The sentinel is dropped here: callers want "which files", and an
+            // empty array already says "none", which is the same answer as
+            // file-independent. Keeping '' would make every caller special-case it.
+            out.set(id, row.file_path.length === 0 ? files : [...files, row.file_path])
+          }
+          // A memory whose only row was the sentinel must still appear, so the
+          // caller can tell "mapped as independent" from "never mapped".
+          for (const row of rows) out.set(Number(row.memory_id), out.get(Number(row.memory_id)) ?? [])
+          void identity
+        } catch (error) {
+          options.logger.warn(`magic-context memory: memoryFileMappings failed: ${errText(error)}`)
+        }
+        return out
+      },
+      unmappedMemoryIds: (identity, ids) => {
+        if (ids.length === 0 || !tables.has('memory_verifications')) return [...ids]
+        try {
+          const placeholders = ids.map(() => '?').join(',')
+          const rows = db.prepare(
+            'SELECT DISTINCT memory_id FROM memory_verifications'
+              + ` WHERE memory_id IN (${placeholders})`,
+          ).all(...ids) as Array<{ memory_id: number }>
+          const mapped = new Set(rows.map(row => Number(row.memory_id)))
+          void identity
+          return ids.filter(id => !mapped.has(id))
+        } catch (error) {
+          options.logger.warn(`magic-context memory: unmappedMemoryIds failed: ${errText(error)}`)
+          return []
+        }
+      },
+      memoriesTouchedBy: (identity, changedFiles) => {
+        if (changedFiles.length === 0 || !tables.has('memory_verifications')) return []
+        try {
+          const placeholders = changedFiles.map(() => '?').join(',')
+          const rows = db.prepare(
+            'SELECT DISTINCT memory_id FROM memory_verifications'
+              + ` WHERE file_path IN (${placeholders})`,
+          ).all(...changedFiles) as Array<{ memory_id: number }>
+          void identity
+          return rows.map(row => Number(row.memory_id))
+        } catch (error) {
+          options.logger.warn(`magic-context memory: memoriesTouchedBy failed: ${errText(error)}`)
+          return []
+        }
       },
       listVectors: (identity, modelId, limit = 500) => {
         if (!tables.has('memory_embeddings')) return []

@@ -383,16 +383,30 @@ describe('runDueDreamTasks', () => {
     expect(stores.getDreamSchedule(PROJECT, 'promote-primers')?.consecutiveFailures).toBe(2)
   })
 
-  it('ignores a row naming a task this build does not know', async () => {
-    // Simulates a downgrade: the row survives from a newer build.
+  it('retires a row naming a task this build does not know, without running it', async () => {
+    // Simulates a downgrade: the row survives from a newer build. It must not
+    // run — and it must not survive either. The row asserts that a task exists;
+    // when the code no longer has one, the row is the false claim. Leaving it
+    // produced 156 `skipping unknown task` journal rows over ten days.
     stores.upsertDreamSchedule({
       projectPath: PROJECT, task: 'retired-task', cron: '0 4 * * *',
       nextDueAt: 500, consecutiveFailures: 0, enabled: true, updatedAt: 1,
     })
     const outcomes = await runDueDreamTasks({ stores, lease, handlers: {}, now: () => 1_000 })
     expect(outcomes).toHaveLength(0)
-    // Left untouched rather than advanced or deleted.
-    expect(stores.getDreamSchedule(PROJECT, 'retired-task')?.nextDueAt).toBe(500)
+    expect(stores.getDreamSchedule(PROJECT, 'retired-task')).toBeUndefined()
+  })
+
+  it('retires unknown rows for projects this process never opened', async () => {
+    // The seeding path only sees a project when it is first opened, so rows for
+    // untouched projects would otherwise live forever.
+    const other = '/tmp/never-opened'
+    stores.upsertDreamSchedule({
+      projectPath: other, task: 'retired-task', cron: '0 4 * * *',
+      nextDueAt: 9_999_999, consecutiveFailures: 0, enabled: true, updatedAt: 1,
+    })
+    await runDueDreamTasks({ stores, lease, handlers: {}, now: () => 1_000 })
+    expect(stores.getDreamSchedule(other, 'retired-task')).toBeUndefined()
   })
 })
 

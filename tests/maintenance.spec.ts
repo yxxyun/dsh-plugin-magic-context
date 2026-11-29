@@ -36,7 +36,7 @@ describe('memorySample (the tick live-memory sentinel)', () => {
 
 const tempDirs: string[] = []
 
-function createDb(schemaVersion = 95): string {
+function createDb(schemaVersion = 96): string {
   const { path, dir } = makeMemoryDb({
     prefix: 'mc-maintenance-', schemaVersion, mutationLog: true, projectState: true,
   })
@@ -232,7 +232,7 @@ describe('classifyMemories — metadata-only scoring slice', () => {
     const writer = openMemoryWriter({ dbPath: path, logger: silentLogger, now: () => T0 })
     try {
       expect(writer.classifyMemories(OWN, [{ id: dead, importance: 90 }], T0 + 1)).toBe(0)
-      const fencedPath = createDb(96)
+      const fencedPath = createDb(97)
       const fencedWriter = openMemoryWriter({ dbPath: fencedPath, logger: silentLogger, now: () => T0 })
       try {
         const fenced = seedRow(fencedPath, { category: 'ARCHITECTURE', content: 'fenced row' })

@@ -235,6 +235,18 @@ export async function runDueDreamTasks(
 ): Promise<DreamRunOutcome[]> {
   const now = deps.now ?? Date.now
   const log = deps.log ?? ((): void => {})
+  // Retire rows naming a task this build no longer runs — ACROSS ALL PROJECTS.
+  //
+  // `ensureDreamSchedules` already does this, but it runs once per project as
+  // that project is first opened, so a deleted task's rows belonging to projects
+  // nobody touches survive. Measured 2026-11-29: `auto-stage-global` was removed
+  // from the code, 11 rows survived, and every tick logged `skipping unknown
+  // task` — 156 journal rows. The schedule table is the one place that sees them
+  // all, so the sweep belongs here rather than at seeding.
+  for (const task of deps.stores.listUnknownDreamTasks?.(CANONICAL_DREAM_TASKS as readonly string[]) ?? []) {
+    for (const projectPath of task.projects) deps.stores.deleteDreamSchedule(projectPath, task.task)
+    log(`dream: retired ${String(task.projects.length)} schedule row(s) for removed task ${task.task}`)
+  }
   const due = options.force === undefined
     ? deps.stores.listDueDreamTasks(now(), options.limit)
     : deps.stores

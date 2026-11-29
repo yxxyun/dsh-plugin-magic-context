@@ -17,7 +17,7 @@
  *
  *  ③ the contract fence — reading `schema_migrations` at open time and
  *     DOWNGRADING TO READ-ONLY when the database is newer than the adapter
- *     (v95). A v96+ store must never be written by this adapter: unknown DDL
+ *     (v96). A v97+ store must never be written by this adapter: unknown DDL
  *     means unknown invariants.
  *
  * Every database here is a throwaway under the OS temp dir. The user's real
@@ -50,8 +50,8 @@ const OTHER = 'git:2222222222222222222222222222222222222222'
 /** MC's own schema version, and one published revision past it. Keep these
  * literals: a bump of `MEMORY_SCHEMA_MAX_VERSION` without a re-read of the new
  * migration must fail here, which derived constants could not catch. */
-const SUPPORTED = 95
-const NEWER = 96
+const SUPPORTED = 96
+const NEWER = 97
 
 const T0 = 1_700_000_000_000
 

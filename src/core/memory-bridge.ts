@@ -44,7 +44,17 @@ import { errText } from './types.ts'
  * and every future `schema_migrations` row is OURS — a version above this
  * ceiling can only mean the corpus is newer than this build, which must
  * fence to read-only exactly as before. */
-export const MEMORY_SCHEMA_MAX_VERSION = 95
+/**
+ * The newest corpus schema this build understands.
+ *
+ * 96 because `CORPUS_SCHEMA_VERSION` moved to 96 to gain `memory_verifications`
+ * (the memory→files mapping table). The two must move together: this constant
+ * fences a corpus the writer would otherwise damage, and the creation version
+ * decides what a fresh corpus looks like. `corpus-version-invariant.spec.ts`
+ * pins the pair so a one-sided bump cannot silently fence the writer out of a
+ * database this build just created.
+ */
+export const MEMORY_SCHEMA_MAX_VERSION = 96
 
 /** MC's terminal mutation types (`storage-memory-mutation-log.ts:9-15`): an
  * `update` queued after one of these must not resurrect the memory. */
