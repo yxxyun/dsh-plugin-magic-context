@@ -557,6 +557,10 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
       // already holds the open corpus handle — reaching for a second connection
       // here would duplicate `commitDb`'s open/verify/close discipline.
       ...lane.primerStore === undefined ? {} : { primerStore: lane.primerStore },
+      // Every root this host has registered, so a memory that cites another
+      // project's files can still be resolved. The store already persists them
+      // (`dream.root.*`); reading them back beats asking a person to retype a list.
+      knownRoots: () => [...new Set(dreamRoots.values())],
       ...llm === undefined ? {} : { llm: llm as unknown as { readonly stream: unknown } },
       route: () => lastSessionRoute === undefined
         ? undefined

@@ -302,12 +302,13 @@ window.__ModuleLoader__.load({
       // evolves; the rest of `dream` keeps its defaults and stays in the patch.
       {
         path: ['dream', 'verifyExtraRoots'], kind: 'lines', fallback: [],
-        label: 'Verify: extra roots to search',
-        hint: 'One directory per line. `verify` looks for the files a memory cites here as well as '
-          + 'in the project itself — needed when work in one project touches another repository. '
-          + 'Point these at PARENT directories (`C:/data/code`), not at each checkout. Keep each root '
-          + 'small enough to index fully (~20k source files); a root that truncates makes real files '
-          + 'read as missing.',
+        label: 'Verify: extra roots to search (optional)',
+        hint: 'Usually leave this EMPTY. Every project this host has opened is searched automatically '
+          + '(their roots are already recorded), which covers the common case of work in one project '
+          + 'touching another repository. Add a line only for a tree that is not registered as a '
+          + 'project — one directory per line, and point it at a PARENT (`C:/data/code`) rather than '
+          + 'each checkout. Keep each root small enough to index fully (~20k source files); a root '
+          + 'that truncates makes real files read as missing.',
       },
       {
         path: ['dream', 'curateDryRun'], kind: 'boolean', fallback: true,

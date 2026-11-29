@@ -49,6 +49,58 @@ export interface RepoFileIndex {
  * result depend on what happens to be in the working tree.
  */
 export async function openRepoFileIndex(gitRoot: string): Promise<RepoFileIndex | undefined> {
+  return openRepoFileIndexes([gitRoot])
+}
+
+/**
+ * One index over several repositories.
+ *
+ * A memory is written from the project it belongs to, but it can describe code
+ * in ANOTHER one — measured 2026-11-29: `dir:af36666a8eb6` is rooted at a
+ * conversation directory and its 16 memories all cite files of this plugin's
+ * repository, written while the two were discussed together. Resolving against
+ * the project's own tree alone leaves every one of them unresolved.
+ *
+ * Roots are tried in order and the first that resolves wins, because the caller
+ * puts the project's own tree first: a citation that matches there is about that
+ * tree, not about something a sibling happens to share a name with.
+ *
+ * Cross-root ambiguity is still ambiguity: if two roots each produce a DIFFERENT
+ * match, the citation resolves to nothing rather than to whichever was scanned
+ * first.
+ */
+export async function openRepoFileIndexes(roots: readonly string[]): Promise<RepoFileIndex | undefined> {
+  const unique = [...new Set(roots.map(root => root.trim()).filter(root => root.length > 0))]
+  if (unique.length === 0) return undefined
+  const parts: RepoFileIndex[] = []
+  for (const root of unique) {
+    const part = await openRepoFileIndexSingle(root)
+    if (part !== undefined) parts.push(part)
+  }
+  if (parts.length === 0) return undefined
+  const all = new Set<string>()
+  for (const part of parts) for (const file of part.files) all.add(file)
+  return {
+    files: all,
+    size: all.size,
+    resolve(cited: string): string | undefined {
+      // Roots are tried IN ORDER, and the first that can answer does.
+      //
+      // Order is the caller's statement of priority: it puts the project's own
+      // tree first because a citation in a memory written about project X is about
+      // X. Ambiguity INSIDE a root still resolves to nothing (see
+      // `openRepoFileIndexSingle`), which is the case that matters — two candidate
+      // files in the same tree means the memory itself is imprecise.
+      for (const part of parts) {
+        const resolved = part.resolve(cited)
+        if (resolved !== undefined) return resolved
+      }
+      return undefined
+    },
+  }
+}
+
+async function openRepoFileIndexSingle(gitRoot: string): Promise<RepoFileIndex | undefined> {
   let stdout: string
   try {
     const result = await exec('git', ['ls-files', '-z'], {

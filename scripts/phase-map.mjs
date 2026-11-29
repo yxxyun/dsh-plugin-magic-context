@@ -79,6 +79,9 @@ const PHASE_BASE = [
   // Resolving a cited shorthand: exactly one match or nothing, and never a guess
   // from the working tree.
   'tests/repo-files.spec.ts',
+  // Resolving across several project roots: order is priority, ambiguity inside
+  // one tree resolves to nothing.
+  'tests/repo-files-multi.spec.ts',
   'tests/protected-tail.spec.ts',
   'tests/historian-failure.spec.ts',
   'tests/user-facing-codes.spec.ts',
