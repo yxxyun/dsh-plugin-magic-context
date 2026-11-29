@@ -56,7 +56,20 @@ export interface MapMemoriesOutcome {
   readonly reason?: 'writer-unavailable' | 'read-only' | 'empty-pool'
 }
 
-const DEFAULT_BATCH = 40
+/**
+ * Rows per run.
+ *
+ * Much larger than the model-driven lanes use, because this one makes no model
+ * call: the work is a regex over content plus one INSERT per row. Measured on the
+ * live corpus 2026-11-29, the whole 400-row pool maps in well under a second.
+ *
+ * The size matters for a reason other than speed: the pool is capped by
+ * `listMemories`, so a small batch means the mapper spends days reaching rows
+ * that the incremental verify cannot see until it does. Measured: 159 of 400 rows
+ * in one project cite files, but the first 40-row batch mapped only 19 — a
+ * 20-hour wait before verify could use the other 140.
+ */
+const DEFAULT_BATCH = 200
 
 /**
  * Repository-relative path from a reference's raw text.
