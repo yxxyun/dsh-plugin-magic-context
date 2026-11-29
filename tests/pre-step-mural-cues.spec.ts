@@ -1,0 +1,98 @@
+/**
+ * `muralCuesFor` directly, which nothing tested before.
+ *
+ * The mural chain had tests for the producer (`compress-cues`), the renderer
+ * (`renderBaseline`) and an end-to-end replay — but the middle function, the one that
+ * decides WHICH cues survive to the renderer, was exercised only through copies of
+ * its rule. A copy that drifts is a test that passes on a link nobody ships.
+ *
+ * Measured 2026-11-29: 30 of 40 recalled rows carried a matching cue and the block
+ * rendered. This file pins the five ways a row is refused, because every one of them
+ * fails silently — the mural is a block that simply does not appear.
+ */
+import { describe, expect, it } from 'vitest'
+import { createHash } from 'node:crypto'
+import { muralCuesFor } from '../src/dsh/pre-step.ts'
+
+const ID = 'git:mural'
+const sha = (text: string) => createHash('sha256').update(text).digest('hex')
+
+/** A writer-shaped double: only `muralCueState` is consulted. */
+function writerOf(state: Map<number, { cue: string | null; hash: string | null }>, options: { throws?: boolean } = {}) {
+  return {
+    muralCueState: (_identity: string, _ids: readonly number[]) => {
+      if (options.throws === true) throw new Error('store unavailable')
+      return state
+    },
+  }
+}
+
+const rows = (...ids: number[]) => ({ rows: ids.map(id => ({ id, content: `content ${String(id)}` })) })
+
+describe('muralCuesFor', () => {
+  it('keeps a cue whose hash matches its row', () => {
+    const state = new Map([[1, { cue: 'a→b', hash: sha('content 1') }]])
+    expect(muralCuesFor(writerOf(state), ID, rows(1))).toEqual({ muralCues: ['a→b'] })
+  })
+
+  it('drops a cue whose row changed after it was written', () => {
+    // The stale-mnemonic case: short enough to be believed, describing text that no
+    // longer exists. This is why the hash is compared here and not just stored.
+    const state = new Map([[1, { cue: 'a→b', hash: sha('text that used to be there') }]])
+    expect(muralCuesFor(writerOf(state), ID, rows(1))).toEqual({})
+  })
+
+  it('drops a row with no cue yet', () => {
+    const state = new Map([[1, { cue: null, hash: null }]])
+    expect(muralCuesFor(writerOf(state), ID, rows(1))).toEqual({})
+  })
+
+  it('drops an empty cue rather than rendering an empty line', () => {
+    // A rejected cue is stored as NULL, but whitespace can reach the column through
+    // an older writer; an empty line inside `<mural>` costs a token and says nothing.
+    const state = new Map([[1, { cue: '   ', hash: sha('content 1') }]])
+    expect(muralCuesFor(writerOf(state), ID, rows(1))).toEqual({})
+  })
+
+  it('drops a row the store did not report', () => {
+    expect(muralCuesFor(writerOf(new Map()), ID, rows(1))).toEqual({})
+  })
+
+  it('keeps the order the rows were recalled in', () => {
+    const state = new Map([
+      [3, { cue: 'third', hash: sha('content 3') }],
+      [1, { cue: 'first', hash: sha('content 1') }],
+    ])
+    // Recall order is relevance order; re-sorting here would scramble the block
+    // against the memory list it accompanies.
+    expect(muralCuesFor(writerOf(state), ID, rows(3, 1))).toEqual({ muralCues: ['third', 'first'] })
+  })
+
+  it('returns an empty object, not an empty array, when nothing qualifies', () => {
+    // `renderBaseline` treats absent as "skip the block"; an empty array would skip
+    // too, but the difference is what tells a reader whether the lane ran.
+    const result = muralCuesFor(writerOf(new Map()), ID, rows())
+    expect(result).toEqual({})
+    expect('muralCues' in result).toBe(false)
+  })
+
+  it('survives a store that throws, because a cue is never worth a failed fold', () => {
+    expect(muralCuesFor(writerOf(new Map(), { throws: true }), ID, rows(1))).toEqual({})
+  })
+
+  it('does nothing when the lane is not wired', () => {
+    // Three separate "not available" cases, all of which must look like absence
+    // rather than an error.
+    expect(muralCuesFor(undefined, ID, rows(1))).toEqual({})
+    expect(muralCuesFor(writerOf(new Map()), undefined, rows(1))).toEqual({})
+    expect(muralCuesFor(writerOf(new Map()), ID, undefined)).toEqual({})
+  })
+
+  it('does not query the store for an empty recall', () => {
+    let called = 0
+    const writer = { muralCueState: () => { called += 1; return new Map() } }
+    expect(muralCuesFor(writer, ID, rows())).toEqual({})
+    // A tick with nothing to render must not open a query.
+    expect(called).toBe(0)
+  })
+})

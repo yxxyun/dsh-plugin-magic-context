@@ -94,6 +94,9 @@ const PHASE_BASE = [
   // The whole chain on a real corpus: the model answer becomes a cue, the cue
   // survives the hash gate, and the block lands in m[0] last.
   'tests/mural-chain.spec.ts',
+  // `muralCuesFor` itself: the gate between the cue column and the rendered block.
+  // Every refusal it makes is silent — the block simply does not appear.
+  'tests/pre-step-mural-cues.spec.ts',
   // The historian's <primer_candidates> lane: the only reader that sees a whole
   // episode, and the reason every live candidate had a unique question.
   'tests/historian-primer-candidates.spec.ts',

@@ -1185,7 +1185,7 @@ export function injectReduceGuidance(deps: PreStepDeps): void {
  * Returns `{}` when nothing qualifies so `renderBaseline` keeps its "absent means
  * skip the block" contract.
  */
-function muralCuesFor(
+export function muralCuesFor(
   writer: { muralCueState(identity: string, ids: readonly number[]): ReadonlyMap<number, { cue: string | null; hash: string | null }> } | undefined,
   identity: string | undefined,
   memories: { readonly rows: readonly { readonly id: number; readonly content: string }[] } | undefined,
