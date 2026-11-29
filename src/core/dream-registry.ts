@@ -26,6 +26,10 @@ export const CANONICAL_DREAM_TASKS = [
   // `promote-primers` leads: it is the only task with no model dependency, so it
   // is the one that proves the scheduler works before any completion is wired in.
   'promote-primers',
+  // Keeps what `promote-primers` created from going stale: a standing answer
+  // written months ago is a confident wrong statement recalled without anyone
+  // re-checking it.
+  'refresh-primers',
   // `map-memories` leads the memory tasks for the reason upstream states: it
   // records the file mappings `verify` gates on, so a verify run that starts
   // before the mapper finishes works from an empty map and re-reads the pool.
@@ -141,6 +145,14 @@ export const DREAM_TASK_CAPABILITIES: Record<DreamTaskName, DreamTaskCapability>
     modelRole: 're-check each memory against the files it cites, ignoring the change gate',
     mutatesMemories: true,
     tokenBudget: 200_000,
+  },
+  'refresh-primers': {
+    transport: 'single-shot',
+    modelRole: 're-investigate a standing question and rewrite its answer',
+    // Writes only through the handler's own store call, after the pure task
+    // reports; the task itself touches nothing.
+    mutatesMemories: false,
+    tokenBudget: 40_000,
   },
   'compress-cues': {
     transport: 'single-shot',
@@ -275,6 +287,9 @@ export const DEFAULT_DREAM_SCHEDULES: Record<DreamTaskName, string> = {
   // After classify (11 4) so importance — and therefore the budget — is settled,
   // and well before the weekly broad verify.
   'compress-cues': '43 4 * * *',
+  // Two hours after promotion (17 4), so a primer created tonight has its first
+  // answer before morning rather than waiting a day.
+  'refresh-primers': '17 6 * * *',
   // Saturday 03:37, ahead of the weekday batch and well clear of the Sunday
   // retrospective. It runs on a schedule now, but `curateDryRun` still defaults
   // to true — the schedule decides when a report is produced, and the config

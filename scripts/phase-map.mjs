@@ -64,6 +64,9 @@ const PHASE_BASE = [
   // vectors to compare with" are different diagnoses and it reported the first
   // while the second was true.
   'tests/promote-primers-summary.spec.ts',
+  // refresh-primers: the due ordering (refresh age, NOT observation recency) and
+  // the rule that a too-short investigation keeps the old answer.
+  'tests/refresh-primers.spec.ts',
   'tests/protected-tail.spec.ts',
   'tests/historian-failure.spec.ts',
   'tests/user-facing-codes.spec.ts',

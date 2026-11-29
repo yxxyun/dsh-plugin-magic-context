@@ -28,6 +28,7 @@ import { runVerifyTick, type VerifyLlm } from '../core/verify-memories.ts'
 import type { ToolLoopTools } from '../core/tool-loop.ts'
 import { runMapMemoriesTick } from '../core/map-memories.ts'
 import { runCompressCuesTick, type CompressCuesLlm } from '../core/compress-cues.ts'
+import { runRefreshPrimersTick, type RefreshPrimersLlm } from '../core/refresh-primers.ts'
 import { runCurateTick, type CurateLlm } from '../core/curate-memories.ts'
 import { archiveExpiredMemories } from '../core/expire-memories.ts'
 import { runSmartNoteTick } from './smart-notes.ts'
@@ -188,6 +189,25 @@ export interface DreamHandlerDeps {
   readonly housekeeping?: HousekeepingHandlerDeps
 }
 
+/**
+ * The primer side table, as far as this handler is concerned.
+ *
+ * A narrow port rather than the whole `primer-store` module: the handler needs
+ * to list, answer and (optionally) locate, and nothing else. Keeping it this
+ * small is what lets `refresh-primers` be tested against a three-method object.
+ */
+export interface PrimerStorePort {
+  activePrimers(projectPath: string): readonly import('../core/primer-store.ts').Primer[]
+  updateAnswer(primerId: number, answer: string, now: number): void
+  /**
+   * Orientation text for a primer, if the host can find any.
+   *
+   * Absent means the lane answers closed-book — which the prompt states — so a
+   * host without session search still refreshes, just with less context.
+   */
+  orientationOf?: (primer: import('../core/primer-store.ts').Primer) => Promise<string>
+}
+
 export interface HousekeepingHandlerDeps {
   readonly stores: AdapterStores
   readonly journal?: Journal
@@ -201,6 +221,14 @@ export interface HousekeepingHandlerDeps {
    * so the task reports "no memory corpus" instead of a silent zero.
    */
   readonly memoryWriter?: MemoryWriter
+  /**
+   * The primer side table, resolved per run.
+   *
+   * A function for the same reason `memoryWriter` is resolved late: the memory
+   * lane mounts after the seam is built, and a captured `undefined` would keep
+   * the lane reporting "no primer store" forever.
+   */
+  readonly primerStore?: () => PrimerStorePort | undefined
   readonly llm?: { readonly stream: unknown }
   readonly route?: () => { readonly provider: string; readonly model: string } | undefined
   readonly autoStageEnabled?: () => boolean
@@ -767,6 +795,45 @@ export function buildCompressCuesHandler(deps: DreamHandlerDeps): DreamTaskHandl
   }
 }
 
+/** `refresh-primers`: re-investigate the answers to standing questions. */
+export function buildRefreshPrimersHandler(deps: DreamHandlerDeps): DreamTaskHandler {
+  return async (context): Promise<DreamTaskResult> => {
+    const seam = deps.housekeeping
+    if (seam === undefined || seam.memoryWriter === undefined) {
+      return { status: 'skipped', summary: 'no memory corpus in this build' }
+    }
+    const route = seam.route?.()
+    if (route === undefined) return { status: 'skipped', summary: 'no llm route is known yet' }
+    if (seam.llm === undefined) return { status: 'skipped', summary: 'no llm in this build' }
+
+    const store = seam.primerStore?.()
+    if (store === undefined) return { status: 'skipped', summary: 'no primer store in this build' }
+    const primers = store.activePrimers(context.projectPath)
+    const outcome = await runRefreshPrimersTick({
+      primers,
+      // Orientation comes from the session search: a candidate's message id is a
+      // surface UUID here, and the host reads history by seq, so there is no
+      // id-to-event lookup (see the module header).
+      ...store.orientationOf === undefined ? {} : { orientation: { orientation: store.orientationOf } },
+      llm: seam.llm as unknown as RefreshPrimersLlm,
+      route,
+      ...seam.journal === undefined ? {} : { journal: seam.journal },
+      now: context.now,
+      onRefreshed: (primerId, answer) => store.updateAnswer(primerId, answer, context.now),
+    })
+    return {
+      status: outcome.failed > 0 && outcome.refreshed === 0 ? 'failed' : 'ok',
+      itemsProcessed: outcome.due,
+      itemsChanged: outcome.refreshed,
+      tokensUsed: 0,
+      summary: outcome.reason === undefined
+        ? `${String(outcome.refreshed)} refreshed, ${String(outcome.failed)} failed, ${String(outcome.due)} due`
+        : `nothing refreshed: ${outcome.reason}`,
+      ...outcome.failed > 0 && outcome.refreshed === 0 ? { error: 'every investigation failed' } : {},
+    }
+  }
+}
+
 /** `backfill-vectors`: fill the semantic index for memories that have no vector yet. */
 export function buildBackfillVectorsHandler(deps: DreamHandlerDeps): DreamTaskHandler {
   return async (context): Promise<DreamTaskResult> => {
@@ -900,6 +967,7 @@ export function buildDreamHandlers(deps: DreamHandlerDeps): Record<string, Dream
     verify: buildVerifyHandler(deps),
     'verify-broad': buildVerifyHandler(deps),
     'compress-cues': buildCompressCuesHandler(deps),
+    'refresh-primers': buildRefreshPrimersHandler(deps),
     curate: buildCurateHandler(deps),
     retrospective: buildRetrospectiveHandler(deps),
     'evaluate-smart-notes': buildEvaluateSmartNotesHandler(deps),

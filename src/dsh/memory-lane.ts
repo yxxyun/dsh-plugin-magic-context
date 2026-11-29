@@ -25,7 +25,7 @@ import { ensureOwnCorpusStore } from '../core/corpus-store.ts'
 import { GIT_COMMIT_DDL } from '../core/git-commit-store.ts'
 import { searchGitCommits, type GitCommitHit } from '../core/git-commit-search.ts'
 import { indexCommitsForProject } from '../core/git-commit-indexer.ts'
-import { updatePrimerCandidateEmbedding, getPrimerCandidatesForProject, insertPrimerCandidates, PRIMER_DDL } from '../core/primer-store.ts'
+import { updatePrimerCandidateEmbedding, getPrimerCandidatesForProject, insertPrimerCandidates, getActivePrimers, updatePrimerAnswer, type Primer, PRIMER_DDL } from '../core/primer-store.ts'
 import { promotePrimerClusters, searchPrimers as searchPrimersImpl } from '../core/primer-search.ts'
 import { syncMachineDomain } from '../core/machine-domain.ts'
 import { openProfileWriter, type ProfileWriter } from '../core/profile-write.ts'
@@ -150,6 +150,11 @@ export interface MemoryLane {
    * Cluster this project's observed questions and promote the ones that recur.
    * Returns undefined when the corpus is unavailable.
    */
+  /** The primer side table for `refresh-primers` (list + answer). */
+  primerStore: (() => {
+    activePrimers: (projectPath: string) => readonly Primer[]
+    updateAnswer: (primerId: number, answer: string, at: number) => void
+  } | undefined)
   promotePrimers:
     | ((input: {
       readonly projectPath: string
@@ -848,6 +853,31 @@ export function openMemoryLane(
       }
     }
 
+  /**
+   * The primer side table for `refresh-primers`.
+   *
+   * Built here rather than at the wiring site because this closure already holds
+   * the open corpus handle (`commitDb`) plus the embedder — the two things the
+   * task needs and the two things a second connection would have to duplicate.
+   */
+  const primerStore = (): {
+    activePrimers: (projectPath: string) => readonly Primer[]
+    updateAnswer: (primerId: number, answer: string, at: number) => void
+  } | undefined => {
+    if (memoryWriter === undefined) return undefined
+    return {
+      activePrimers: (projectPath) => {
+        const db = commitDb()
+        return db === undefined ? [] : getActivePrimers(db, projectPath)
+      },
+      updateAnswer: (primerId, answer, at) => {
+        const db = commitDb()
+        if (db === undefined) return
+        updatePrimerAnswer(db, primerId, answer, at)
+      },
+    }
+  }
+
   return {
     memoryEnabled,
     memorySettings,
@@ -857,7 +887,9 @@ export function openMemoryLane(
     indexCommits,
     searchPrimers,
     recordQuestion,
-    promotePrimers,    profileWriter,
+    promotePrimers,
+    primerStore,
+    profileWriter,
     vectorBackfill,
     memorySearch,
     visibleMemoryIdsBySession,

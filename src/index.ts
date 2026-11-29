@@ -553,6 +553,10 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
       // The same writer, under the name that says it is a full contract rather
       // than the `dbPath`-only handle above. `map-memories` writes mapping rows.
       ...memoryWriter === undefined ? {} : { memoryWriter },
+      // The primer side table for `refresh-primers`. Built by the lane, which
+      // already holds the open corpus handle — reaching for a second connection
+      // here would duplicate `commitDb`'s open/verify/close discipline.
+      ...lane.primerStore === undefined ? {} : { primerStore: lane.primerStore },
       ...llm === undefined ? {} : { llm: llm as unknown as { readonly stream: unknown } },
       route: () => lastSessionRoute === undefined
         ? undefined

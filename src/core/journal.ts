@@ -112,6 +112,13 @@ export type JournalKind =
    *  the memory could not be compressed usefully, and the count is how a person
    *  finds the rows that keep failing instead of reading the prompt. */
   | 'dream-compress-cues'
+  /** One `refresh-primers` run: how many standing answers were re-investigated
+   *  and how many investigations came back unusable.
+   *
+   *  `failed` is not noise: a too-short answer leaves the OLD answer in place, so
+   *  a row that keeps failing is a question the model cannot answer from this
+   *  repository — worth seeing, not worth retrying every tick. */
+  | 'dream-refresh-primers'
   | 'error'
 
 export interface JournalEntry {
