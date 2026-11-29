@@ -75,6 +75,16 @@ export interface HostToolDefinition {
 /** One result inside a host batch. */
 export interface HostToolResult {
   readonly id?: string
+  /**
+   * The host's own spelling of the same value.
+   *
+   * `dsh-tools/lib/pipeline.js:36` builds its per-call execution record as
+   * `{ callId: block.id, … }`, so the batch results carry `callId`. Reading only `id`
+   * made every lookup miss, and each call was reported to the model as
+   * `tool 'x' returned no result`. Both spellings are accepted because the field name is
+   * the host's choice, not ours.
+   */
+  readonly callId?: string
   readonly name?: string
   readonly content?: unknown
   readonly text?: string
@@ -263,7 +273,8 @@ export function hostToolsAsLoopTools(
       })
       const byId = new Map<string, HostToolResult>()
       for (const result of batch.results ?? []) {
-        if (typeof result.id === 'string') byId.set(result.id, result)
+        const key = typeof result.id === 'string' ? result.id : result.callId
+        if (typeof key === 'string' && key.length > 0) byId.set(key, result)
       }
       // The host does not always echo the id we sent, and when it does not, EVERY call
       // reads as unanswered.
@@ -286,7 +297,7 @@ export function hostToolsAsLoopTools(
       if (unmatched > 0) {
         onExecute?.({
           sent: permitted.map(call => call.id),
-          received: (batch.results ?? []).map(result => String(result.id ?? '')),
+          received: (batch.results ?? []).map(result => String(result.id ?? result.callId ?? '')),
           unmatched,
         })
       }

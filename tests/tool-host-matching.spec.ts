@@ -122,4 +122,54 @@ describe('matching results to calls', () => {
     expect(outcomes[0]?.isError).toBe(true)
     expect(outcomes[0]?.text).toContain('not available to maintenance tasks')
   })
+
+  it('accepts the host’s own field name for a call id', async () => {
+    // `dsh-tools/lib/pipeline.js:36` records the id as `callId`. Reading only `id` made
+    // every lookup miss, and each call was reported to the model as
+    // `tool 'x' returned no result` — which is what made tool mode look broken.
+    const tools = hostToolsAsLoopTools(
+      {
+        definitions: () => DEFINITIONS,
+        get: (name: string) => DEFINITIONS.find(definition => definition.name === name),
+        async execute(input: { calls: ReadonlyArray<{ id: string; name: string }> }) {
+          return {
+            results: input.calls.map(call => ({
+              callId: call.id,
+              name: call.name,
+              text: `content of ${call.name}`,
+            })),
+          }
+        },
+      } as never,
+      ['read', 'glob'],
+    )
+    const outcomes = await tools.execute(calls, new AbortController().signal)
+    expect(outcomes.map(outcome => outcome.text)).toEqual(['content of read', 'content of glob'])
+    expect(outcomes.every(outcome => !outcome.isError)).toBe(true)
+  })
+
+  it('prefers `id` when the host supplies both', async () => {
+    const tools = hostToolsAsLoopTools(
+      {
+        definitions: () => DEFINITIONS,
+        get: (name: string) => DEFINITIONS.find(definition => definition.name === name),
+        async execute(input: { calls: ReadonlyArray<{ id: string; name: string }> }) {
+          return {
+            results: input.calls.map(call => ({
+              // A host that sets both is telling us they are the same; `id` wins so a
+              // stale `callId` cannot hijack a match.
+              id: call.id,
+              callId: 'stale',
+              name: call.name,
+              text: `content of ${call.name}`,
+            })),
+          }
+        },
+      } as never,
+      ['read', 'glob'],
+    )
+    const outcomes = await tools.execute(calls, new AbortController().signal)
+    expect(outcomes.map(outcome => outcome.text)).toEqual(['content of read', 'content of glob'])
+    expect(outcomes.every(outcome => !outcome.isError)).toBe(true)
+  })
 })
