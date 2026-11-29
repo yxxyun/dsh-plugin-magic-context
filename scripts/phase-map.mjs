@@ -374,6 +374,9 @@ const PHASE_E = [
   // The clock: strictly-after semantics, Vixie dom/dow OR-matching, and an
   // impossible expression resolving to null instead of a far-future date.
   'tests/dream-cron.spec.ts',
+  // Which lanes may read a file: the transport value, and that it matches the one place
+  // a tool set is actually handed over.
+  'tests/dream-tool-loop-transport.spec.ts',
   // The rules: lease before work, no effects after a failure, the clock moving
   // in the same transaction as the run row, and failure backoff.
   'tests/dream-scheduler.spec.ts',

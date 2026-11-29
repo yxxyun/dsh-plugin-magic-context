@@ -199,6 +199,27 @@ DROP INDEX IF EXISTS idx_memory_chunks_model;
 
 ## 已知缺口
 
+### `tool-loop` 只覆盖 2/5 条车道
+
+上游对五个任务声明 `requiresTools + transport:"tool-loop"`。本地实际接线的只有：
+
+| 任务 | 上游 | 本地 | 依据 |
+|---|---|---|---|
+| `verify` | tool-loop | **tool-loop** | `dream-handlers.ts:507` 传入只读工具集 |
+| `verify-broad` | tool-loop | **tool-loop** | 与 `verify` 共用一个 handler |
+| `curate` | tool-loop | `host-evidence` | handler 不接 `tools` |
+| `retrospective` | tool-loop | `host-evidence` | 同上 |
+| `maintain-docs` | tool-loop | `single-shot` | 只读 `seam.docFiles` 预载的文档 |
+| `refresh-primers` | tool-loop | `single-shot` | 只有 `llm`，无 `tools` |
+
+`DreamTaskTransport` 此前**没有 `tool-loop` 这个取值**，注册表连表达这个差异的能力
+都没有 —— 所以「已对齐」这句话在这一点上无法被验证。本轮补上了取值，
+并把真正在用工具循环的两条改成 `tool-loop`；其余三条保持现状并在此记录。
+
+判据（为什么 `verify` 算、其余不算）：`grep "tools:" src/dsh/dream-handlers.ts`
+只命中 `verify` 一处。**能否读到文件，取决于有没有把工具集交出去，而不是取决于
+prompt 里写了什么。**
+
 0. **精度样本重新积累中**。`estWireTokens` 从 2026-11-18 13:06 才开始写（此前同一个
    key 被赋予过三种含义，详见教训一节）。旧 key 下的真实读数已经很好：
 

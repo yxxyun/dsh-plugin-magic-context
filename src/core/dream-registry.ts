@@ -100,9 +100,20 @@ export type DreamTaskName = (typeof CANONICAL_DREAM_TASKS)[number]
  * - `single-shot`: one no-tool completion whose entire answer is returned text.
  * - `host-evidence`: the host gathers evidence (files, git, SQLite) and hands it
  *   to one no-tool completion that returns a verdict; the host applies it.
- *   This is what replaces upstream's `tool-loop`.
+ * - `tool-loop`: the model may call read-only tools (`read`/`grep`/`glob` and the
+ *   `ops_*` equivalents) before answering, falling back to pasted evidence when the
+ *   loop yields no answer. Upstream's transport of the same name.
+ *
+ * `tool-loop` does NOT mean "tools only": the loop is tried first and the
+ * host-evidence path stays as the fallback, because a loop that produces no answer must
+ * not leave the lane with nothing. `verify` is the lane that has this wiring today.
+ *
+ * Upstream declares `tool-loop` on five tasks (verify, curate, retrospective,
+ * maintain-docs, refresh-primers). Only the verify pair has it here; the other three are
+ * still `single-shot`/`host-evidence`, and ALIGNMENT.md's known-gaps section records
+ * that so the difference is not mistaken for parity.
  */
-export type DreamTaskTransport = 'host-only' | 'single-shot' | 'host-evidence'
+export type DreamTaskTransport = 'host-only' | 'single-shot' | 'host-evidence' | 'tool-loop'
 
 export interface DreamTaskCapability {
   transport: DreamTaskTransport
@@ -136,7 +147,10 @@ export const DREAM_TASK_CAPABILITIES: Record<DreamTaskName, DreamTaskCapability>
     tokenBudget: 120_000,
   },
   verify: {
-    transport: 'host-evidence',
+    // The one lane that really loops: `dream-handlers.ts:507` hands it the read-only tool
+    // set, `collectTextWithTools` runs the loop, and pasted evidence is the fallback when
+    // the loop answers nothing.
+    transport: 'tool-loop',
     modelRole: 'decide whether each memory still matches the code it names',
     mutatesMemories: true,
     tokenBudget: 200_000,
@@ -145,7 +159,7 @@ export const DREAM_TASK_CAPABILITIES: Record<DreamTaskName, DreamTaskCapability>
     // Same lane, different selection: `verify` picks by "what moved", this picks
     // by "not yet visited this cycle". The prompt and the host-side writes are
     // identical, which is why upstream shares one `runVerify` between them.
-    transport: 'host-evidence',
+    transport: 'tool-loop',
     modelRole: 're-check each memory against the files it cites, ignoring the change gate',
     mutatesMemories: true,
     tokenBudget: 200_000,
