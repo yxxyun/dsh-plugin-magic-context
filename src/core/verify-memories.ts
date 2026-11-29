@@ -387,13 +387,28 @@ async function collectTextWithTools(
       route: deps.route,
       messages: [userMessage(prompt)],
       maxTokens: VERIFY_MAX_TOKENS,
-      sessionId: deps.sessionId,
+      ...deps.sessionId === undefined ? {} : { sessionId: deps.sessionId },
       maxSteps: VERIFY_TOOL_MAX_STEPS,
     })
     if (outcome.truncated) {
       return {
         ok: false,
-        why: `tool loop hit the ${String(VERIFY_TOOL_MAX_STEPS)}-step ceiling while still calling tools`,
+        why: `tool loop hit the ${String(VERIFY_TOOL_MAX_STEPS)}-step ceiling while still calling tools `
+          + `(${String(outcome.calls.length)} calls, last text ${String(outcome.text.length)} chars)`,
+        tokensUsed: 0,
+      }
+    }
+    // Empty text with calls means the model spent its whole turn fetching and
+    // never answered. Naming that separately from "answered in the wrong shape"
+    // matters: one is a step-budget problem, the other a prompt problem, and the
+    // generic `manifest unparsable` line cannot tell them apart. Measured
+    // 2026-11-29 13:14:51, the first live tool-mode run: 16 memories,
+    // `tokensUsed 0`, `manifest unparsable`, and no way to see which had happened.
+    if (outcome.text.trim().length === 0) {
+      return {
+        ok: false,
+        why: `tool loop finished with no answer: ${String(outcome.steps.length)} steps, `
+          + `${String(outcome.calls.length)} tool calls, last step empty`,
         tokensUsed: 0,
       }
     }
@@ -559,6 +574,8 @@ export async function runVerifyTick(deps: VerifyDeps): Promise<VerifyOutcome> {
   let referencesAmbiguous = 0
   let referencesUnreadable = 0
   const blocks: string[] = []
+  /** The same rows with their evidence pasted, for the tool-mode fallback. */
+  const blocksWithEvidence: string[] = []
   /**
    * Per-row evidence tally. Kept so the apply step can refuse an archive that
    * rests on nothing but absence — see the `wrong` branch below.
@@ -590,10 +607,13 @@ export async function runVerifyTick(deps: VerifyDeps): Promise<VerifyOutcome> {
       }
     }
     evidenceByRow.set(entry.row.id, { found, missing, ambiguous, unreadable })
-    // Tool mode does not paste the files: it names them and lets the model read
-    // what it needs. Pasting them anyway would cost the same tokens AND give the
-    // model two sources to reconcile, one of which it cannot re-check.
-    blocks.push(renderRow(entry.row, deps.tools === undefined ? renderEvidence(evidence) : ''))
+    // Both shapes are built: tool mode names the files and lets the model read,
+    // while the fallback below needs the text. Rendering evidence the tool-mode
+    // prompt does not use costs no tokens — only this join happens at send time —
+    // and it means a failed tool run can retry without re-reading the filesystem.
+    const evidenceText = renderEvidence(evidence)
+    blocks.push(renderRow(entry.row, deps.tools === undefined ? evidenceText : ''))
+    if (deps.tools !== undefined) blocksWithEvidence.push(renderRow(entry.row, evidenceText))
   }
 
   const instruction = deps.tools === undefined ? VERIFY_INSTRUCTION : VERIFY_TOOL_INSTRUCTION
@@ -602,9 +622,25 @@ export async function runVerifyTick(deps: VerifyDeps): Promise<VerifyOutcome> {
     + `\nProject root: ${deps.projectRoot}`
     + `\nMemories (${String(citing.length)}):\n`
     + blocks.join('\n')
-  const call = deps.tools === undefined
+  // Tool mode first, paste mode as a fallback.
+  //
+  // The fallback is not politeness: tool mode is new (2026-11-29) and its first
+  // live run returned a manifest that did not parse, leaving sixteen memories
+  // unverified. A lane that can fail that way must not be the only way to verify
+  // — the paste prompt is known to work, and paying its token cost is strictly
+  // better than applying nothing.
+  let call = deps.tools === undefined
     ? await collectText(deps, prompt)
     : await collectTextWithTools(deps, prompt)
+  if (deps.tools !== undefined && !call.ok && call.why.includes('no answer')) {
+    const fallbackPrompt = VERIFY_INSTRUCTION
+      + `\n\nProject identity: ${identity}`
+      + `\nProject root: ${deps.projectRoot}`
+      + `\nMemories (${String(citing.length)}):\n`
+      + blocksWithEvidence.join('\n')
+    deps.journal.info('dream-verify', `verify: tool mode gave no answer (${call.why}); falling back to pasted evidence`)
+    call = await collectText(deps, fallbackPrompt)
+  }
   if (!call.ok) {
     deps.journal.warn('dream-verify', `verify: call failed, nothing applied: ${call.why}`, {
       candidates: citing.length,

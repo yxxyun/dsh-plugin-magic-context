@@ -36,6 +36,9 @@ const PHASE_BASE = [
   // The two verify modes side by side: evidence pasted vs evidence fetched. The
   // pinned difference is that tool mode withholds the file body.
   'tests/verify-tool-mode.spec.ts',
+  // Tool mode's floor: an empty answer retries with pasted evidence; a
+  // wrong-shaped one does not, because the same request fails the same way.
+  'tests/verify-tool-fallback.spec.ts',
   // The memory→files side table: the difference between "mapped as
   // file-independent" and "never mapped", and the incremental question.
   'tests/memory-mapping.spec.ts',

@@ -1,0 +1,116 @@
+/**
+ * Tool mode must not be the only way to verify.
+ *
+ * Its first live run (2026-11-29 13:14:51) returned a manifest that did not parse
+ * and left sixteen memories unverified. A lane that can fail like that needs a
+ * floor, and the floor is the paste prompt that has been working all along.
+ */
+import { describe, expect, it } from 'vitest'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { runVerifyTick } from '../src/core/verify-memories.ts'
+import type { ToolLoopTools } from '../src/core/tool-loop.ts'
+
+const ID = 'git:fallback'
+const ROUTE = { provider: 'p', model: 'm' }
+const VERDICTS = JSON.stringify({ verdicts: [{ id: 1, verdict: 'verified' }] })
+
+const silentJournal = () => ({ info() {}, warn() {}, error() {} }) as never
+
+function project(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'mc-fallback-'))
+  mkdirSync(join(dir, 'p'), { recursive: true })
+  writeFileSync(join(dir, 'p', 'a.ts'), 'export const gate = 707\n')
+  return dir
+}
+
+function writer(seen: { verified: number[] }) {
+  return {
+    status: { readOnly: false, ok: true },
+    listMemories: () => [{
+      id: 1, identity: ID, category: 'ARCHITECTURE',
+      content: 'a.ts:1 declares the gate', importance: 60, status: 'active', updatedAt: 1,
+    }],
+    verifySkipHashes: () => new Map(),
+    memoryFileMappings: () => new Map(),
+    markVerified: (_id: string, ids: number[]) => { seen.verified.push(...ids); return ids.length },
+    updateMemory: () => ({ ok: true }),
+    archiveMemory: () => ({ ok: true }),
+    recordVerifySkip: () => undefined,
+  } as never
+}
+
+/** Empty on the first call (the tool loop), a verdict on the second (the retry). */
+function emptyThenVerdict(seen: { prompts: number }) {
+  return {
+    stream() {
+      seen.prompts += 1
+      const first = seen.prompts === 1
+      return (async function* () {
+        if (!first) yield { type: 'text-delta', index: 0, text: VERDICTS }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      })()
+    },
+  }
+}
+
+const tools: ToolLoopTools = {
+  schemas: () => [{ name: 'read', description: 'read', parameters: { type: 'object' } }],
+  async execute() { return [] },
+}
+
+describe('the tool-mode fallback', () => {
+  it('falls back to pasted evidence when the loop returns no answer', async () => {
+    const dir = project()
+    try {
+      const seen = { verified: [] as number[], prompts: 0 }
+      const outcome = await runVerifyTick({
+        writer: writer(seen),
+        identity: ID,
+        projectRoot: join(dir, 'p'),
+        llm: emptyThenVerdict(seen) as never,
+        tools,
+        route: ROUTE,
+        sessionId: 's',
+        journal: silentJournal(),
+        now: () => 2_000,
+      })
+      // Two calls: the tool loop, then the paste retry.
+      expect(seen.prompts).toBe(2)
+      // And the paste retry produced a verdict, so the row is not lost.
+      expect(outcome.reason).toBeUndefined()
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  it('does not retry when the tool loop answered in the wrong shape', async () => {
+    const dir = project()
+    try {
+      const seen = { verified: [] as number[], prompts: 0 }
+      // Text present but no manifest: this is a prompt problem, not a budget one,
+      // and repeating the same request at higher cost would fail the same way.
+      const wrongShape = {
+        stream() {
+          seen.prompts += 1
+          return (async function* () {
+            yield { type: 'text-delta', index: 0, text: 'I looked at the file and it seems fine.' }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          })()
+        },
+      }
+      const outcome = await runVerifyTick({
+        writer: writer(seen),
+        identity: ID,
+        projectRoot: join(dir, 'p'),
+        llm: wrongShape as never,
+        tools,
+        route: ROUTE,
+        sessionId: 's',
+        journal: silentJournal(),
+        now: () => 2_000,
+      })
+      expect(seen.prompts).toBe(1)
+      expect(outcome.reason).toBe('parse-failed')
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+})
