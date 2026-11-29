@@ -93,6 +93,22 @@ export interface ToolLoopRequest {
   readonly maxSteps?: number
   /** Forwarded to every model call; the host uses it for attribution. */
   readonly sessionId?: string
+  /**
+   * Called once per step with the raw event types that step produced.
+   *
+   * Added after two consecutive shape mismatches each cost a restart to find: the
+   * accumulator did not recognise `block-start`/`tool-call-delta`/`block-end`, and
+   * the result message carried its correlation id in a content block instead of on
+   * the message. Both were invisible for the same reason — nothing recorded what
+   * the provider actually sent. A type sequence answers "did the adapter emit a
+   * call at all, and in what shape" without another round of guessing.
+   */
+  readonly onStep?: (step: {
+    readonly index: number
+    readonly eventTypes: readonly string[]
+    readonly calls: number
+    readonly textChars: number
+  }) => void
   readonly signal?: AbortSignal
 }
 
@@ -132,6 +148,7 @@ export async function runToolLoop(request: ToolLoopRequest): Promise<ToolLoopOut
     // `tool-call-delta`, closed by `block-end`. Reset per step, because block
     // indices restart at 0 for each assistant turn.
     const pending = new Map<number, { id: string; name: string; arguments: string }>()
+    const eventTypes: string[] = []
     const stream = request.llm.stream({
       provider: request.route.provider,
       model: request.route.model,
@@ -143,8 +160,21 @@ export async function runToolLoop(request: ToolLoopRequest): Promise<ToolLoopOut
       signal,
     })
     for await (const raw of stream) {
+      // Record the shape before folding it. A type that `accumulate` ignores is
+      // exactly the information a diagnosis needs, so the log cannot be derived
+      // afterwards from the accumulator's own output.
+      if (typeof raw === 'object' && raw !== null) {
+        const type = (raw as { type?: unknown }).type
+        if (typeof type === 'string') eventTypes.push(type)
+      }
       accumulate(raw, collected, pending)
     }
+    request.onStep?.({
+      index: steps.length,
+      eventTypes,
+      calls: collected.calls.length,
+      textChars: collected.text.length,
+    })
     steps.push(collected.text)
 
     // No tool requested: this is the answer.

@@ -492,6 +492,18 @@ async function collectTextWithTools(
       maxTokens: VERIFY_MAX_TOKENS,
       ...deps.sessionId === undefined ? {} : { sessionId: deps.sessionId },
       maxSteps: VERIFY_TOOL_MAX_STEPS,
+      // One journal line per step, carrying the event types the provider actually
+      // emitted. Two shape mismatches in this loop each cost a restart to find
+      // because nothing recorded them; the sequence is what makes the third one
+      // (if any) a single read instead of another round of guessing.
+      onStep: (step) => {
+        deps.journal.info(
+          'dream-verify',
+          `verify[tool] step ${String(step.index)}: ${String(step.calls)} call(s), `
+            + `${String(step.textChars)} text chars, events [${step.eventTypes.join(' ')}]`,
+          { step: step.index, calls: step.calls, textChars: step.textChars, eventTypes: step.eventTypes },
+        )
+      },
     })
     if (outcome.truncated) {
       return {

@@ -188,4 +188,33 @@ describe('accumulate over the real adapter chunk shapes', () => {
       | undefined
     expect(assistantMessage?.content.some(block => block.type === 'tool-call' && block.id === 'call-9')).toBe(true)
   })
+
+  it("reports each step's event types, including the ones it ignored", async () => {
+    // The diagnostic exists because an unrecognised type is exactly what a
+    // diagnosis needs, and it cannot be recovered from the accumulator afterwards.
+    const host = recordingTools()
+    const { llm } = scripted([
+      [
+        ...toolCallChunks(0, 'call-1', 'glob', '{"pattern":"a.ts"}'),
+        { type: 'reasoning-delta', index: 0, text: 'thinking' },
+        { type: 'usage', usage: { input: 1, output: 1 } },
+      ],
+      [{ type: 'text-delta', index: 0, text: 'done' }],
+    ])
+    const seen: Array<{ index: number; eventTypes: readonly string[]; calls: number }> = []
+    await runToolLoop({
+      llm, tools: host.tools, route: ROUTE,
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'go' }] }],
+      maxTokens: 100, maxSteps: 3,
+      onStep: step => seen.push({ index: step.index, eventTypes: step.eventTypes, calls: step.calls }),
+    })
+    expect(seen).toHaveLength(2)
+    // Step 0 emitted a call; step 1 was the answer. The ignored types are listed
+    // too — `reasoning-delta` and `usage` are how a reader tells "the adapter sent
+    // nothing" from "the adapter sent something we do not handle".
+    expect(seen[0]?.eventTypes).toEqual(['block-start', 'tool-call-delta', 'block-end', 'reasoning-delta', 'usage'])
+    expect(seen[0]?.calls).toBe(1)
+    expect(seen[1]?.eventTypes).toEqual(['text-delta'])
+    expect(seen[1]?.calls).toBe(0)
+  })
 })
