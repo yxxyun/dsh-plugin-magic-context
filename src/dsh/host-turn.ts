@@ -63,6 +63,14 @@ export interface HostTurnReport {
   readonly restricted?: boolean
   /** Why the filter could not be applied, when it could not. */
   readonly restrictionError?: string
+  /**
+   * Which accessor produced the events: `session.events`, `session.messages`, or `none`.
+   *
+   * Named in the report because "0 events" meant two very different things — a turn that
+   * said nothing, and an accessor that was not the live one — and the only way to tell
+   * was to look at the session file on disk.
+   */
+  readonly readback?: string
 }
 
 export interface HostTurnResult {
@@ -195,11 +203,19 @@ export async function runHostTurn(
     }
 
     stages.push('read')
-    const events = agent.session?.events ?? []
+    // Try every plausible readback in one pass and REPORT WHICH ONE answered.
+    //
+    // The child session persisted 5,467 bytes on disk (a real turn) while
+    // `agent.session.events` reported 0 — so the turn ran and one accessor was wrong.
+    // Guessing one accessor per run is the pattern that made this take all night; trying
+    // them all in one run ends it whichever way it goes.
+    const readback = readSession(agent)
+    const events = readback.events
     const assistantMessages = events.filter(event => event.type === 'assistant/message').length
     const textOut = lastAssistantText(events)
     const report: HostTurnReport = {
       sessionId, stages, allowedTools, events: events.length, assistantMessages,
+      readback: readback.source,
       restricted: restrictionError === undefined,
       ...restrictionError === undefined ? {} : { restrictionError },
     }
@@ -225,6 +241,30 @@ export async function runHostTurn(
       // turn's abort controller, and the session is inert once its turn is over.
     }
   }
+}
+
+/**
+ * Events from whichever accessor the live session actually exposes.
+ *
+ * Tried in order and labelled, so one run says which one worked instead of one run per
+ * guess.
+ */
+function readSession(agent: {
+  readonly session?: unknown
+}): { readonly events: readonly { readonly type?: unknown }[]; readonly source: string } {
+  const session = agent.session as
+    | { events?: unknown; messages?: unknown; surface?: unknown }
+    | undefined
+  for (const [source, value] of [
+    ['session.events', session?.events],
+    ['session.messages', session?.messages],
+    ['session.surface', session?.surface],
+  ] as const) {
+    if (Array.isArray(value) && value.length > 0) {
+      return { events: value as readonly { readonly type?: unknown }[], source }
+    }
+  }
+  return { events: [], source: 'none' }
 }
 
 /** The text of the last `assistant/message` in a session, concatenated from its parts. */
