@@ -39,6 +39,28 @@ describe.each(prompts)('%s protects behavioral directives', (_, prompt) => {
   })
 })
 
+describe('tool mode demands a read before a verdict', () => {
+  it('names an ordered procedure whose first step is a tool call', () => {
+    // "Use them" was an invitation the model declined four runs in a row: 92
+    // text-delta chunks, zero tool-call chunks, a verdict written from the prompt.
+    expect(VERIFY_TOOL_INSTRUCTION).toContain('PROCEDURE')
+    expect(VERIFY_TOOL_INSTRUCTION).toContain('do not skip step 1')
+    expect(VERIFY_TOOL_INSTRUCTION).toContain('BEFORE deciding anything')
+  })
+
+  it('says explicitly that a verdict without a read is not acceptable', () => {
+    // Without a stated consequence the procedure reads as advisory.
+    expect(VERIFY_TOOL_INSTRUCTION).toContain('not acceptable')
+    expect(VERIFY_TOOL_INSTRUCTION).toContain('a guess wearing a verdict')
+  })
+
+  it('leaves the paste-mode instruction alone', () => {
+    // Paste mode is handed the file text; forbidding it from reading would forbid
+    // the only thing it can do.
+    expect(VERIFY_INSTRUCTION).not.toContain('PROCEDURE')
+  })
+})
+
 describe('both prompts agree on the verdict vocabulary', () => {
   it.each(prompts)('%s names all four verdicts', (_, prompt) => {
     for (const verdict of ['verified', 'stale', 'wrong', 'skip']) {
