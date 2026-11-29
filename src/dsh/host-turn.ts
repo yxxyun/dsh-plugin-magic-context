@@ -71,6 +71,8 @@ export interface HostTurnReport {
    * was to look at the session file on disk.
    */
   readonly readback?: string
+  /** The route the child was given, `provider/model`. Absent when none was applied. */
+  readonly route?: string
 }
 
 export interface HostTurnResult {
@@ -80,6 +82,18 @@ export interface HostTurnResult {
 
 /** The minimal shape of the host's agent loop that this module needs. */
 export interface HostAgentLoop {
+  /**
+   * Give the child its model route.
+   *
+   * A freshly created agent has NO model selected, so its driver wakes and has nothing to
+   * call: the child session stays at its one-line header. Measured 2026-11-30 02:46 —
+   * every `dream-turn-*` session compressed to exactly `{"type":"session"}`, one line,
+   * no messages, while the turn reported all five stages complete.
+   */
+  applyConfiguredRoute?(
+    agent: unknown,
+    options: { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string },
+  ): void
   createAgent(
     ownerCtx: unknown,
     options: { readonly sessionId: string },
@@ -119,6 +133,8 @@ export async function runHostTurn(
     readonly prompt: string
     readonly allowTools: readonly string[]
     readonly timeoutMs?: number
+    /** The model the child must run on; without it the child has nothing to call. */
+    readonly route?: { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string }
   },
 ): Promise<HostTurnResult> {
   const now = deps.now ?? Date.now
@@ -142,6 +158,24 @@ export async function runHostTurn(
   }
 
   const { agent, dispose } = created
+
+  // Before anything else: the child needs a model. `followup` wakes a driver, and a
+  // driver with no route produces no turn at all — silently, which is why the first
+  // attempts read as "0 events" instead of an error.
+  let routeApplied: string | undefined
+  try {
+    if (deps.agentLoop.applyConfiguredRoute !== undefined && request.route !== undefined) {
+      stages.push('route')
+      deps.agentLoop.applyConfiguredRoute(agent, request.route)
+      routeApplied = `${request.route.provider ?? '?'}/${request.route.model ?? '?'}`
+    } else {
+      stages.push('route-unavailable')
+    }
+  } catch (error) {
+    stages.push('route-failed')
+    routeApplied = undefined
+    void error
+  }
   const allowedTools: string[] = []
   /** Why the read-only filter was not applied, when the host refused to apply it. */
   let restrictionError: string | undefined
@@ -216,6 +250,7 @@ export async function runHostTurn(
     const report: HostTurnReport = {
       sessionId, stages, allowedTools, events: events.length, assistantMessages,
       readback: readback.source,
+      ...routeApplied === undefined ? {} : { route: routeApplied },
       restricted: restrictionError === undefined,
       ...restrictionError === undefined ? {} : { restrictionError },
     }

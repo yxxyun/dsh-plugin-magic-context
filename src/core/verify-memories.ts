@@ -99,6 +99,7 @@ export interface VerifyDeps {
     readonly prompt: string
     readonly allowTools: readonly string[]
     readonly timeoutMs: number
+    readonly route?: { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string }
   }) => Promise<{
     readonly text: string
     readonly report: {
@@ -107,6 +108,8 @@ export interface VerifyDeps {
       readonly allowedTools: readonly string[]
       readonly events: number
       readonly assistantMessages: number
+      readonly readback?: string
+      readonly route?: string
       readonly error?: string
     }
   }>
@@ -561,6 +564,17 @@ async function collectTextWithTools(
       prompt,
       allowTools: deps.readOnlyToolNames ?? [],
       timeoutMs: VERIFY_TOOL_TIMEOUT_MS,
+      // The child needs a model, or its driver wakes with nothing to call and the
+      // session stays at its header.
+      ...deps.route === undefined ? {} : {
+        route: {
+          provider: deps.route.provider,
+          model: deps.route.model,
+          ...(deps.route as { reasoningEffort?: string }).reasoningEffort === undefined
+            ? {}
+            : { reasoningEffort: (deps.route as { reasoningEffort?: string }).reasoningEffort as string },
+        },
+      },
     })
     deps.journal.info(
       'dream-verify',

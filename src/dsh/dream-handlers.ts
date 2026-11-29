@@ -135,6 +135,7 @@ export interface VerifyHandlerDeps {
     readonly prompt: string
     readonly allowTools: readonly string[]
     readonly timeoutMs: number
+    readonly route?: { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string }
   }) => Promise<{
     readonly text: string
     readonly report: {
@@ -143,6 +144,8 @@ export interface VerifyHandlerDeps {
       readonly allowedTools: readonly string[]
       readonly events: number
       readonly assistantMessages: number
+      readonly readback?: string
+      readonly route?: string
       readonly error?: string
     }
   }>

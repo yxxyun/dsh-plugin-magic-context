@@ -185,4 +185,47 @@ describe('a host-driven turn', () => {
     expect(result.report.error).toBeUndefined()
     expect(result.report.assistantMessages).toBe(0)
   })
+
+  it('gives the child a model route before waking it', async () => {
+    // A fresh agent has no model selected. `followup` then wakes a driver with nothing
+    // to call, and the child session stays at its one-line header: measured 2026-11-30
+    // 02:46, every `dream-turn-*` session compressed to exactly `{"type":"session"}`,
+    // one line, no messages — while the report claimed all five stages complete.
+    const calls: string[] = []
+    const loop: HostAgentLoop = {
+      applyConfiguredRoute(agent, route) {
+        calls.push(`route:${String(route.provider)}/${String(route.model)}`)
+        expect(agent).toBeDefined()
+      },
+      async createAgent() {
+        calls.push('create')
+        return {
+          agent: {
+            session: { events: [{ type: 'assistant/message', message: { content: [{ type: 'text', text: 'ok' }] } }] },
+            ctx: { tools: { restrict: () => {} } },
+            activityDone: Promise.resolve(),
+            followup: () => { calls.push('followup') },
+          },
+          dispose: () => {},
+        }
+      },
+    }
+    const result = await runHostTurn({ agentLoop: loop, ownerCtx: {} }, {
+      prompt: 'x', allowTools: ALLOW, timeoutMs: 1_000,
+      route: { provider: 'workbuddy', model: 'deepseek-v4.1-flash' },
+    })
+    // Route BEFORE followup: selecting after the wake would race the driver's first step.
+    expect(calls).toEqual(['create', 'route:workbuddy/deepseek-v4.1-flash', 'followup'])
+    expect(result.report.route).toBe('workbuddy/deepseek-v4.1-flash')
+  })
+
+  it('says so when no route could be applied', async () => {
+    const host = fakeHost()
+    const result = await runHostTurn({ agentLoop: host.loop, ownerCtx: {} }, {
+      prompt: 'x', allowTools: ALLOW, timeoutMs: 1_000,
+    })
+    // A child with no route produces no turn, so the absence must be visible.
+    expect(result.report.route).toBeUndefined()
+    expect(result.report.stages).toContain('route-unavailable')
+  })
 })
