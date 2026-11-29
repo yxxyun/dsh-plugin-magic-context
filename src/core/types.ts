@@ -49,10 +49,26 @@ export interface UsageRecord {
   readonly recordedAt: number
 }
 
-/** One content block on an llm-seam message. */
+/**
+ * One content block on an llm-seam message.
+ *
+ * The tool fields exist because a tool loop has to send the assistant's
+ * `tool-call` blocks back and answer them with `tool-result` blocks; a provider
+ * rejects a conversation where a call id has no matching result. They were
+ * absent while every seam caller was single-shot, and adding them here is what
+ * keeps the wire shape in one place instead of letting a loop invent its own.
+ */
 export interface LlmSeamBlock {
   readonly type: string
   readonly text?: string
+  /** `tool-call` / `tool-result`: the provider-issued correlation id. */
+  readonly id?: string
+  /** The tool's name, echoed on both sides of the pair. */
+  readonly name?: string
+  /** `tool-call` only: the raw JSON string the model produced. */
+  readonly arguments?: string
+  /** `tool-result` only: the call failed, and `text` explains how. */
+  readonly isError?: boolean
 }
 
 /** The message shape the host llm seam accepts: content is a BLOCK ARRAY —

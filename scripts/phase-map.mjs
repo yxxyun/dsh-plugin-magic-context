@@ -25,6 +25,14 @@ const PHASE_BASE = [
   'tests/memory-pool-digest.spec.ts',
   'tests/baseline-two-anchors.spec.ts',
   'tests/client-pure.spec.ts',
+  // The tool loop: the transport that lets a dream task read a file before it
+  // decides. Pins the wire shape (assistant tool-call + tool result), the step
+  // ceiling, and that a silent tool gap becomes an error result rather than a
+  // missing id.
+  'tests/tool-loop.spec.ts',
+  // The host side of the loop: which tools a background tick may see, and that a
+  // name outside that list is refused here rather than forwarded.
+  'tests/tool-host.spec.ts',
   'tests/protected-tail.spec.ts',
   'tests/historian-failure.spec.ts',
   'tests/user-facing-codes.spec.ts',
