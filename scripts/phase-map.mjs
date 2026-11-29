@@ -91,6 +91,9 @@ const PHASE_BASE = [
   // The mural's PRODUCER, which did not exist: compress-cues wrote cues and the
   // renderer had a branch, but nothing connected them.
   'tests/mural-wiring.spec.ts',
+  // The whole chain on a real corpus: the model answer becomes a cue, the cue
+  // survives the hash gate, and the block lands in m[0] last.
+  'tests/mural-chain.spec.ts',
   // The historian's <primer_candidates> lane: the only reader that sees a whole
   // episode, and the reason every live candidate had a unique question.
   'tests/historian-primer-candidates.spec.ts',
