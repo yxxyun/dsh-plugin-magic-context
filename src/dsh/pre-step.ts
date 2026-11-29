@@ -1,5 +1,6 @@
 import { renderContextSnapshot, renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { createHash } from 'node:crypto'
+import { cueContentHash } from '../core/compress-cues.ts'
 /**
  * The preStep band: the real-user-turn counter, cross-project drift
  * observation, maintenance identity registration, and the pressure decision
@@ -1202,8 +1203,12 @@ function muralCuesFor(
     const entry = state.get(row.id)
     if (entry === undefined || entry.cue === null || entry.hash === null) continue
     if (entry.cue.trim().length === 0) continue
-    // The hash is over the RAW content, matching what `compress-cues` stored.
-    if (createHash('sha256').update(row.content).digest('hex') !== entry.hash) continue
+    // Reuses the producer's own hash function rather than repeating the recipe.
+    //
+    // The two sides must agree exactly, and a second `createHash('sha256')...`
+    // here would agree only until someone changes one of them — the cue would then
+    // look stale forever and the mural block would silently stop appearing.
+    if (cueContentHash(row.content) !== entry.hash) continue
     cues.push(entry.cue)
   }
   return cues.length === 0 ? {} : { muralCues: cues }
