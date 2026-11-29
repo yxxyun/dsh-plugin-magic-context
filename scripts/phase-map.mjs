@@ -48,6 +48,9 @@ const PHASE_BASE = [
   // The seam as one piece: host envelope → adapter → loop → verdict. All five defects
   // lived in this seam and each was invisible from the step above it.
   'tests/tool-round-trip.spec.ts',
+  // The host's own loop, asked to run the turn: the hand-assembled request could not be
+  // made acceptable, so this pins the three calls that reach the host and the readback.
+  'tests/host-turn.spec.ts',
   // The two verify modes side by side: evidence pasted vs evidence fetched. The
   // pinned difference is that tool mode withholds the file body.
   'tests/verify-tool-mode.spec.ts',

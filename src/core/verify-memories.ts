@@ -89,6 +89,29 @@ export interface VerifyDeps {
    * `verify-broad` task, which also supplies the persisted cycle watermark.
    */
   readonly forceBroad?: boolean
+  /**
+   * Run one model turn on the host's agent loop.
+   *
+   * Present when the plugin can reach `agentLoop`/`subagents`; absent in a build without
+   * them, which is why the hand-written loop below remains.
+   */
+  readonly hostTurn?: (request: {
+    readonly prompt: string
+    readonly allowTools: readonly string[]
+    readonly timeoutMs: number
+  }) => Promise<{
+    readonly text: string
+    readonly report: {
+      readonly sessionId: string
+      readonly stages: readonly string[]
+      readonly allowedTools: readonly string[]
+      readonly events: number
+      readonly assistantMessages: number
+      readonly error?: string
+    }
+  }>
+  /** The names `hostTurn` may use; the same read-only set the local loop is built from. */
+  readonly readOnlyToolNames?: readonly string[]
   readonly broadCycleStartAt?: number
   readonly route?: { readonly provider: string; readonly model: string }
   readonly sessionId: string
@@ -167,6 +190,9 @@ const DEFAULT_BATCH = 8
  * because every candidate carried a live skip.
  */
 const VERIFY_SKIP_TTL_MS = 7 * 24 * 60 * 60 * 1000
+
+/** Deadline for one host-driven turn, under the dream lease. */
+const VERIFY_TOOL_TIMEOUT_MS = 120_000
 
 const VERIFY_MAX_TOKENS = 16_384
 /**
@@ -523,6 +549,37 @@ async function collectTextWithTools(
   | { ok: true; text: string; tokensUsed: number; toolResults?: ToolLoopOutcome['results'] }
   | { ok: false; why: string; tokensUsed: number; toolResults?: ToolLoopOutcome['results'] }
 > {
+  // The HOST's loop first, when it is available.
+  //
+  // Our own loop assembles the request by hand, and six contract corrections still left
+  // the follow-up rejected (`finish=error`, 2026-11-30 02:04). The host owns that shape,
+  // so it cannot disagree with itself; `runHostTurn` asks it to run the turn instead.
+  // The hand-written loop stays as the fallback for a build where the host service is
+  // absent — a lane with no tools is still better than a lane that throws.
+  if (deps.hostTurn !== undefined) {
+    const turn = await deps.hostTurn({
+      prompt,
+      allowTools: deps.readOnlyToolNames ?? [],
+      timeoutMs: VERIFY_TOOL_TIMEOUT_MS,
+    })
+    deps.journal.info(
+      'dream-verify',
+      `verify[tool] host turn: ${String(turn.report.stages.join(' → '))}, `
+        + `${String(turn.text.length)} chars`
+        + `${turn.report.error === undefined ? '' : `, error ${turn.report.error}`}`,
+      { ...turn.report },
+    )
+    if (turn.text.length > 0) return { ok: true, text: turn.text, tokensUsed: 0 }
+    // Fall through to the local loop only if it has the pieces; otherwise report the
+    // host's refusal, which names the stage that failed.
+    if (deps.tools === undefined || deps.llm === undefined || deps.route === undefined) {
+      return {
+        ok: false,
+        why: turn.report.error ?? 'host turn produced no answer',
+        tokensUsed: 0,
+      }
+    }
+  }
   const tools = deps.tools
   if (tools === undefined || deps.llm === undefined || deps.route === undefined) {
     return { ok: false, why: 'tool loop requested but no tools or route', tokensUsed: 0 }

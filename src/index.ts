@@ -41,6 +41,8 @@
  */
 import { join } from 'node:path'
 import { parseProviderLimitTokens, provenLimitKey } from './core/provider-limit.ts'
+import { runHostTurn } from './dsh/host-turn.ts'
+import { READ_ONLY_TOOL_NAMES } from './dsh/tool-host.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import {
   CONTEXT_WINDOW_EXCEEDED_CODE,
@@ -490,6 +492,22 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
       // this closure is built.
       projectRootOf: (identity: string) => dreamRoots.get(identity),
       config: readDreamConfig,
+      // The HOST's loop, preferred over `tools` below.
+      //
+      // Assigned rather than inlined so `verify` can pass its own allowlist and deadline;
+      // `runHostTurn` reports every stage it reached, so one run says which host call
+      // refused instead of costing a reload per question.
+      hostTurn: async (request) => runHostTurn(
+        {
+          agentLoop: (ctx as unknown as {
+            get?: (name: string) => { createAgent?: unknown } | undefined
+          }).get?.('agentLoop') as never,
+          ownerCtx: ctx,
+          journal,
+        },
+        request,
+      ),
+      readOnlyToolNames: READ_ONLY_TOOL_NAMES,
       // The loop's tool half, resolved per run for the same reason the root is:
       // `tools` mounts independently and a captured value would freeze whichever
       // state it had at injection time. Absent ⇒ the lane pastes evidence.

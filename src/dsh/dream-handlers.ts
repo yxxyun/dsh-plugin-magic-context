@@ -125,6 +125,30 @@ export interface VerifyHandlerDeps {
    */
   readonly tools?: () => ToolLoopTools | undefined
   /**
+   * One model turn on the host's own agent loop.
+   *
+   * Preferred over `tools`, which drives a hand-assembled request: see
+   * `src/dsh/host-turn.ts` for the six contract corrections that still left the follow-up
+   * rejected. Either may be absent; `verify` falls back and then to pasted evidence.
+   */
+  readonly hostTurn?: (request: {
+    readonly prompt: string
+    readonly allowTools: readonly string[]
+    readonly timeoutMs: number
+  }) => Promise<{
+    readonly text: string
+    readonly report: {
+      readonly sessionId: string
+      readonly stages: readonly string[]
+      readonly allowedTools: readonly string[]
+      readonly events: number
+      readonly assistantMessages: number
+      readonly error?: string
+    }
+  }>
+  /** The read-only tool names this build will let a maintenance turn use. */
+  readonly readOnlyToolNames?: readonly string[]
+  /**
    * The adapter store, for the broad cycle watermark.
    *
    * `verify-broad` needs one fact that is neither in the memory corpus nor on
@@ -508,6 +532,8 @@ export function buildVerifyHandler(deps: DreamHandlerDeps): DreamTaskHandler {
         const tools = verify.tools()
         return tools === undefined ? {} : { tools }
       })(),
+      ...verify.hostTurn === undefined ? {} : { hostTurn: verify.hostTurn },
+      ...verify.readOnlyToolNames === undefined ? {} : { readOnlyToolNames: verify.readOnlyToolNames },
       ...broad ? { forceBroad: true, ...cycleStartAt === undefined ? {} : { broadCycleStartAt: cycleStartAt } } : {},
     })
     // A broad cycle whose pool is exhausted closes, so the next one starts fresh
