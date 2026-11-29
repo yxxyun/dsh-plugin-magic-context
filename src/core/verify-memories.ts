@@ -106,6 +106,17 @@ export interface VerifyOutcome {
   readonly updated: number
   readonly archived: number
   readonly skipped: number
+  /**
+   * Rows that were sent and got NO verdict back.
+   *
+   * Upstream requires every input id to appear exactly once in the manifest
+   * (verify-prompt.ts:50). That cannot be enforced — a model drops ids — but it can
+   * be COUNTED, and the count is the difference between "the run was quiet" and
+   * "the model answered for a third of what it was given". The rows themselves are
+   * left untouched and come back on the next pass, so the cost of a miss is one
+   * repeated read, not a lost memory.
+   */
+  readonly unanswered: number
   readonly tokensUsed: number
   /** References resolved to an existing file, for the journal's evidence line. */
   readonly referencesFound: number
@@ -572,7 +583,7 @@ export async function runVerifyTick(deps: VerifyDeps): Promise<VerifyOutcome> {
   const now = (deps.now ?? Date.now)()
   const writer = deps.writer
   const identity = deps.identity
-  const base = { pool: 0, scanned: 0, verified: 0, updated: 0, archived: 0, skipped: 0, tokensUsed: 0, referencesFound: 0, referencesMissing: 0, referencesAmbiguous: 0, referencesUnreadable: 0 }
+  const base = { pool: 0, scanned: 0, verified: 0, updated: 0, archived: 0, skipped: 0, unanswered: 0, tokensUsed: 0, referencesFound: 0, referencesMissing: 0, referencesAmbiguous: 0, referencesUnreadable: 0 }
   const stop = (reason: VerifyOutcome['reason'], extra: Partial<VerifyOutcome> = {}): VerifyOutcome => ({ ...base, ...extra, reason })
   if (writer === undefined || identity === undefined || identity.length === 0) return stop('writer-unavailable')
   if (writer.status.readOnly === true) return stop('read-only')
@@ -846,13 +857,23 @@ export async function runVerifyTick(deps: VerifyDeps): Promise<VerifyOutcome> {
     }
   }
   const verified = verifiedIds.length > 0 ? writer.markVerified(identity, verifiedIds, now) : 0
+  // Ids the model was given and said nothing about.
+  //
+  // Upstream requires one verdict per input id (verify-prompt.ts:50); a model that
+  // answers for a third of the batch is invisible in every other number here,
+  // because the other numbers count what it DID say. Those rows are not marked
+  // verified, so they return on the next pass — the cost is a repeated read, and
+  // the count is what makes the cost visible.
+  const answered = new Set(verdicts.filter(verdict => known.has(verdict.id)).map(verdict => verdict.id))
+  const unanswered = citing.filter(entry => !answered.has(entry.row.id)).length
 
   deps.journal.info(
     'dream-verify',
-    `verify: ${String(verified)} verified, ${String(updated)} rewritten, ${String(archived)} archived, ${String(skipped)} skipped`,
+    `verify: ${String(verified)} verified, ${String(updated)} rewritten, ${String(archived)} archived, ${String(skipped)} skipped`
+      + (unanswered === 0 ? '' : `, ${String(unanswered)} of ${String(citing.length)} UNANSWERED`),
     {
       scanned: citing.length,
-      verified, updated, archived, skipped,
+      verified, updated, archived, skipped, unanswered,
       referencesFound, referencesMissing, referencesAmbiguous, referencesUnreadable,
       tokensUsed: call.tokensUsed,
     },
@@ -864,6 +885,7 @@ export async function runVerifyTick(deps: VerifyDeps): Promise<VerifyOutcome> {
     updated,
     archived,
     skipped,
+    unanswered,
     tokensUsed: call.tokensUsed,
     referencesFound,
     referencesMissing,

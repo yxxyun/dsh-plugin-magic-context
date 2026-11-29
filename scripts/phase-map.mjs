@@ -48,6 +48,9 @@ const PHASE_BASE = [
   // Both verify prompts must carry the behavioral-directive protection: one lane
   // missing it is worse than neither having it.
   'tests/verify-prompt-rules.spec.ts',
+  // Ids the model was given and never answered: a half-answered run must not look
+  // like a quiet one.
+  'tests/verify-unanswered.spec.ts',
   // The memory→files side table: the difference between "mapped as
   // file-independent" and "never mapped", and the incremental question.
   'tests/memory-mapping.spec.ts',
