@@ -130,11 +130,18 @@ export async function runHostTurn(
     // The child must not run anything a maintenance tick would not: the read-only set is
     // the whole point of the lane, and a child with the standard preset would have write,
     // bash and network tools.
-    const restrict = agent.ctx?.tools?.restrict
-    if (typeof restrict === 'function') {
+    const tools = agent.ctx?.tools
+    if (tools !== undefined && typeof tools.restrict === 'function') {
       stages.push('restrict')
       try {
-        restrict.call(agent.ctx?.tools, { allow: request.allowTools })
+        // Through the PROPERTY, never `.call()`.
+        //
+        // Cordis binds a service's `this.ctx` to the accessing context; `restrict()` reads
+        // `scopeOf(this.ctx)` and refuses when that is not an agent scope. Detaching the
+        // method loses the binding and the call reports "requires a scoped context" even
+        // though it was made through a scoped accessor. Measured 2026-11-30 02:18 —
+        // `createAgent → restrict → restrict-failed`, with the fix being one `.call()`.
+        tools.restrict({ allow: request.allowTools })
         allowedTools.push(...request.allowTools)
       } catch (error) {
         // A refused restriction is fatal, not cosmetic: continuing would let the child
