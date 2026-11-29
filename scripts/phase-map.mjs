@@ -45,6 +45,9 @@ const PHASE_BASE = [
   // How the host answers a batch: by call id, or by position when it echoes none.
   // Every call reading as "returned no result" is what made tool mode look broken.
   'tests/tool-host-matching.spec.ts',
+  // The seam as one piece: host envelope → adapter → loop → verdict. All five defects
+  // lived in this seam and each was invisible from the step above it.
+  'tests/tool-round-trip.spec.ts',
   // The two verify modes side by side: evidence pasted vs evidence fetched. The
   // pinned difference is that tool mode withholds the file body.
   'tests/verify-tool-mode.spec.ts',
