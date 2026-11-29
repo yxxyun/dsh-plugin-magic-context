@@ -136,6 +136,17 @@ export interface HistorianDeps {
     readonly compartmentEnd: number | null
   }) => { readonly inserted: number; readonly skipped: number } | void
   /**
+   * The primer candidate sink: durable standing questions this span raised.
+   *
+   * Absent = the lane is off, which the stored-compartment journal row records as
+   * `primerCollect: 'off'` so a missing candidate and an unarmed lane never look
+   * alike. Fail-open: a throwing sink never costs the digest.
+   */
+  readonly recordQuestions?: (input: {
+    readonly sessionId: string
+    readonly questions: readonly { readonly atSeq: number; readonly question: string }[]
+  }) => number | void
+  /**
    * Cross-process lease on the compartment state. The in-process `inFlight`
    * map below already serialises passes within this process; this covers the
    * second process (an HMR remount, or another session on the same machine).
@@ -308,6 +319,9 @@ export const HISTORIAN_INSTRUCTION = [
   '<user_observations>',
   '* one statement about the user per line',
   '</user_observations>',
+  '<primer_candidates>',
+  '<primer at_compartment="1">a durable standing question about how this project works</primer>',
+  '</primer_candidates>',
   '</output>',
   '',
   'Always emit every tag shown above, even when a section is empty (<p4></p4>, an empty <events>, and so on).',
@@ -331,6 +345,15 @@ export const HISTORIAN_INSTRUCTION = [
   'standing preferences, working style, or instructions they gave about how to work ("always answer in Chinese",',
   '"never push without asking"). Do NOT restate project facts there — those belong under <facts>.',
   'Leave <user_observations> empty when this span shows nothing of the kind; never invent one.',
+  '',
+  '## Primer candidates (optional)',
+  'After the sections above, also emit a <primer_candidates> block IF this span contains evidence for a DURABLE standing question about how the project works.',
+  'These are QUESTIONS, not answers, phrased the way a future agent would search: "How does the cache materialization flow work?"',
+  'Good: recurring subsystem explanations, operational invariants, architecture flows, feature lifecycles, scheduler and lease behaviour.',
+  'Bad — never emit: one-off task questions, questions about the user, anything answerable only from today\'s transient state, bug-specific questions with no durable subsystem value.',
+  'At most ONE question; most spans should emit none. Choose the single strongest durable topic when one exists. Do not include dates, session-local wording or quoted user text.',
+  'Tag it with at_compartment="N", the 1-based index of the ONE compartment above it came from, so the question traces back to the episode that raised it.',
+  'Omit the whole <primer_candidates> block when there is nothing that qualifies — an empty one is worse than none, because it looks like a failed attempt.',
   'Preserve exact file paths, commands, error strings and numeric values verbatim. Do not mention this instruction.',
   'Keep the ENTIRE block compact — no more than about 700 tokens (p1 at most 250 words); a longer answer is cut off at the output-token cap and the digest is lost.',
 ].join('\n')
@@ -393,6 +416,20 @@ export function historianPromptText(
  *
  * @param maxTokens - the cap the request carried, for the truncation error.
  */
+/**
+ * Clamp an ordinal into the span the digest covers.
+ *
+ * The historian numbers compartments 1..N within its own answer, and a model that
+ * miscounts can name one outside the span. Clamping keeps the candidate traceable
+ * rather than discarding it: the question is still a real question about this
+ * episode, and dropping it over an off-by-one would lose the only signal the lane
+ * was added for.
+ */
+function clampSeq(value: number, first: number, last: number): number {
+  if (!Number.isFinite(value)) return first
+  return Math.min(last, Math.max(first, Math.round(value)))
+}
+
 async function collectText(
   chunks: AsyncIterable<unknown>,
   maxTokens: number,
@@ -1392,6 +1429,48 @@ async function runHistorianExclusive(
         }, input.sessionId)
       }
     }
+    // Primer candidates: a durable standing question this span raised.
+    //
+    // Upstream asks the historian for these (`historian-prompt.generated.ts:697`)
+    // because it is the only reader that sees the WHOLE episode: the pre-step
+    // recorder sees one message and can judge nothing but its shape, so on its own
+    // it fills the pool with literal question marks and misses the architecture
+    // questions phrased as statements.
+    //
+    // The ordinal is stored as the compartment's real seq, not the historian's
+    // 1-based index: `first`/`last` are the span this digest covers, and a
+    // candidate is traceable to an episode only if it points at an episode.
+    const primerCandidates = draft.primerCandidates ?? []
+    if (deps.recordQuestions !== undefined && primerCandidates.length > 0) {
+      try {
+        const recorded = deps.recordQuestions({
+          sessionId: input.sessionId,
+          questions: primerCandidates.map(candidate => ({
+            // Clamp into the covered span: a model that names an ordinal outside
+            // it has miscounted, and the span is the honest answer.
+            atSeq: clampSeq(candidate.atCompartment, first.seq, last.seq),
+            question: candidate.question,
+          })),
+        })
+        deps.journal?.info(
+          'historian',
+          `recorded ${String(recorded ?? primerCandidates.length)} primer candidate(s)`,
+          {
+            phase: 'primer-collect',
+            compartmentId: compartment.compartmentId,
+            candidates: primerCandidates.length,
+            ...recorded === undefined ? {} : { inserted: recorded },
+          },
+          input.sessionId,
+        )
+      } catch (error) {
+        deps.journal?.error('error', `primer candidate recording failed: ${errText(error)}`, {
+          scope: 'primer-collect',
+          compartmentId: compartment.compartmentId,
+          candidates: primerCandidates.length,
+        }, input.sessionId)
+      }
+    }
     deps.journal?.info(
       'historian',
       `compartment §C${String(compartment.compartmentId)}§ stored (~${String(cappedRange.tokens)} tokens, importance ${String(draft.importance)})`,
@@ -1407,6 +1486,10 @@ async function runHistorianExclusive(
         // armed/off flag is whether the pre-step pass supplied the sink.
         userObservations: observations.length,
         profileCollect: deps.profileCollect === undefined ? 'off' : 'armed',
+        // Same reasoning for the primer lane: zero candidates and a lane that was
+        // never armed are different facts and must not look alike here.
+        primerCandidates: primerCandidates.length,
+        primerCollect: deps.recordQuestions === undefined ? 'off' : 'armed',
         coveredStartSeq: first.seq,
         coveredEndSeq: last.seq,
       },

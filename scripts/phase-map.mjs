@@ -81,6 +81,9 @@ const PHASE_BASE = [
   // The mural's PRODUCER, which did not exist: compress-cues wrote cues and the
   // renderer had a branch, but nothing connected them.
   'tests/mural-wiring.spec.ts',
+  // The historian's <primer_candidates> lane: the only reader that sees a whole
+  // episode, and the reason every live candidate had a unique question.
+  'tests/historian-primer-candidates.spec.ts',
   // promote-primers must name WHY it promoted nothing: "no recurrence" and "no
   // vectors to compare with" are different diagnoses and it reported the first
   // while the second was true.

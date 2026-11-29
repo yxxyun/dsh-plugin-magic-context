@@ -716,6 +716,35 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
                 compartmentEnd: number | null
               }) => profileWriter.recordCandidates(collect),
             },
+          // Primer candidates: the historian saw the whole episode, so it can name
+          // a durable standing question. The pre-step recorder below only sees one
+          // message and judges its shape, which is why this lane exists at all
+          // (upstream `historian-prompt.generated.ts:697`).
+          //
+          // The historian's ordinal is a 1-based index within its own answer;
+          // `historian.ts` has already mapped it onto this span's seq.
+          ...lane.recordQuestion === undefined ? {} : {
+            recordQuestions: (collect: {
+              sessionId: string
+              questions: readonly { atSeq: number; question: string }[]
+            }) => {
+              let inserted = 0
+              for (const candidate of collect.questions) {
+                const id = lane.recordQuestion?.({
+                  projectPath: memoryIdentity ?? '',
+                  sessionId: collect.sessionId,
+                  question: candidate.question,
+                  sourceMessageTime: Date.now(),
+                  // The episode anchor is the seq the historian chose; the end is
+                  // the same point because a candidate names ONE compartment.
+                  sourceStartMessageId: String(candidate.atSeq),
+                  sourceEndMessageId: String(candidate.atSeq),
+                })
+                if (id !== undefined) inserted += 1
+              }
+              return inserted
+            },
+          },
         })
         journal?.info('pass', `execute (${pass.reason}) at ${pressure?.toFixed(1) ?? '?'}%`, {
           decision: 'execute',

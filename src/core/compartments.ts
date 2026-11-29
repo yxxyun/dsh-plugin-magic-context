@@ -38,6 +38,21 @@ export interface CompartmentDraft {
    * lands, so nothing has to re-read them out of the row later.
    */
   readonly userObservations?: readonly string[]
+  /**
+   * Durable standing questions this span raised, each with the compartment it
+   * came from.
+   *
+   * Upstream asks the historian for these (historian-prompt.generated.ts:697)
+   * because the historian sees the WHOLE episode: it can tell "this is a
+   * recurring subsystem question" from "this was a one-off task". The pre-step
+   * recorder only sees one message and can judge nothing but its shape, so
+   * without this lane the candidate pool fills with literal question marks and
+   * misses the architecture questions that were phrased as statements.
+   *
+   * `atCompartment` is the 1-based index of the compartment above, so the
+   * question traces back to the episode that raised it.
+   */
+  readonly primerCandidates?: readonly { readonly atCompartment: number; readonly question: string }[]
 }
 
 /** A stored compartment row. */
@@ -1041,6 +1056,32 @@ function pickCompartment(text: string): TagBlock {
   return best
 }
 
+/**
+ * Read `<primer at_compartment="N">question</primer>` children.
+ *
+ * Upstream's regex is `/<primer\s+at_compartment="(\d+)"\s*>(.*?)<\/primer>/gs`
+ * (`compartment-parser.ts:115`). This matches it on the one point that matters —
+ * the ordinal comes from the attribute, not from a position — and additionally
+ * drops an entry whose ordinal is not a positive integer, because a candidate
+ * that cannot be traced back to an episode is not what the field is for.
+ *
+ * The wrapper is optional: a model that emits bare `<primer>` elements still
+ * produces usable candidates, and refusing them would lose the only signal this
+ * lane exists for.
+ */
+function readPrimerCandidates(text: string): { atCompartment: number; question: string }[] {
+  const out: { atCompartment: number; question: string }[] = []
+  const pattern = /<primer\s+at_compartment\s*=\s*"(\d+)"\s*>([\s\S]*?)<\/primer>/gi
+  for (const match of text.matchAll(pattern)) {
+    const ordinal = Number(match[1])
+    if (!Number.isInteger(ordinal) || ordinal < 1) continue
+    const question = (match[2] ?? '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()
+    if (question.length === 0) continue
+    out.push({ atCompartment: ordinal, question })
+  }
+  return out
+}
+
 export function parseHistorianEnvelope(text: string): CompartmentDraft {
   const first = pickCompartment(text)
   const body = first.inner
@@ -1173,6 +1214,13 @@ export function parseHistorianEnvelope(text: string): CompartmentDraft {
   const userObservations = observationsBlock === undefined
     ? []
     : linesOf(observationsBlock.inner.replace(/<[^>]*>/g, ' '))
+  // Primer candidates: a durable standing question this span raised.
+  //
+  // Upstream's shape (`historian-prompt.generated.ts:707`) is an attribute on a
+  // nested element, `<primer at_compartment="1">question</primer>`, so this reads
+  // the `<primer ...>` children rather than the wrapper's text — the question is
+  // inside the child, and the ordinal is on its attribute.
+  const primerCandidates = readPrimerCandidates(sideText)
   const draft = {
     tiers: {
       p1: tierOf('p1') || content,
@@ -1184,6 +1232,7 @@ export function parseHistorianEnvelope(text: string): CompartmentDraft {
     facts,
     events,
     ...userObservations.length === 0 ? {} : { userObservations },
+    ...primerCandidates.length === 0 ? {} : { primerCandidates },
   }
   if (draft.tiers.p1.length === 0) {
     throw new HistorianOutputError('the <compartment> block carries no tier text')
