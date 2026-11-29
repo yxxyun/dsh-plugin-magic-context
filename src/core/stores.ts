@@ -503,39 +503,6 @@ export interface AdapterStores {
     identity: string
     members: string[]
   }>
-  /** Upsert by (domainId, normalizedHash), refreshing content and weight. */
-  upsertGlobalCandidate(
-    candidate: {
-      domainId: string
-      content: string
-      normalizedHash: string
-      firstIdentity: string
-      sessionId?: string
-      compartmentStart?: number
-      compartmentEnd?: number
-      category?: string
-      sourceMemoryId?: number
-      /** v10: the LLM classification that routed this candidate (optional — human promotions carry none). */
-      suggestedDomain?: 'machine' | 'org'
-      suggestionReason?: string
-    },
-    now: number,
-  ): GlobalCandidateRow
-  getGlobalCandidate(id: number): GlobalCandidateRow | undefined
-  listGlobalCandidates(filter?: { domainId?: string; state?: GlobalCandidateRow['state'] }): GlobalCandidateRow[]
-  setGlobalCandidateState(id: number, state: GlobalCandidateRow['state'], now: number): void
-  /** One independent observation; the (candidate, identity, session) triple collapses. */
-  recordCandidateObservation(
-    observation: {
-      candidateId: number
-      identity: string
-      sessionId: string
-      compartmentStart?: number
-      compartmentEnd?: number
-    },
-    now: number,
-  ): void
-  listCandidateObservations(candidateId: number): CandidateObservationRow[]
   /** Queue a directive-shaped candidate until a human answers the question. */
   enqueueProfileConfirmation(
     input: { contractCandidateId: number; question: string; content: string },
@@ -2570,12 +2537,6 @@ export function openStores(dataDir: string): AdapterStores {
     removeDomainMember,
     listDomainMembers,
     activeDomainIdentities,
-    upsertGlobalCandidate,
-    getGlobalCandidate,
-    listGlobalCandidates,
-    setGlobalCandidateState,
-    recordCandidateObservation,
-    listCandidateObservations,
     enqueueProfileConfirmation,
     listProfileConfirmations,
     decideProfileConfirmation,

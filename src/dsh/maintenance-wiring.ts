@@ -46,7 +46,6 @@ const maintenanceTickers = new Map<string, () => void>()
 import type { MemoryWriter } from '../core/memory-write.ts'
 import type { ProfileWriter } from '../core/profile-write.ts'
 import { errText } from '../core/types.ts'
-import { autoStageGlobalCandidates, type AutoStageLlm } from '../core/global-autostage.ts'
 import { runSmartNoteTick } from './smart-notes.ts'
 import type { HistorianLlm } from './historian.ts'
 import type { MagicContextDshConfig } from './config.ts'

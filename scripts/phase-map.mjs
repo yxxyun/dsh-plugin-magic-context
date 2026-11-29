@@ -123,8 +123,6 @@ const PHASE_BASE = [
   'tests/compaction-conflict.spec.ts',
   'tests/compartments.spec.ts',
   'tests/config-schema.spec.ts',
-  'tests/global-autostage.spec.ts',
-  'tests/global-review.spec.ts',
   'tests/context-pressure.spec.ts',
   'tests/ctx-reduce-render.spec.ts',
   // The read-only dashboard (`/mc-dashboard`): the surface upstream ships as a
@@ -221,8 +219,6 @@ const PHASE_C = [
   // `approvalGate` as its only veto; the approval CARD is a fallback for
   // gate refusals, not the normal route).
   'tests/shareable-wiring.spec.ts',
-  'tests/org-domain.spec.ts',
-  'tests/domain-publish.spec.ts',
   'tests/machine-domain.spec.ts',
   // The machine domain switch has one reading (2026-11-12).
   'tests/machine-domain-config.spec.ts',
@@ -230,7 +226,6 @@ const PHASE_C = [
   'tests/live-flags.spec.ts',
   // "publishing is a copy, not a mirror": the audit of published domain rows
   // against the memories they were promoted from (2026-10-16).
-  'tests/domain-reconcile.spec.ts',
 ]
 
 /** Phase D: the operating loop — commands, telemetry, backfill, drill. */

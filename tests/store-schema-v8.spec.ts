@@ -134,32 +134,6 @@ describe('schema v8 migration', () => {
     expect(() => openStores(dir)).toThrow(StoreAheadOfAdapterError)
   })
 
-  it('carries the v9 candidate metadata through the store API', () => {
-    const store = openStore(tempDir())
-    const domainId = seedDomain(store, 'org', true)
-    const candidate = store.upsertGlobalCandidate(
-      {
-        domainId,
-        content: 'org-level rule',
-        normalizedHash: 'hash-v9',
-        firstIdentity: 'git:a',
-        category: 'CONSTRAINTS',
-        sourceMemoryId: 4242,
-      },
-      NOW,
-    )
-    expect(candidate.category).toBe('CONSTRAINTS')
-    expect(candidate.sourceMemoryId).toBe(4242)
-    // A later sighting that carries no metadata must not erase what is recorded.
-    store.upsertGlobalCandidate(
-      { domainId, content: 'org-level rule', normalizedHash: 'hash-v9', firstIdentity: 'git:b' },
-      NOW + 1,
-    )
-    const reread = store.listGlobalCandidates({ domainId })[0]!
-    expect(reread.category).toBe('CONSTRAINTS')
-    expect(reread.sourceMemoryId).toBe(4242)
-    store.close()
-  })
 })
 
 describe('schema v8 constraints', () => {
@@ -230,55 +204,6 @@ describe('domains', () => {
   })
 })
 
-describe('global candidates', () => {
-  it('folds one normalized hash into one candidate and derives recurrence from observations', () => {
-    const store = openStore(tempDir())
-    const org = seedDomain(store, 'org', true)
-
-    const first = store.upsertGlobalCandidate(
-      { domainId: org, content: 'DB access goes through the bastion', normalizedHash: 'h1', firstIdentity: 'git:a', sessionId: 's1' },
-      NOW,
-    )
-    expect(first.distinctIdentities).toBe(0)
-    store.recordCandidateObservation({ candidateId: first.id, identity: 'git:a', sessionId: 's1', compartmentStart: 1, compartmentEnd: 9 }, NOW)
-
-    const second = store.upsertGlobalCandidate(
-      { domainId: org, content: 'DB access goes through the bastion', normalizedHash: 'h1', firstIdentity: 'git:b', sessionId: 's2' },
-      NOW + 1,
-    )
-    expect(second.id).toBe(first.id)
-    store.recordCandidateObservation({ candidateId: first.id, identity: 'git:b', sessionId: 's2' }, NOW + 1)
-    // Same identity, same session again: weight grows, the DISTINCT count does not.
-    store.recordCandidateObservation({ candidateId: first.id, identity: 'git:a', sessionId: 's1' }, NOW + 2)
-
-    const row = store.getGlobalCandidate(first.id)!
-    expect(row.distinctIdentities).toBe(2)
-    expect(row.observationCount).toBe(3)
-    expect(store.listCandidateObservations(first.id).map(o => `${o.identity}/${o.observations}`)).toEqual(['git:a/2', 'git:b/1'])
-    expect(store.listGlobalCandidates({ domainId: org, state: 'pending' })).toHaveLength(1)
-
-    store.setGlobalCandidateState(first.id, 'rejected', NOW + 3)
-    expect(store.listGlobalCandidates({ state: 'pending' })).toEqual([])
-    expect(store.listGlobalCandidates({ state: 'rejected' })).toHaveLength(1)
-    store.close()
-  })
-
-  it('reopens an expired candidate when it is observed again', () => {
-    const store = openStore(tempDir())
-    const machine = seedDomain(store, 'machine', true)
-    const row = store.upsertGlobalCandidate(
-      { domainId: machine, content: 'uv is preferred', normalizedHash: 'h2', firstIdentity: 'git:a' },
-      NOW,
-    )
-    store.setGlobalCandidateState(row.id, 'expired', NOW + 1)
-    store.upsertGlobalCandidate(
-      { domainId: machine, content: 'uv is preferred', normalizedHash: 'h2', firstIdentity: 'git:a' },
-      NOW + 2,
-    )
-    expect(store.getGlobalCandidate(row.id)?.state).toBe('pending')
-    store.close()
-  })
-})
 
 describe('profile confirmations', () => {
   it('is idempotent per pending candidate and records the decision', () => {

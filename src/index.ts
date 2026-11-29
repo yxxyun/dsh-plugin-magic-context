@@ -76,9 +76,7 @@ import { registerCtxFlushCommand } from './dsh/flush-command.ts'
 import { registerCtxDreamCommand } from './dsh/dream-command.ts'
 import { registerCtxEmbedCommand } from './dsh/embed-command.ts'
 import { registerCtxWrapupCommand } from './dsh/wrapup.ts'
-import { registerCtxGlobalCommand, registerCtxProfileCommand } from './dsh/command-surface.ts'
-import { reviewGlobalCandidates, type GlobalReviewAsker } from './dsh/global-review.ts'
-import { promoteMemoryToCandidate } from './core/global-domains.ts'
+import { registerCtxProfileCommand } from './dsh/command-surface.ts'
 import { SearchHintTracker } from './dsh/search-hint.ts'
 import { registerMagicCompactionEngine, type EngineHandle } from './dsh/compaction-engine.ts'
 import { liveJournal } from './dsh/live-journal.ts'
@@ -969,23 +967,6 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
   })
 
   // ── Tools + command ────────────────────────────────────────────────────────
-  // Human approval for global-domain candidates (L1① second leg): the asker
-  // resolves the session's live root Agent and forwards the cards to the
-  // host's user-questions waterfall. Structural injection — the package is
-  // not a dependency; the asker stays undefined (fail-closed at call time)
-  // when the service is absent, e.g. headless.
-  let askGlobalReview: GlobalReviewAsker | undefined
-  ctx.inject(['userQuestions', 'agents'], (scope: unknown) => {
-    const { userQuestions, agents } = scope as {
-      userQuestions?: { ask(request: unknown): Promise<unknown> }
-      agents?: { get(id: string): unknown }
-    }
-    if (userQuestions === undefined || agents === undefined) return
-    askGlobalReview = async ({ questions, sessionId }) => {
-      const agent = sessionId === undefined ? undefined : agents.get(sessionId)
-      return userQuestions.ask({ questions, ...(agent === undefined ? {} : { agent }) })
-    }
-  })
   if (config.registerTools !== false) {
     // Constructor resolution: host-injected → dynamic import. The import is
     // the normal path (`@deepseek-ai/dsh-tools` is a hard dependency); when
@@ -1036,71 +1017,6 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
           activePolicy,
           defineTool,
           journal,
-          // L1① second leg: the review closure reads the asker binding lazily —
-          // the inject above may land after this registration runs.
-          reviewGlobal: exec => {
-            const ask = askGlobalReview
-            const pending = reviewGlobalCandidates({
-              store: stores,
-              ...(ask === undefined
-                ? {}
-                : { ask: ({ questions, sessionId }) => ask({ questions, sessionId }) }),
-              ...memoryWriter === undefined || memoryWriter.status.ok !== true ? {} : { publisher: memoryWriter },
-              ...journal === undefined ? {} : { journal },
-              // Default 50 = the auto-stage pool cap: one review_global call
-              // drains the whole pending queue through chained 5-question
-              // cards (2026-10-13). The old call-site pin of 5 sliced a batch
-              // into one card per invocation.
-              batchLimit: liveNumber(config.memory?.global?.review?.batchLimit, 50),
-              sessionId: exec?.agent?.session?.id,
-              now: () => Date.now(),
-            })
-            return pending.then(r => ({
-              outcome: `审批完成：批准 ${String(r.approved)} / 改判 ${String(r.reclassified)} / 拒绝 ${String(r.rejected)}`
-                + ` / 跳过 ${String(r.skipped)} / 失败 ${String(r.failed)}；剩余待审 ${String(r.remaining)}`,
-              detail: r.lines.length === 0 ? undefined : r.lines.join('\n'),
-            }))
-          },
-          // L1① second leg, instant path: promote enqueues ONE project memory
-          // into a global domain and raises its card at once (onlyCandidateId)
-          // — the human-judged lane without the recurrence gate. Same asker
-          // binding as reviewGlobal: the lazy read survives the inject landing
-          // after this registration.
-          promoteGlobal: (input, exec) => {
-            if (memoryRecall === undefined) {
-              return Promise.resolve({ outcome: '共享记忆库未接线，无法提升。' })
-            }
-            const domainId = input.domain === undefined || input.domain === '' || input.domain === 'org'
-              ? 'dir:global:org'
-              : input.domain === 'machine' ? 'dir:global:machine' : input.domain
-            const promoted = promoteMemoryToCandidate(stores, {
-              corpusDbPath: memoryRecall.dbPath,
-              memoryId: input.memoryId,
-              domainId,
-              now: Date.now(),
-            })
-            if (!promoted.ok) {
-              return Promise.resolve({ outcome: `提升失败：${promoted.error}` })
-            }
-            const ask = askGlobalReview
-            const review = reviewGlobalCandidates({
-              store: stores,
-              ...(ask === undefined
-                ? {}
-                : { ask: ({ questions, sessionId }) => ask({ questions, sessionId }) }),
-              ...memoryWriter === undefined || memoryWriter.status.ok !== true ? {} : { publisher: memoryWriter },
-              ...journal === undefined ? {} : { journal },
-              sessionId: exec?.agent?.session?.id,
-              now: () => Date.now(),
-              onlyCandidateId: promoted.candidate.id,
-            })
-            return review.then(r => ({
-              outcome: `候选 #${String(promoted.candidate.id)} 已入池（${domainId}），审批卡已弹出：`
-                + `批准 ${String(r.approved)} / 改判 ${String(r.reclassified)} / 拒绝 ${String(r.rejected)}`
-                + ` / 跳过 ${String(r.skipped)} / 失败 ${String(r.failed)}`,
-              detail: r.lines.length === 0 ? undefined : r.lines.join('\n'),
-            }))
-          },
         })
       if (memoryRegistration !== undefined) {
         registrar.register(defineCtxMemoryTool(memoryRegistration))
@@ -1196,14 +1112,6 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
       // the command surface. Without the writer the command says so instead of
       // reporting a retirement that never happened.
       ...profileWriter === undefined || profileWriter.status.ok !== true ? {} : { profileWriter },
-    })
-    registerCtxGlobalCommand(ctx, {
-      stores,
-      ...memoryRecall === undefined ? {} : { corpusDbPath: memoryRecall.dbPath },
-      // WP9: approving a candidate publishes it. Without the writer there is no
-      // way to make it visible, and the command says so rather than marking a
-      // candidate approved that nobody can see.
-      ...memoryWriter === undefined || memoryWriter.status.ok !== true ? {} : { publisher: memoryWriter },
     })
     ctx.logger.info('magic-context dsh adapter: /ctx-profile and /ctx-global registered')
     // `/ctx-wrapup` deliberately sits OUTSIDE the `registerCompactionEngine`
