@@ -285,15 +285,24 @@ export async function runToolLoop(request: ToolLoopRequest): Promise<ToolLoopOut
         // the provider as `undefined` and the turn is rejected for answering a
         // tool_use that has no result.
         toolCallId: call.id,
+        // `source` is part of the same host shape (`dsh-llm/lib/index.js:102`), and it is
+        // what marks the message as a tool result rather than a stray user turn.
+        source: { kind: 'tool', callId: call.id },
         ...outcome?.isError === true || outcome === undefined ? { isError: true } : {},
+        // TEXT blocks, not a `tool-result` block.
+        //
+        // Measured 2026-11-30 01:31: after two successful tool calls the next step ended
+        // `finish=error` — the provider rejected the follow-up request. The serializer
+        // accepts only `text` and `image` inside a user/tool-result message
+        // (`dsh-llm-deepseek/lib/index.js`: `unsupported('user/tool-result content …')`),
+        // so a `{type:'tool-result'}` block is refused by the request builder, and the
+        // refusal surfaces as an empty step with an `error` finish reason rather than as
+        // a message.
         content: [{
-          type: 'tool-result',
-          id: call.id,
-          name: call.name,
+          type: 'text',
           text: outcome === undefined
             ? `tool '${call.name}' produced no result`
             : outcome.text,
-          ...outcome?.isError === true || outcome === undefined ? { isError: true } : {},
         }],
       })
     }

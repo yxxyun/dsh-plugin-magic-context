@@ -95,9 +95,12 @@ describe('runToolLoop', () => {
     expect(second[1]!.role).toBe('assistant')
     expect(second[1]!.content.map(block => block.type)).toEqual(['text', 'tool-call'])
     expect(second[2]!.role).toBe('tool')
-    expect(second[2]!.content[0]).toMatchObject({
-      type: 'tool-result', id: 'c1', name: 'read', text: 'export const x = 1',
-    })
+    // TEXT blocks, not a `tool-result` block. Measured 2026-11-30 01:31: with a
+    // `tool-result` block the follow-up request was rejected and the step ended
+    // `finish=error` — the serializer accepts only `text`/`image` inside a tool message.
+    expect(second[2]!.content[0]).toMatchObject({ type: 'text', text: 'export const x = 1' })
+    expect(second[2]!.toolCallId).toBe('c1')
+    expect(second[2]!.source).toEqual({ kind: 'tool', callId: 'c1' })
   })
 
   it('reports a tool that produced no outcome instead of dropping the id', async () => {
@@ -112,8 +115,10 @@ describe('runToolLoop', () => {
     })
     expect(out.calls).toEqual([{ name: 'read', isError: false }, { name: 'read', isError: true }])
     const answers = llm.seen[1]!.filter(message => message.role === 'tool')
-    expect(answers.map(message => message.content[0]!.type)).toEqual(['tool-result', 'tool-result'])
-    expect(answers[1]!.content[0]!.isError).toBe(true)
+    expect(answers.map(message => message.content[0]!.type)).toEqual(['text', 'text'])
+    // The failure flag and the ids stay on the message, where the adapter reads them.
+    expect(answers[1]!.isError).toBe(true)
+    expect(answers.map(message => message.toolCallId)).toEqual(['c1', 'c2'])
   })
 
   it('stops at the step ceiling and says so', async () => {

@@ -90,6 +90,14 @@ export interface LlmSeamMessage {
    * provider then rejects a conversation whose tool_use has no matching result.
    */
   readonly toolCallId?: string
+  /**
+   * `tool` messages only: what produced this result.
+   *
+   * `createToolResultMessage` sets `source: { kind: 'tool', callId }`
+   * (`dsh-llm/lib/index.js:102`); it is what marks the message as a tool result rather
+   * than a stray user turn in the request the adapter builds.
+   */
+  readonly source?: { readonly kind: 'tool'; readonly callId: string }
   /** `tool` messages only: whether the call failed, on the message like the id. */
   readonly isError?: boolean
 }
