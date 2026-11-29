@@ -78,6 +78,10 @@ const PHASE_BASE = [
   // Cue grammar and its three quiet failure modes: over-budget, stale hash,
   // truncated manifest.
   'tests/compress-cues.spec.ts',
+  // The cue prompt's load-bearing lines. Prompt text had no test protection here
+  // (#2297: deleting four guidance lines left the suite green), and the budget
+  // sentence is exactly what a refactor drops while still compiling.
+  'tests/compress-cues-prompt.spec.ts',
   // Where the mural block sits in m[0]: after project-memory, its own block, and
   // never in m[1].
   'tests/mural-block.spec.ts',

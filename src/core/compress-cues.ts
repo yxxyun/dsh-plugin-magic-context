@@ -99,7 +99,15 @@ export const COMPRESS_CUES_PROMPT_HEAD = [
   '### Cue grammar',
   '- A cue is mnemonic shorthand, not prose. Prefer one to three distinctive tokens plus a relation. Symbols → ← ⊘ ∵ ≺ ≻ ∅ ∀ are allowed when shorter than words.',
   '- Preserve exact identifiers, paths, commands, flags, versions, filenames, hashes, and code tokens VERBATIM. These are the anchor — never abbreviate or paraphrase them.',
-  '- Per-cue hard budget is shown beside each memory. Exceeding it makes the cue unusable, so compress harder rather than overrun.',
+  // The number is stated here, not only on each pool line.
+  //
+  // Upstream puts it in this sentence (`compress-cues-prompt.ts:47`): "hard budget
+  // (in characters): 90 when importance >= 70, else 50". Our version said only that
+  // the budget was "shown beside each memory", and measured 2026-11-29 the model
+  // overran all thirty cues in one run and then produced no manifest at all in the
+  // next — a rule the model has to infer from a per-line annotation is a rule it
+  // can miss.
+  `- Per-cue hard budget (in characters): ${String(CUE_BUDGET_HIGH)} when importance >= 70, else ${String(CUE_BUDGET_LOW)}. Exceeding the budget makes the cue unusable, so compress harder rather than overrun.`,
   '- Never put a source memory id (e.g. #7863) in a cue.',
   '- XML-escape &, <, >, and quotes in cue text (&amp; &lt; &gt; &quot;).',
   '- A PROHIBITION marks the excluded thing as ⊘thing followed IMMEDIATELY by a terse parenthesised mechanism, e.g. ⊘cache write (ABI break). Keep parentheses balanced. Positive facts must be phrased WITHOUT trigger words (must not / never / without / instead of / exclude).',
