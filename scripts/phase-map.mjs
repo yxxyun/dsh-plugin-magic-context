@@ -100,6 +100,9 @@ const PHASE_BASE = [
   // The field-by-field render input in the management pass: every field not listed
   // there is dropped, which is how 30 computed cues reached the renderer as nothing.
   'tests/management-pass-mural.spec.ts',
+  // Source-level guard: the field-by-field render input must cover the renderer's
+  // declared inputs. Mutation-tested — deleting the muralCues spread turns it red.
+  'tests/render-input-fields.spec.ts',
   // The historian's <primer_candidates> lane: the only reader that sees a whole
   // episode, and the reason every live candidate had a unique question.
   'tests/historian-primer-candidates.spec.ts',
