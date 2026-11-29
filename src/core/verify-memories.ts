@@ -763,9 +763,21 @@ export async function runVerifyTick(deps: VerifyDeps): Promise<VerifyOutcome> {
 
   const verdicts = parseVerdicts(call.text)
   if (verdicts.length === 0) {
+    // Record WHAT came back, not just that parsing failed.
+    //
+    // `manifest unparsable` covers at least three different causes and they need
+    // different fixes: an empty answer (the provider sent no text-delta), prose
+    // with no JSON (the prompt lost the format instruction), or JSON that still
+    // will not parse (an escaping or truncation problem the repair did not reach).
+    // Without the text, every one of them looks the same in the journal — which is
+    // how three runs on three projects could fail while `tokensUsed` reported 0.
     deps.journal.warn('dream-verify', 'verify: manifest unparsable, nothing applied', {
       candidates: citing.length,
       tokensUsed: call.tokensUsed,
+      answerChars: call.text.length,
+      answerHead: call.text.slice(0, 240),
+      hasBrace: call.text.includes('{'),
+      parseDetail: verdicts.length === 0 && call.text.length === 0 ? 'empty-answer' : 'no-verdicts',
     })
     return {
       ...base,
