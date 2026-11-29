@@ -51,6 +51,9 @@ const PHASE_BASE = [
   // Ids the model was given and never answered: a half-answered run must not look
   // like a quiet one.
   'tests/verify-unanswered.spec.ts',
+  // Calibration anchors: what "importance 75" means in THIS project, and never the
+  // row currently being re-scored.
+  'tests/classify-anchors.spec.ts',
   // The memory→files side table: the difference between "mapped as
   // file-independent" and "never mapped", and the incremental question.
   'tests/memory-mapping.spec.ts',

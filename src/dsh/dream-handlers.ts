@@ -407,6 +407,14 @@ export function buildClassifyHandler(deps: DreamHandlerDeps): DreamTaskHandler {
       return skip('no llm route is known yet (no conversation has run in this process)', PRECONDITION_RETRY_MS)
     }
     const cfg = classify.config?.()
+    // Already-scored rows, for calibration. Read from the same pool the task
+    // draws its batch from, so the examples are the distribution the scores have
+    // actually settled into rather than a snapshot from another era.
+    const scoredRows = classify.writer === undefined
+      ? undefined
+      : classify.writer.listMemories(context.projectPath, { now: context.now, limit: 200 })
+        .filter(row => typeof row.importance === 'number' && row.importance > 0)
+        .map(row => ({ id: row.id, content: row.content, importance: row.importance as number }))
     const outcome = await runClassifyTick({
       writer: classify.writer,
       identity: context.projectPath,
@@ -419,6 +427,10 @@ export function buildClassifyHandler(deps: DreamHandlerDeps): DreamTaskHandler {
       ...(cfg?.classifyBatchSize ?? classify.batchSize) === undefined
         ? {}
         : { batchSize: (cfg?.classifyBatchSize ?? classify.batchSize) as number },
+      // Calibration examples: this project's own already-scored rows. Reading them
+      // from the same store the run writes to means the anchors always reflect the
+      // distribution the scores have actually settled into, not a snapshot.
+      ...scoredRows === undefined ? {} : { anchorPool: scoredRows },
     })
     const summary = outcome.reason === undefined
       ? `scored ${String(outcome.scored)} of ${String(outcome.scanned)} (${String(outcome.stale)} stale)`

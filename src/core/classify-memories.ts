@@ -86,6 +86,13 @@ export interface ClassifyDeps {
   readonly batchSize?: number
   /** Wall-clock budget for the call. */
   readonly timeoutMs?: number
+  /**
+   * Already-scored rows this project holds, for calibration.
+   *
+   * Optional: a project with no scored rows yet has nothing to calibrate against,
+   * and the prompt then falls back to the abstract bands.
+   */
+  readonly anchorPool?: readonly { readonly id: number; readonly content: string; readonly importance: number }[]
 }
 
 export interface ClassifyOutcome {
@@ -127,6 +134,9 @@ const SCAN_MULTIPLIER = 8
  * words forcing spread, and names the one hard floor that must not be smoothed
  * away.
  */
+/** How many scored rows to show as calibration. Upstream keeps this small. */
+const ANCHOR_COUNT = 6
+
 const CLASSIFY_INSTRUCTION = [
   'You are ranking project memories for a coding agent. Each memory is a durable fact the agent may need later.',
   'Assign each one an "importance" score from 1 to 100. The score decides what stays in context when the memory block is over budget, so it is only useful if it DISCRIMINATES.',
@@ -344,7 +354,25 @@ export async function runClassifyTick(deps: ClassifyDeps): Promise<ClassifyOutco
   }
   const candidates = window.slice(0, deps.batchSize ?? DEFAULT_BATCH)
 
+  // Calibration examples drawn from this project's own scored rows.
+  //
+  // Upstream adds this for exactly the reason the band guidance alone cannot
+  // solve (classify-prompt.ts:31): the bands are abstract, so "is this
+  // load-bearing?" gets answered against a generic notion of importance. A
+  // concrete row at importance 75 from THIS project shows what 75 looks like here
+  // — and a deployment project's 75 is not a plugin repository's 75.
+  //
+  // Excluded from the batch on purpose: an anchor that is also being re-scored
+  // would show the model its own previous answer for a row it is asked to judge.
+  const candidateIds = new Set(candidates.map(row => row.id))
+  const anchors = (deps.anchorPool ?? [])
+    .filter(row => !candidateIds.has(row.id) && typeof row.importance === 'number' && row.importance > 0)
+    .slice(0, ANCHOR_COUNT)
+
   const prompt = CLASSIFY_INSTRUCTION
+    + (anchors.length === 0 ? '' : `\n\n### Calibration — how scores look in THIS project
+${anchors.map(row => `[${String(row.importance)}] ${row.content.slice(0, 160)}`).join('\n')}
+Use these as the reference for what each band means here, not the general description above.`)
     + '\n\nProject identity: ' + identity
     + `\nMemories (${String(candidates.length)}):\n`
     + candidates.map(renderRow).join('\n')
