@@ -73,6 +73,9 @@ const PHASE_BASE = [
   // An existing corpus must still receive new tables: the DDL only describes a
   // fresh one, and forgetting the migration is silent.
   'tests/corpus-migration.spec.ts',
+  // Resolving a cited shorthand: exactly one match or nothing, and never a guess
+  // from the working tree.
+  'tests/repo-files.spec.ts',
   'tests/protected-tail.spec.ts',
   'tests/historian-failure.spec.ts',
   'tests/user-facing-codes.spec.ts',

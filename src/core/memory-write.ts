@@ -534,6 +534,17 @@ export interface MemoryWriter {
     now: number
     origin?: 'mapper' | 'host'
   }): number
+  /**
+   * Forget every mapping for this project, so the next mapper pass rewrites them.
+   *
+   * Needed because the mapper is idempotent by design — it only considers rows
+   * with NO mapping row — which also means a mapping written by an earlier, worse
+   * resolver is never revisited. Measured 2026-11-29: 145 of 390 rows in one
+   * project carried bare filenames (`stores.ts`) written before the resolver
+   * existed; without this they would keep pointing the gate at paths that do not
+   * exist, and every one of those rows would be re-verified forever.
+   */
+  clearMemoryMappings(identity: string): number
   /** Mark every mapped file of one memory as checked at `now`. */
   recordMemoryVerification(input: { identity: string; memoryId: number; now: number }): number
   /**
@@ -1035,6 +1046,7 @@ export function openMemoryWriter(options: MemoryWriterOptions): MemoryWriter {
       setMuralCue: () => undefined,
       recordCueRejection: () => undefined,
       recordMemoryMapping: () => 0,
+      clearMemoryMappings: () => 0,
       recordMemoryVerification: () => 0,
       memoryFileMappings: () => new Map<number, readonly string[]>(),
       unmappedMemoryIds: () => [],
@@ -2116,6 +2128,25 @@ export function openMemoryWriter(options: MemoryWriterOptions): MemoryWriter {
           return rows.length
         } catch (error) {
           options.logger.warn(`magic-context memory: recordMemoryMapping failed: ${errText(error)}`)
+          return 0
+        }
+      },
+      /**
+       * Drop every mapping row of this project.
+       *
+       * A deliberate, whole-project reset rather than a per-row flag: a mapping
+       * written by an earlier resolver has no marker saying it is suspect, so the
+       * only honest way to use a better resolver is to redo the work.
+       */
+      clearMemoryMappings: (identity) => {
+        if (!tables.has('memory_verifications')) return 0
+        try {
+          const result = db.prepare(
+            'DELETE FROM memory_verifications WHERE memory_id IN (SELECT id FROM memories WHERE project_path = ?)',
+          ).run(identity)
+          return Number(result.changes)
+        } catch (error) {
+          options.logger.warn(`magic-context memory: clearMemoryMappings failed: ${errText(error)}`)
           return 0
         }
       },

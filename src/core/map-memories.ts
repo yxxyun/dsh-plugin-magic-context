@@ -40,6 +40,22 @@ export interface MapMemoriesDeps {
   readonly now?: () => number
   /** How many memories to map per run. */
   readonly batchSize?: number
+  /**
+   * Where the code lives, so cited shorthands can be resolved to real paths.
+   *
+   * Without it a memory that says `stores.ts` is mapped to `stores.ts`, the gate
+   * cannot find that next to the repository root, and the memory is re-verified
+   * forever — the exact cost the mapping exists to remove. With it the mapping
+   * records `src/core/stores.ts` and `git log` can answer.
+   */
+  readonly projectRoot?: string
+  /**
+   * Turns a cited path into a repository path.
+   *
+   * Injected so the resolver (one `git ls-files` per run) is built by the caller
+   * and shared, and so a test can answer without a repository.
+   */
+  readonly resolvePath?: (cited: string) => string | undefined
 }
 
 export interface MapMemoriesOutcome {
@@ -53,6 +69,14 @@ export interface MapMemoriesOutcome {
   readonly independent: number
   /** File references written across all mapped rows. */
   readonly files: number
+  /**
+   * Cited paths that could not be resolved to a tracked file.
+   *
+   * Reported, never stored: a shorthand the repository cannot match is not a
+   * file reference, and storing it as written would make the gate treat the
+   * memory as permanently stale.
+   */
+  readonly unresolved: number
   readonly reason?: 'writer-unavailable' | 'read-only' | 'empty-pool'
 }
 
@@ -97,7 +121,7 @@ export async function runMapMemoriesTick(deps: MapMemoriesDeps): Promise<MapMemo
   const now = (deps.now ?? Date.now)()
   const writer = deps.writer
   const identity = deps.identity
-  const base = { pool: 0, scanned: 0, mapped: 0, independent: 0, files: 0 }
+  const base = { pool: 0, scanned: 0, mapped: 0, independent: 0, files: 0, unresolved: 0 }
   if (writer === undefined || identity === undefined || identity.length === 0) {
     return { ...base, reason: 'writer-unavailable' }
   }
@@ -121,11 +145,29 @@ export async function runMapMemoriesTick(deps: MapMemoriesDeps): Promise<MapMemo
   let mapped = 0
   let independent = 0
   let files = 0
+  let unresolved = 0
   for (const row of batch) {
     // A path that appears twice in one memory is one mapping, not two.
-    const paths = [...new Set(extractFileReferences(row.content).map(reference => mappingPath(reference.raw)))]
+    const cited = [...new Set(extractFileReferences(row.content).map(reference => mappingPath(reference.raw)))]
       .filter(path => path.length > 0)
       .sort()
+    // Resolve before writing. A shorthand that cannot be resolved is DROPPED
+    // rather than stored as written: storing it would put a path in the table
+    // that no git query can ever match, and the gate would then treat the memory
+    // as permanently stale — re-reading a file that was never at that path.
+    const paths: string[] = []
+    for (const path of cited) {
+      if (deps.resolvePath === undefined) {
+        paths.push(path)
+        continue
+      }
+      const resolved = deps.resolvePath(path)
+      if (resolved === undefined) {
+        unresolved += 1
+        continue
+      }
+      paths.push(resolved)
+    }
     const written = writer.recordMemoryMapping({
       identity,
       memoryId: row.id,
@@ -143,8 +185,9 @@ export async function runMapMemoriesTick(deps: MapMemoriesDeps): Promise<MapMemo
   deps.journal?.info(
     'dream-map-memories',
     `map-memories: mapped ${String(mapped)} (${String(independent)} file-independent), `
-      + `${String(files)} file references, ${String(batch.length)} of ${String(pool.length)} examined`,
-    { pool: pool.length, scanned: batch.length, mapped, independent, files },
+      + `${String(files)} file references, ${String(unresolved)} cited paths unresolved, `
+      + `${String(batch.length)} of ${String(pool.length)} examined`,
+    { pool: pool.length, scanned: batch.length, mapped, independent, files, unresolved },
   )
-  return { pool: pool.length, scanned: batch.length, mapped, independent, files }
+  return { pool: pool.length, scanned: batch.length, mapped, independent, files, unresolved }
 }

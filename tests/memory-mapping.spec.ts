@@ -108,4 +108,42 @@ describe('memory_verifications mapping', () => {
       expect(writer.memoriesTouchedBy(ID, ['lib/x.ts']).sort()).toEqual([first, second].sort())
     } finally { done() }
   })
+
+  it('can forget every mapping so a better resolver can redo the work', () => {
+    const { writer, done } = corpus()
+    try {
+      const id = seed(writer, ID, 'wrote stores.ts, meaning src/core/stores.ts')
+      writer.recordMemoryMapping({ identity: ID, memoryId: id, files: ['stores.ts'], now: 1_000 })
+      expect(writer.memoryFileMappings(ID, [id]).get(id)).toEqual(['stores.ts'])
+
+      // The mapper is idempotent — it only considers rows with NO mapping row —
+      // which also means a mapping written by an earlier, worse resolver is never
+      // revisited. Measured 2026-11-29: 145 of 390 rows in one project held bare
+      // filenames written before the resolver existed.
+      expect(writer.clearMemoryMappings(ID)).toBe(1)
+      expect(writer.memoryFileMappings(ID, [id]).has(id)).toBe(false)
+      // And the row is back in the mapper's queue.
+      expect(writer.unmappedMemoryIds(ID, [id])).toEqual([id])
+
+      writer.recordMemoryMapping({ identity: ID, memoryId: id, files: ['src/core/stores.ts'], now: 2_000 })
+      expect(writer.memoryFileMappings(ID, [id]).get(id)).toEqual(['src/core/stores.ts'])
+    } finally { done() }
+  })
+
+  it('leaves other projects alone when clearing', () => {
+    const { writer, done } = corpus()
+    try {
+      const mine = seed(writer, ID, 'mine')
+      const other = writer.writeMemory({
+        identity: 'git:other', category: 'CONSTRAINTS', content: 'theirs', sessionId: 's',
+      }) as { id: number }
+      writer.recordMemoryMapping({ identity: ID, memoryId: mine, files: ['a.ts'], now: 1_000 })
+      writer.recordMemoryMapping({ identity: 'git:other', memoryId: other.id, files: ['b.ts'], now: 1_000 })
+
+      writer.clearMemoryMappings(ID)
+      // A whole-project reset must not reach across projects: another project's
+      // mappings are the product of ITS resolver and its own file tree.
+      expect(writer.memoryFileMappings('git:other', [other.id]).get(other.id)).toEqual(['b.ts'])
+    } finally { done() }
+  })
 })

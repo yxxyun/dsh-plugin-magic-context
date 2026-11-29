@@ -27,6 +27,7 @@ import { runClassifyTick, type ClassifyLlm } from '../core/classify-memories.ts'
 import { runVerifyTick, type VerifyLlm } from '../core/verify-memories.ts'
 import type { ToolLoopTools } from '../core/tool-loop.ts'
 import { runMapMemoriesTick } from '../core/map-memories.ts'
+import { openRepoFileIndex } from '../core/repo-files.ts'
 import { runCompressCuesTick, type CompressCuesLlm } from '../core/compress-cues.ts'
 import { runRefreshPrimersTick, type RefreshPrimersLlm } from '../core/refresh-primers.ts'
 import { runMaintainDocsTick, type MaintainDocsLlm } from '../core/maintain-docs.ts'
@@ -762,9 +763,18 @@ export function buildMapMemoriesHandler(deps: DreamHandlerDeps): DreamTaskHandle
     if (seam === undefined || seam.memoryWriter === undefined) {
       return { status: 'skipped', summary: 'no memory corpus in this build' }
     }
+    // Resolve cited shorthands against the repository's tracked files.
+    //
+    // Without this a memory saying `stores.ts` is mapped to `stores.ts`, the gate
+    // looks for that next to the root, does not find it, and re-verifies forever
+    // — the exact cost the mapping exists to remove. The index is one
+    // `git ls-files`, so it is built per run and shared by every row.
+    const root = seam.projectRootOf?.(context.projectPath)
+    const index = root === undefined ? undefined : await openRepoFileIndex(root)
     const outcome = await runMapMemoriesTick({
       writer: seam.memoryWriter,
       identity: context.projectPath,
+      ...index === undefined ? {} : { resolvePath: (cited: string) => index.resolve(cited) },
       ...seam.journal === undefined ? {} : { journal: seam.journal },
       now: () => context.now,
     })
