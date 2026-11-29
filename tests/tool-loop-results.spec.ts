@@ -89,7 +89,7 @@ describe('what the tools returned', () => {
     })
     // 0 chars with isError false is a real state: the tool ran and found nothing. It
     // must not be folded into the error count, or a healthy lane looks broken.
-    expect(outcome.results[0]).toEqual({ name: 'read', chars: 0, isError: false })
+    expect(outcome.results[0]).toEqual({ name: 'read', chars: 0, isError: false, head: '' })
   })
 
   it('carries the host error flag through', async () => {
@@ -101,7 +101,7 @@ describe('what the tools returned', () => {
       messages: [userMessage('go')],
       maxTokens: 1_000,
     })
-    expect(outcome.results[0]).toEqual({ name: 'read', chars: 'no such file'.length, isError: true })
+    expect(outcome.results[0]).toEqual({ name: 'read', chars: 'no such file'.length, isError: true, head: 'no such file' })
   })
 
   it('reports a call that produced no outcome at all', async () => {
@@ -115,7 +115,8 @@ describe('what the tools returned', () => {
       messages: [userMessage('go')],
       maxTokens: 1_000,
     })
-    expect(outcome.results[0]).toEqual({ name: 'read', chars: 0, isError: true })
+    // No outcome at all: no text, so no head either.
+    expect(outcome.results[0]).toEqual({ name: 'read', chars: 0, isError: true, head: '' })
   })
 
   it('is empty when the model never asked for a tool', async () => {
@@ -144,6 +145,6 @@ describe('what the tools returned', () => {
     expect(calls()).toBe(2)
     // The loop did its job; the ANSWER is empty, and the evidence it had is on record.
     expect(outcome.text).toBe('')
-    expect(outcome.results).toEqual([{ name: 'read', chars: 'export const x = 1'.length, isError: false }])
+    expect(outcome.results).toEqual([{ name: 'read', chars: 'export const x = 1'.length, isError: false, head: 'export const x = 1' }])
   })
 })

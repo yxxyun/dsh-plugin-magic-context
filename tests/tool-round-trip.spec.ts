@@ -91,7 +91,7 @@ describe('a dream tool round trip', () => {
     expect(outcome.text).toBe('{"verdicts":[{"id":1,"verdict":"verified"}]}')
     // Length taken from the literal, never counted by hand — two previous tests in this
     // repo failed on a hand-count that was off by one.
-    expect(outcome.results).toEqual([{ name: 'read', chars: fileText.length, isError: false }])
+    expect(outcome.results).toEqual([{ name: 'read', chars: fileText.length, isError: false, head: fileText }])
   })
 
   it('lets the model see a real error and still answer', async () => {
@@ -109,7 +109,7 @@ describe('a dream tool round trip', () => {
     const outcome = await runToolLoop({
       llm, tools, route: ROUTE, messages: [userMessage('go')], maxTokens: 2_000,
     })
-    expect(outcome.results).toEqual([{ name: 'read', chars: missing.length, isError: true }])
+    expect(outcome.results).toEqual([{ name: 'read', chars: missing.length, isError: true, head: missing }])
     expect(outcome.text).toContain('skipped')
   })
 
@@ -167,6 +167,6 @@ describe('a dream tool round trip', () => {
       llm, tools, route: ROUTE, messages: [userMessage('go')], maxTokens: 2_000,
     })
     expect(outcome.text).toBe('')
-    expect(outcome.results).toEqual([{ name: 'read', chars: 512, isError: false }])
+    expect(outcome.results).toEqual([{ name: 'read', chars: 512, isError: false, head: 'x'.repeat(120) }])
   })
 })

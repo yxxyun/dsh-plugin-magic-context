@@ -119,7 +119,20 @@ export interface ToolLoopRequest {
      * model gave up after reading them" — those need different fixes, and this field
      * is what separates them.
      */
-    readonly results: readonly { readonly name: string; readonly chars: number; readonly isError: boolean }[]
+    readonly results: readonly {
+      readonly name: string
+      readonly chars: number
+      readonly isError: boolean
+      /**
+       * The first 120 characters of what came back.
+       *
+       * Length alone stopped being enough: measured 2026-11-29 22:35 the failing calls
+       * reported 26 and 30 characters, which matched none of the messages this code can
+       * produce, and diagnosing it by arithmetic is not a method. The text says what the
+       * host said.
+       */
+      readonly head?: string
+    }[]
   }) => void
   readonly signal?: AbortSignal
 }
@@ -139,7 +152,13 @@ export interface ToolLoopOutcome {
    * loop made 2 calls and the model then ended the turn with no text; the journal could
    * not tell "the tools returned nothing" from "the model gave up after reading them".
    */
-  readonly results: readonly { readonly name: string; readonly chars: number; readonly isError: boolean }[]
+  readonly results: readonly {
+    readonly name: string
+    readonly chars: number
+    readonly isError: boolean
+    /** First 120 characters of the answer, so the journal can show the host's own words. */
+    readonly head?: string
+  }[]
   /** True when `maxSteps` stopped the loop while the model still wanted tools. */
   readonly truncated: boolean
 }
@@ -161,7 +180,7 @@ export async function runToolLoop(request: ToolLoopRequest): Promise<ToolLoopOut
   const messages: LlmSeamMessage[] = [...request.messages]
   const steps: string[] = []
   const calls: Array<{ name: string; isError: boolean }> = []
-  const toolResults: Array<{ name: string; chars: number; isError: boolean }> = []
+  const toolResults: Array<{ name: string; chars: number; isError: boolean; head?: string }> = []
   const signal = request.signal ?? new AbortController().signal
 
   for (let step = 0; step < maxSteps; step += 1) {
@@ -233,6 +252,7 @@ export async function runToolLoop(request: ToolLoopRequest): Promise<ToolLoopOut
         name: call.name,
         chars: outcome?.text.length ?? 0,
         isError: outcome?.isError === true || outcome === undefined,
+        head: (outcome?.text ?? '').slice(0, 120),
       })
       messages.push({
         role: 'tool',
