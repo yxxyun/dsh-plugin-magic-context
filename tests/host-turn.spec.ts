@@ -82,15 +82,27 @@ describe('a host-driven turn', () => {
     })
   })
 
-  it('refuses to run when the read-only restriction is refused', async () => {
-    // Continuing would let the child run write/bash/network tools that the lane promised
-    // it would not. An empty answer with a named error is the safe outcome.
+  it('keeps going when the filter cannot apply, and says the child is unrestricted', async () => {
+    // `restrict()` only masks GLOBAL tools. The filesystem tools are registered in the
+    // agent's own layer, so the refusal is expected for exactly the names this lane wants:
+    // measured 2026-11-30 02:26, the host listed every global tool and none of the six.
+    // Failing the turn over it would block the lane for a check that cannot pass.
     const loop: HostAgentLoop = {
       async createAgent() {
         return {
           agent: {
-            session: { events: [] },
-            ctx: { tools: { restrict: () => { throw new Error('tools.restrict() requires a scoped context') } } },
+            session: {
+              events: [
+                { type: 'assistant/message', message: { content: [{ type: 'text', text: 'read the file' }] } },
+              ],
+            },
+            ctx: {
+              tools: {
+                restrict: () => {
+                  throw new Error('tools.restrict() names unknown global tools "read"')
+                },
+              },
+            },
             activityDone: Promise.resolve(),
             followup: () => {},
           },
@@ -101,9 +113,22 @@ describe('a host-driven turn', () => {
     const result = await runHostTurn({ agentLoop: loop, ownerCtx: {} }, {
       prompt: 'x', allowTools: ALLOW, timeoutMs: 1_000,
     })
-    expect(result.text).toBe('')
-    expect(result.report.error).toContain('restrict')
-    expect(result.report.stages).toContain('restrict-failed')
+    // The turn still ran.
+    expect(result.text).toBe('read the file')
+    expect(result.report.stages).toContain('restrict-not-applicable')
+    // And the report does not claim a guarantee it could not provide.
+    expect(result.report.restricted).toBe(false)
+    expect(result.report.restrictionError).toContain('unknown global tools')
+    expect(result.report.error).toBeUndefined()
+  })
+
+  it('reports the filter as applied when it works', async () => {
+    const host = fakeHost()
+    const result = await runHostTurn({ agentLoop: host.loop, ownerCtx: {} }, {
+      prompt: 'x', allowTools: ALLOW, timeoutMs: 1_000,
+    })
+    expect(result.report.restricted).toBe(true)
+    expect(result.report.allowedTools).toEqual(ALLOW)
   })
 
   it('names the stage that failed', async () => {

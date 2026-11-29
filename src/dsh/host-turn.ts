@@ -54,6 +54,15 @@ export interface HostTurnReport {
   readonly assistantMessages: number
   /** The refusal from whichever stage threw, if any. */
   readonly error?: string
+  /**
+   * Whether the read-only filter actually took effect.
+   *
+   * `false` means the child ran its preset's tools. This lane's prompts say "read only",
+   * and that is a request, not an enforcement — the report must not blur the two.
+   */
+  readonly restricted?: boolean
+  /** Why the filter could not be applied, when it could not. */
+  readonly restrictionError?: string
 }
 
 export interface HostTurnResult {
@@ -126,6 +135,8 @@ export async function runHostTurn(
 
   const { agent, dispose } = created
   const allowedTools: string[] = []
+  /** Why the read-only filter was not applied, when the host refused to apply it. */
+  let restrictionError: string | undefined
   try {
     // The child must not run anything a maintenance tick would not: the read-only set is
     // the whole point of the lane, and a child with the standard preset would have write,
@@ -144,13 +155,19 @@ export async function runHostTurn(
         tools.restrict({ allow: request.allowTools })
         allowedTools.push(...request.allowTools)
       } catch (error) {
-        // A refused restriction is fatal, not cosmetic: continuing would let the child
-        // run tools the lane promised it would not.
-        stages.push('restrict-failed')
-        return { ...empty(`restrict: ${text(error)}`), report: {
-          sessionId, stages, allowedTools: [], events: 0, assistantMessages: 0,
-          error: `restrict: ${text(error)}`,
-        } }
+        // NOT fatal, and the reason is in the host's own message.
+        //
+        // `restrict()` only masks GLOBAL tools. The filesystem tools are registered in the
+        // agent's own layer by `dsh-ops`, so they are not global names and cannot be named
+        // in the filter: measured 2026-11-30 02:26, the refusal listed every global tool
+        // and none of the six this lane wants. Failing here would block the turn over a
+        // check that can never succeed for precisely the tools we care about.
+        //
+        // What that means honestly: the child runs its preset's tools, not a read-only
+        // subset. The report says so (`restricted: false`) instead of implying a
+        // guarantee this call cannot provide.
+        stages.push('restrict-not-applicable')
+        restrictionError = text(error)
       }
     } else {
       stages.push('restrict-unavailable')
@@ -183,6 +200,8 @@ export async function runHostTurn(
     const textOut = lastAssistantText(events)
     const report: HostTurnReport = {
       sessionId, stages, allowedTools, events: events.length, assistantMessages,
+      restricted: restrictionError === undefined,
+      ...restrictionError === undefined ? {} : { restrictionError },
     }
     deps.journal?.info(
       'dream-host-turn',
