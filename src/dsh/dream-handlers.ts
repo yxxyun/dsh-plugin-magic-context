@@ -860,8 +860,12 @@ function buildLocateByReading(
       '     and look at what it returns.',
       '  2. For each entry, list candidate paths you have actually seen, and read the ones',
       '     whose name matches what the memory describes.',
-      '  3. Only then answer. An empty array is acceptable ONLY for an entry whose subject',
-      '     you looked for and did not find — never as a way to skip step 1.',
+      '  3. Only then answer. If the entry describes behaviour of code you can find, you MUST',
+      '     name at least one path you actually saw. Never answer with an empty array for such',
+      '     an entry: "I could not decide" is not a finding, and an empty array tells the caller',
+      '     that nothing on disk can ever contradict the memory.',
+      '     Empty is reserved for an entry that is purely a process rule or preference with no',
+      '     code behind it at all — and it must be rare.',
       'Do not guess a path you have not seen listed.',
       // The same three conditions `verify` needed, and for the same reasons — a budget as
       // a NUMBER, a step ceiling that can reach it, and enough output room for reasoning.
