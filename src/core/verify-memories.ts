@@ -210,7 +210,21 @@ const VERIFY_TOOL_CALL_BUDGET = 16
  */
 const VERIFY_TOOL_MAX_STEPS = 12
 
-const VERIFY_MAX_TOKENS = 16_384
+/**
+ * Output budget for one verify call.
+ *
+ * 16 384 was measured insufficient on 2026-11-30 08:04: `verify: call failed …
+ * (finish max-tokens), maxTokens 16384` — reasoning consumed the whole allowance and not
+ * one verdict was written. `compress-cues` hit the same wall at 16 000 and moved to
+ * 32 000 for the same reason (`compress-cues.ts:237`, where upstream's own message is
+ * quoted: "ran out of output budget while reasoning … set dreamer.maxTokens"). Two lanes
+ * failing the same way at the same budget is a lane-independent number, so it is the same
+ * number here.
+ *
+ * Still far below the routed model's own ceiling (`deepseek-v4.1-flash` declares
+ * `maxTokens: 128000`).
+ */
+const VERIFY_MAX_TOKENS = 32_000
 /**
  * Wall-clock ceiling for one verify call.
  *
