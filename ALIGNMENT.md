@@ -274,9 +274,42 @@ DROP INDEX IF EXISTS idx_memory_chunks_model;
 3. **输出预算 16384 不够** —— 推理吃光整份额度，`finish max-tokens`、0 判决；
    与 `compress-cues` 同一面墙，统一到 32000。
 
-**下一个待办**：`map-memories` 与 `maintain-docs` 属同一类（只读文件工具），
-可在本路径上接线；`maintain-docs` 的 `no-docs` 与 `refresh-primers` 的 `no-primers`
-是"找不到候选"，需单独查。
+### `map-memories`：locate 已接线并实测运行，判断质量未达标
+
+上游这条车道声明 `requiresTools: true`，理由是「needs read-only file tools to
+**locate** the code each memory describes」。本地原本是**纯机械提取**（正则找路径再解析），
+不调模型 —— 一条写着「增量门控按 git 变更决定哪些记忆进池」的记忆**不含路径**，
+于是被记为 `file-independent`。那是「磁盘上没有任何东西能反驳它」的断言，
+门控从此不再看它（实测 636 行里 489 行如此）。
+
+已加 `locate` 接缝：核心保持无模型、可测；handler 用与 `verify` 同一套工具循环；
+返回的每个路径仍过 `resolvePath`（防模型编造不存在的文件）。
+
+**实测（2026-11-30 09:33:50）**：
+
+```
+map-memories: mapped 1 (1 file-independent), asked locate about 1 path-less row(s), resolved 0
+map-memories locate: 23 chars, 0 entr(ies), 0 kept, 0 rejected, 13 tool call(s) over 9 step(s)
+原文: {"files": {"2320": []}}
+```
+
+**机制通了，判断没通**：模型调查了 13 次、走了 9 步，最后仍返回空数组 ——
+而这条记忆描述的 `src/core/verify-gate.ts` 是能搜到的。
+
+过程中被修掉的两个真缺陷，都值得记住：
+
+1. **locate 缺数字预算**（`a13838d`）—— 首版 0 字符、`truncated` 无从得知，
+   摘要只说 `resolved 0`，看起来像模型的判断。补上预算 + `truncated` 标记后
+   才看见「是我们的上限结束了运行」。
+2. **「邀请」不是「任务」**（`3090422`）—— 首版写「Use the read-only tools…」，
+   模型 23 字符秒回、零工具调用。改成 `PROCEDURE — … do not skip step 1` 后
+   才变成 13 次调用。这与 `VERIFY_TOOL_INSTRUCTION` 记录的
+   「92 text deltas / ZERO tool calls」是同一课。
+
+**未达标部分**：返回空数组的比例过高（连续 3 次）。下一步应检查
+prompt 里的「空数组合法例外」是否被当成逃生口，以及 9 步预算对 637 行的仓库是否够。
+
+**其余待办**：`maintain-docs` 接线；`no-docs` / `no-primers` 的排查。
 
 0. **精度样本重新积累中**。`estWireTokens` 从 2026-11-18 13:06 才开始写（此前同一个
    key 被赋予过三种含义，详见教训一节）。旧 key 下的真实读数已经很好：
