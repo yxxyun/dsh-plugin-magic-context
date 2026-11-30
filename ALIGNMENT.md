@@ -232,6 +232,16 @@ DROP INDEX IF EXISTS idx_memory_chunks_model;
 | `retrospective` | 搜索工具，调查过去会话的摩擦点 | `host-evidence` | 需要检索接口，独立一步 |
 | `refresh-primers` | 只读调查工具，回答常驻问题 | `single-shot` | 待接 |
 
+**`maintain-docs` 的在线状态**：接线完成（`df8a5d7`），但本仓库没有
+`ARCHITECTURE.md` / `STRUCTURE.md`，所以每轮仍报 `no-docs` —— 与上游一致，
+因为上游硬编码的正是这两个名字。
+
+`docFiles` 接缝此前**声明了但没人赋值**（`index.ts` 从未传入），
+注释里"可覆盖"的说法是假的。已接进配置（`d26b63e`）：
+`dreamer.docFiles: ["ALIGNMENT.md"]` 即可让这条车道真的读到文档并走工具循环。
+**未在本机启用**：profile 配置里含既有策略，不宜为验证而改动；
+在线证据因此仍是 `no-docs` 这一条，工具路径本身只有单元测试覆盖。
+
 **覆盖 4 / 7。** `curate` 的上游需求与其余六条不同类，理由记在
 `dream-registry.ts` 的 `curate` 条目里：它要的是会改状态的 `ctx_memory`，
 本适配器用「模型返 JSON、宿主应用」达到同样终态，且 `curateDryRun` 默认 true
