@@ -847,6 +847,15 @@ function buildLocateByReading(
     if (tools === undefined || llm === undefined || route === undefined || rows.length === 0) {
       return new Map()
     }
+    // A bounded copy of the tracked paths. The cap keeps one pathological repository from
+    // spending the whole output budget on its own file list; a hit is stated, not hidden.
+    const LIST_CAP = 1_200
+    const tracked = index === undefined ? [] : [...index.files].sort()
+    const fileList = tracked.length === 0
+      ? undefined
+      : tracked.slice(0, LIST_CAP).concat(
+          tracked.length > LIST_CAP ? [`… ${String(tracked.length - LIST_CAP)} more path(s) not shown`] : [],
+        )
     const prompt = [
       'You are locating code for a memory store. Each entry below is a MEMORY with an id.',
       'Some name a file; most do not. For each entry, decide which file in this repository the memory describes.',
@@ -866,11 +875,22 @@ function buildLocateByReading(
       // "use them" produced 92 text deltas and ZERO tool calls. Measured here 2026-11-30
       // 09:23: two runs in a row answered `{"files": {"<id>": []}}` in 23 characters without
       // calling a single tool, so "found nothing" was never a judgement about the code.
-      'PROCEDURE — follow it in order, and do not skip step 1:',
-      '  1. Before answering anything, call the directory-listing tool on the repository root',
-      '     and look at what it returns.',
-      '  2. For each entry, list candidate paths you have actually seen, and read the ones',
-      '     whose name matches what the memory describes.',
+      // The file list is IN THE PROMPT, not discovered by the model.
+      //
+      // Measured 2026-11-30 09:56: told to use absolute paths, the model still answered
+      // with `skills/story-review/SKILL.md` — files from the host's session workspace —
+      // because its tools resolve relative to a DIFFERENT directory, and the repo does not
+      // appear in any listing it can reach by habit. Ten steps and thirteen calls were
+      // spent rediscovering a tree the host already has from git.
+      ...fileList === undefined ? [] : [
+        `THE REPOSITORY'S TRACKED FILES (${String(fileList.length)} paths). Answer from THIS list:`,
+        ...fileList,
+        '',
+      ],
+      'PROCEDURE — follow it in order:',
+      '  1. Match each memory against the file list above. Read a candidate with the tools',
+      '     when its name alone is not enough to decide.',
+      '  2. For each entry, list the paths you picked FROM THE LIST ABOVE.',
       '  3. Only then answer. If the entry describes behaviour of code you can find, you MUST',
       '     name at least one path you actually saw. Never answer with an empty array for such',
       '     an entry: "I could not decide" is not a finding, and an empty array tells the caller',
