@@ -22,8 +22,9 @@ describe('the tool-loop transport', () => {
     const declared = CANONICAL_DREAM_TASKS.filter(
       task => DREAM_TASK_CAPABILITIES[task].transport === 'tool-loop',
     )
-    // `maintain-docs` joined on 2026-11-30: it now hands the lane the same read-only set.
-    expect(declared).toEqual(['maintain-docs', 'verify', 'verify-broad'])
+    // `maintain-docs` and `map-memories` joined on 2026-11-30: the first now hands the
+    // lane the same read-only set, the second uses it for rows that name no path.
+    expect(declared).toEqual(['maintain-docs', 'map-memories', 'verify', 'verify-broad'])
   })
 
   it('matches the lanes a tool set is actually handed to', () => {
@@ -47,7 +48,7 @@ describe('the tool-loop transport', () => {
     // Upstream declares SEVEN tool-loop lanes. The three wired here are `verify`,
     // `verify-broad` and `maintain-docs`; asserting the exact remainder means converting
     // one of them later fails here first, instead of quietly leaving ALIGNMENT.md wrong.
-    const wired = new Set(['verify', 'verify-broad', 'maintain-docs'])
+    const wired = new Set(['verify', 'verify-broad', 'maintain-docs', 'map-memories'])
     const stillShort = CANONICAL_DREAM_TASKS
       .filter(task => !wired.has(task))
       .filter(task => DREAM_TASK_CAPABILITIES[task].transport === 'tool-loop')

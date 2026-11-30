@@ -106,12 +106,16 @@ export type DreamTaskName = (typeof CANONICAL_DREAM_TASKS)[number]
  *
  * `tool-loop` does NOT mean "tools only": the loop is tried first and the
  * host-evidence path stays as the fallback, because a loop that produces no answer must
- * not leave the lane with nothing. `verify` is the lane that has this wiring today.
+ * not leave the lane with nothing.
  *
- * Upstream declares `tool-loop` on five tasks (verify, curate, retrospective,
- * maintain-docs, refresh-primers). Only the verify pair has it here; the other three are
- * still `single-shot`/`host-evidence`, and ALIGNMENT.md's known-gaps section records
- * that so the difference is not mistaken for parity.
+ * Upstream declares `tool-loop` on SEVEN tasks — `grep -c "requiresTools: true"
+ * task-registry.ts` = 7: map-memories, verify, verify-broad, curate, retrospective,
+ * maintain-docs, refresh-primers. (An earlier version of this comment said five and
+ * listed the wrong five; it omitted map-memories and verify-broad.)
+ *
+ * Wired here: `verify`, `verify-broad`, `maintain-docs`, and `map-memories` (whose
+ * `locate` pass uses the loop for rows that name no path). Still short: `curate`,
+ * `retrospective`, `refresh-primers` — ALIGNMENT.md's known-gaps section records each.
  */
 export type DreamTaskTransport = 'host-only' | 'single-shot' | 'host-evidence' | 'tool-loop'
 
@@ -192,6 +196,15 @@ export const DREAM_TASK_CAPABILITIES: Record<DreamTaskName, DreamTaskCapability>
     tokenBudget: 60_000,
   },
   curate: {
+    // Upstream's reason for `requiresTools` here is different in kind from the other six:
+    // its `toolLoopPurpose` is "needs the ctx_memory tool to apply its merge and archive
+    // decisions" — a tool that MUTATES state, not a read-only file tool.
+    //
+    // This adapter reaches the same end state without it: the model returns verdicts as
+    // JSON and the host applies them (`curate-memories.ts`), and `curateDryRun` defaults
+    // to true, so nothing is written until the user opts in. Giving the model a mutating
+    // tool would add a write channel that this host has no approval path for, and would
+    // not change what the corpus looks like afterwards.
     transport: 'host-evidence',
     modelRole: 'decide which memory clusters to merge, archive or keep',
     mutatesMemories: true,
@@ -221,13 +234,19 @@ export const DREAM_TASK_CAPABILITIES: Record<DreamTaskName, DreamTaskCapability>
     tokenBudget: 60_000,
   },
   'map-memories': {
-    // Host-only: the mapping is derived from the memory text by the extractor,
-    // no model call. Upstream uses an agent here (a memory can cite one file
-    // while describing behaviour that lives in another); this adapter starts
-    // with the paths the text names.
-    transport: 'host-only',
+    // Tool loop for the rows the extractor cannot place.
+    //
+    // The mechanical pass (regex over the memory text, then `resolvePath`) is still
+    // first and still free. But a memory like "the incremental gate decides from git
+    // head movement" names no path, and recording it `file-independent` is a claim that
+    // nothing on disk can ever contradict it — the gate then never looks at it again
+    // (measured 2026-11-30: 489 of 636 rows in one project). The `locate` pass asks the
+    // model, with the same read-only set and the repository's tracked-file list, which
+    // file such a row describes.
+    transport: 'tool-loop',
+    modelRole: 'locate the code each memory describes, for rows that name no path',
     mutatesMemories: false,
-    tokenBudget: 0,
+    tokenBudget: 80_000,
   },
   'backfill-vectors': {
     transport: 'host-only',

@@ -217,39 +217,34 @@ DROP INDEX IF EXISTS idx_memory_chunks_model;
 跑法：`node scripts/gate-window-probe.mjs`（`PROBE_PROJECT` / `PROBE_REPO` 可覆盖）。
 脚本结束时把文件写回原内容，`git status` 保持干净。
 
-### `tool-loop` 上游是 7 条，本地覆盖 2 条
+### `tool-loop` 上游是 7 条，本地覆盖 4 条
 
 `task-registry.ts` 里 `requiresTools: true` 共 **7** 条（`grep -c` 实测），
 此前本文与项目记忆都写成「5 条」，且列表漏了 `map-memories` 与 `verify-broad` —— **记错了**。
 
-| 任务 | 上游 | 上游 `toolLoopPurpose` | 本地 |
+| 任务 | 上游 `toolLoopPurpose` | 本地 transport | 接线 |
 |---|---|---|---|
-| `map-memories` | tool-loop | 只读文件工具，定位每条记忆描述的代码 | `host-evidence` |
-| `verify` | tool-loop | 只读文件工具，按代码复核 | **tool-loop** |
-| `verify-broad` | tool-loop | 同上 | **tool-loop** |
-| `curate` | tool-loop | **`ctx_memory` 工具**，应用 merge/archive | `host-evidence` |
-| `retrospective` | tool-loop | 搜索工具，调查过去会话里的摩擦点 | `host-evidence` |
-| `maintain-docs` | tool-loop | 只读文件工具，调查文档修正 | `single-shot` |
-| `refresh-primers` | tool-loop | 只读调查工具，回答常驻问题 | `single-shot` |
+| `map-memories` | 只读文件工具，定位每条记忆描述的代码 | **tool-loop** | `locate` 接缝（`locate` → `runToolLoop`） |
+| `verify` | 只读文件工具，按代码复核 | **tool-loop** | `verify.tools` → `{ tools }` |
+| `verify-broad` | 同上 | **tool-loop** | 共用 `verify` 的 handler |
+| `maintain-docs` | 只读文件工具，调查文档修正 | **tool-loop** | 2026-11-30 接线 |
+| `curate` | **`ctx_memory` 工具**，应用 merge/archive | `host-evidence` | 见下方差异说明 |
+| `retrospective` | 搜索工具，调查过去会话的摩擦点 | `host-evidence` | 需要检索接口，独立一步 |
+| `refresh-primers` | 只读调查工具，回答常驻问题 | `single-shot` | 待接 |
 
-判据是代码而不是措辞：`grep "tools:" src/dsh/dream-handlers.ts` 只命中 `verify` 一处接线点。
+**覆盖 4 / 7。** `curate` 的上游需求与其余六条不同类，理由记在
+`dream-registry.ts` 的 `curate` 条目里：它要的是会改状态的 `ctx_memory`，
+本适配器用「模型返 JSON、宿主应用」达到同样终态，且 `curateDryRun` 默认 true
+（未 opt-in 前不写任何东西）。给模型一个可写工具会增加一条本宿主没有审批路径的
+写入通道，而语料最终状态不变。
 
-**为什么不接着把另外五条接上（2026-11-30 07:30 的判断）：**
+判据是代码而不是措辞：`tools` 目前有**两处**交接点
+（`verify` 的 handler，以及 `buildLocateByReading` / `maintain-docs` 共用的
+`deps.verify.tools()`）；`map-memories` 走的是 `locate` 接缝而不是直接拿工具集。
 
-工具路径能调用、能读回正文（`ops_glob` 实测 4019 / 747 / 775 字符，`isError: false`），
-但**模型读完不产出答案** —— `verify[tool] step 1 … finish=error` 在 06:35 仍是最后一次记录。
-把另外五条接到同一条路径，只会把同一个失败复制五份：每轮多几次模型调用与文件读取，
-终态不变，因为兜底本来就是粘贴证据。
-
-而且三条车道的阻塞不在工具本身：
-
-- `maintain-docs` 报 `no-docs` —— 找不到文档，给它工具也查不到不存在的东西；
-- `refresh-primers` 报 `no-primers` —— 没有常驻问题，同理；
-- `curate` 上游要的是 `ctx_memory`（**会改状态**），与只读工具是两类；
-  本地「模型返 JSON、宿主应用」达到同样终态，接工具循环不增能力、只增风险面。
-
-`retrospective` 已在跑（`3 friction signals over 14639 journal rows`），它的需求是搜索工具，
-接上去要额外引入检索接口，是独立的一步。
+**2026-11-30 07:30 的判断「先别接」已被推翻**：当时工具轮次还不能收尾
+（`finish=error`），接更多车道只会复制同一个失败。08:19 打通后按同一类
+（只读文件工具）接上了 `maintain-docs`，并给 `map-memories` 加了 `locate`。
 
 **使能条件已于 2026-11-30 08:19 打通。** 工具轮次现在能收尾：
 
