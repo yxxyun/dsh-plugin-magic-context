@@ -22,9 +22,13 @@ describe('the tool-loop transport', () => {
     const declared = CANONICAL_DREAM_TASKS.filter(
       task => DREAM_TASK_CAPABILITIES[task].transport === 'tool-loop',
     )
-    // `maintain-docs` and `map-memories` joined on 2026-11-30: the first now hands the
-    // lane the same read-only set, the second uses it for rows that name no path.
-    expect(declared).toEqual(['maintain-docs', 'map-memories', 'verify', 'verify-broad'])
+    // Five of upstream's seven. `curate` is `host-evidence` by design (its upstream tool
+    // mutates state); `retrospective` still needs a search interface.
+    // Canonical order (the task list order), not alphabetical: `refresh-primers` is
+    // declared second in `CANONICAL_DREAM_TASKS`.
+    expect(declared).toEqual([
+      'refresh-primers', 'maintain-docs', 'map-memories', 'verify', 'verify-broad',
+    ])
   })
 
   it('matches the lanes a tool set is actually handed to', () => {
@@ -48,7 +52,7 @@ describe('the tool-loop transport', () => {
     // Upstream declares SEVEN tool-loop lanes. The three wired here are `verify`,
     // `verify-broad` and `maintain-docs`; asserting the exact remainder means converting
     // one of them later fails here first, instead of quietly leaving ALIGNMENT.md wrong.
-    const wired = new Set(['verify', 'verify-broad', 'maintain-docs', 'map-memories'])
+    const wired = new Set(['verify', 'verify-broad', 'maintain-docs', 'map-memories', 'refresh-primers'])
     const stillShort = CANONICAL_DREAM_TASKS
       .filter(task => !wired.has(task))
       .filter(task => DREAM_TASK_CAPABILITIES[task].transport === 'tool-loop')

@@ -1208,6 +1208,12 @@ export function buildRefreshPrimersHandler(deps: DreamHandlerDeps): DreamTaskHan
       ...store.orientationOf === undefined ? {} : { orientation: { orientation: store.orientationOf } },
       llm: seam.llm as unknown as RefreshPrimersLlm,
       route,
+      // Same read-only set as `verify`: a standing question is usually about the code,
+      // and upstream declares this lane `requiresTools: true` for that reason.
+      ...deps.verify?.tools === undefined ? {} : (() => {
+        const tools = deps.verify?.tools?.()
+        return tools === undefined ? {} : { tools }
+      })(),
       ...seam.journal === undefined ? {} : { journal: seam.journal },
       now: context.now,
       onRefreshed: (primerId, answer) => store.updateAnswer(primerId, answer, context.now),

@@ -57,6 +57,9 @@ const PHASE_BASE = [
   // The handler half: whether the lane is handed tools at all, and whether a tool-less
   // host still reaches the model exactly as it did before the wiring.
   'tests/maintain-docs-wiring.spec.ts',
+  // The same three states for the primers lane: tool answer is final, tool-less host
+  // still asks once, and an empty loop must not leave a standing question unanswered.
+  'tests/refresh-primers-wiring.spec.ts',
   // The two verify modes side by side: evidence pasted vs evidence fetched. The
   // pinned difference is that tool mode withholds the file body.
   'tests/verify-tool-mode.spec.ts',

@@ -35,11 +35,15 @@
  * necessarily the answer that was given — and the prompt says so.
  */
 
+import { runToolLoop, type ToolLoopTools } from './tool-loop.ts'
 import type { Journal } from './journal.ts'
 import type { Primer, PrimerCandidate } from './primer-store.ts'
 
 /** How many primers one run refreshes; upstream uses 5. */
 export const REFRESH_PRIMERS_PER_RUN = 5
+/** Steps the tool loop may take for one standing question. */
+const REFRESH_PRIMERS_TOOL_MAX_STEPS = 10
+
 const MAX_TOKENS = 3_000
 const DEFAULT_TIMEOUT_MS = 120_000
 
@@ -72,6 +76,17 @@ export interface RefreshPrimersDeps {
   readonly primers?: readonly Primer[]
   readonly orientation?: PrimerOrientationSource
   readonly llm?: RefreshPrimersLlm
+  /**
+   * Read-only file tools, when the host offers them.
+   *
+   * Upstream declares this lane `requiresTools: true` — "needs read-only investigation
+   * tools to answer each standing question". A standing question is usually about the
+   * code ("why does the scheduler tick twice?"), and answering it from the old answer
+   * plus the model's memory is exactly the guess this lane exists to replace.
+   *
+   * Absent on a tool-less host: the lane runs one completion as before.
+   */
+  readonly tools?: ToolLoopTools
   readonly route?: { readonly provider: string; readonly model: string }
   readonly journal?: Journal
   readonly now?: number
@@ -180,7 +195,38 @@ export async function runRefreshPrimersTick(deps: RefreshPrimersDeps): Promise<R
 
     const prompt = buildRefreshPrompt(primer, orientation)
     let text = ''
+    // Tool mode first: the question is usually about code, and the model can look.
+    if (deps.tools !== undefined) {
+      try {
+        const outcome = await runToolLoop({
+          llm: deps.llm as unknown as Parameters<typeof runToolLoop>[0]['llm'],
+          tools: deps.tools,
+          route: deps.route,
+          messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+          maxTokens: MAX_TOKENS,
+          maxSteps: REFRESH_PRIMERS_TOOL_MAX_STEPS,
+        })
+        text = outcome.text
+        deps.journal?.info(
+          'dream-refresh-primers',
+          `primer ${String(primer.id)}[tool]: ${String(outcome.calls.length)} call(s), `
+            + `${String(outcome.text.length)} chars`
+            + `${outcome.truncated ? ', hit the step ceiling' : ''}`,
+          { primer: primer.id, calls: outcome.calls.length, chars: outcome.text.length },
+        )
+      } catch (error) {
+        deps.journal?.warn(
+          'dream-refresh-primers',
+          `primer ${String(primer.id)}[tool]: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+    }
     try {
+      // A loop that already answered is not asked twice; anything else falls through to
+      // the single shot, which is also the tool-less host's only path.
+      if (text.trim().length > 0) {
+        // answered above
+      } else {
       const deadline = new AbortController()
       const timer = setTimeout(() => deadline.abort(), deps.timeoutMs ?? DEFAULT_TIMEOUT_MS)
       try {
@@ -196,6 +242,7 @@ export async function runRefreshPrimersTick(deps: RefreshPrimersDeps): Promise<R
         }
       } finally {
         clearTimeout(timer)
+      }
       }
     } catch (error) {
       deps.journal?.warn(

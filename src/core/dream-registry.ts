@@ -180,7 +180,10 @@ export const DREAM_TASK_CAPABILITIES: Record<DreamTaskName, DreamTaskCapability>
     tokenBudget: 40_000,
   },
   'refresh-primers': {
-    transport: 'single-shot',
+    // Wired 2026-11-30: upstream's `requiresTools` here is "needs read-only investigation
+    // tools to answer each standing question". The handler now hands the lane the same set
+    // `verify` uses; a tool-less host still gets one completion, as before.
+    transport: 'tool-loop',
     modelRole: 're-investigate a standing question and rewrite its answer',
     // Writes only through the handler's own store call, after the pure task
     // reports; the task itself touches nothing.
