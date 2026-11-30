@@ -852,6 +852,13 @@ function buildLocateByReading(
       'Some name a file; most do not. For each entry, decide which file in this repository the memory describes.',
       `Repository root: ${projectPath}`,
       'Use the read-only tools to list the tree and read candidates. Do not guess a path you have not seen listed.',
+      // The same three conditions `verify` needed, and for the same reasons — a budget as
+      // a NUMBER, a step ceiling that can reach it, and enough output room for reasoning.
+      // Measured 2026-11-30 09:08: without them this lane returned 0 characters and the
+      // journal said only `resolved 0`, which reads like "the model found nothing".
+      'BUDGET: you may make at most 8 tool calls in total. Spend them on the entries you can',
+      'place from what you have already seen, then STOP CALLING TOOLS and answer.',
+      'Answering with an empty array is correct when an entry names no single file.',
       `Return ONLY JSON: {"files": {"<id>": ["<repo-relative path>", ...]}}`,
       'Use an empty array for an entry that genuinely describes no single file (a process rule, a preference).',
       '',
@@ -864,8 +871,8 @@ function buildLocateByReading(
         tools,
         route,
         messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
-        maxTokens: 16_000,
-        maxSteps: 8,
+        maxTokens: 32_000,
+        maxSteps: 10,
       })
       const parsed = parseLocatedFiles(outcome.text)
       // The three ways this can come back empty look identical from the outside:
@@ -887,12 +894,14 @@ function buildLocateByReading(
         'dream-map-memories',
         `map-memories locate: ${String(outcome.text.length)} chars, `
           + `${parsed === undefined ? 'no parsable JSON' : `${String(parsed.size)} entr(ies)`}, `
-          + `${String(kept.size)} kept, ${String(rejected)} path(s) rejected by the index`,
+          + `${String(kept.size)} kept, ${String(rejected)} path(s) rejected by the index`
+          + `${outcome.truncated ? ', hit the step ceiling with no answer' : ''}`,
         {
           chars: outcome.text.length,
           entries: parsed?.size ?? 0,
           kept: kept.size,
           rejected,
+          truncated: outcome.truncated,
           head: outcome.text.slice(0, 400),
         },
       )
