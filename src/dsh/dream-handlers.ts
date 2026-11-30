@@ -851,6 +851,17 @@ function buildLocateByReading(
       'You are locating code for a memory store. Each entry below is a MEMORY with an id.',
       'Some name a file; most do not. For each entry, decide which file in this repository the memory describes.',
       `Repository root: ${projectPath}`,
+      // The tools do NOT run in the repository.
+      //
+      // Measured 2026-11-30 09:47: asked to place a memory about the incremental gate, the
+      // model answered with paths under `skills/story*` — files that exist in the host's
+      // session workspace, not in this repository. Tool calls resolve relative to that
+      // workspace, so every relative path it tried pointed at the wrong tree, and its
+      // earlier empty answers were "I found nothing" about a directory it should not have
+      // been reading.
+      `IMPORTANT: the tools run with the working directory of a DIFFERENT project. A relative`,
+      `path resolves somewhere else. Always pass ABSOLUTE paths that start with`,
+      `${JSON.stringify(projectPath)} — for example a listing of that directory, not of ".".`,
       // A PROCEDURE, not an invitation — the same lesson `VERIFY_TOOL_INSTRUCTION` records:
       // "use them" produced 92 text deltas and ZERO tool calls. Measured here 2026-11-30
       // 09:23: two runs in a row answered `{"files": {"<id>": []}}` in 23 characters without
