@@ -220,7 +220,12 @@ export async function runMapMemoriesTick(deps: MapMemoriesDeps): Promise<MapMemo
     .map(row => ({ id: row.id, content: row.content }))
   let located: ReadonlyMap<number, readonly string[]> = new Map()
   let locateError: string | undefined
+  // Recorded even when nothing comes back: "the model was asked and found nothing" and
+  // "the seam was never called" produced identical journal lines, which is the difference
+  // between a working feature and an unwired one.
+  let locateAsked = 0
   if (deps.locate !== undefined && citingNothing.length > 0) {
+    locateAsked = citingNothing.length
     try {
       located = await deps.locate(citingNothing)
     } catch (error) {
@@ -290,7 +295,7 @@ export async function runMapMemoriesTick(deps: MapMemoriesDeps): Promise<MapMemo
       + `, ${String(remainingNow)} still unmapped`
       // A ceiling that binds must say so in the one line people read.
       + (truncated ? ` (pool truncated at ${String(poolLimit)})` : '')
-      + (located.size === 0 ? '' : `, located ${String(located.size)} of ${String(citingNothing.length)} path-less row(s) by reading the tree`)
+      + (locateAsked === 0 ? '' : `, asked locate about ${String(locateAsked)} path-less row(s), resolved ${String(located.size)}`)
       + (locateError === undefined ? '' : `, locate failed: ${locateError}`),
     { pool: pool.length, scanned: batch.length, mapped, independent, files, unresolved, remaining: remainingNow, ...truncated ? { truncated: true, poolLimit } : {} },
   )
