@@ -832,6 +832,26 @@ export function buildReviewUserMemoriesHandler(deps: DreamHandlerDeps): DreamTas
  * Returns `undefined` when the host offers no tools or no route: the lane then behaves
  * exactly as before, which is the honest degradation rather than a silent empty answer.
  */
+/**
+ * Rank a tracked path by how many of the batch's words its name shares.
+ *
+ * The list sent to the model is capped, so ORDER is a correctness question, not a
+ * cosmetic one: a global alphabetical slice put `src/core/*` past the cap once enough
+ * sibling repositories were unioned in, and the model then received a list that did not
+ * contain the answer it was asked for.
+ */
+function pathScorer(text: string): (path: string) => number {
+  const words = new Set(
+    text.toLowerCase().split(/[^a-z0-9]+/).filter(word => word.length >= 4),
+  )
+  return (path: string) => {
+    const lower = path.toLowerCase()
+    let score = 0
+    for (const word of words) if (lower.includes(word)) score += 1
+    return score
+  }
+}
+
 function buildLocateByReading(
   deps: DreamHandlerDeps,
   projectPath: string,
@@ -850,7 +870,16 @@ function buildLocateByReading(
     // A bounded copy of the tracked paths. The cap keeps one pathological repository from
     // spending the whole output budget on its own file list; a hit is stated, not hidden.
     const LIST_CAP = 1_200
-    const tracked = index === undefined ? [] : [...index.files].sort()
+    const score = pathScorer(rows.map(row => row.content).join(' '))
+    // Own files first.
+    //
+    // `openRepoFileIndexes(searchRoots)` unions EVERY known project's tree, and a global
+    // alphabetical slice put this repository's `src/…` past the cap once enough sibling
+    // projects existed — the model then had a list that did not contain the answer.
+    const tracked = index === undefined ? [] : [...index.files]
+      .map(path => ({ path, score: score(path) }))
+      .sort((left, right) => right.score - left.score || left.path.localeCompare(right.path))
+      .map(entry => entry.path)
     const fileList = tracked.length === 0
       ? undefined
       : tracked.slice(0, LIST_CAP).concat(
@@ -948,7 +977,8 @@ function buildLocateByReading(
           + `${parsed === undefined ? 'no parsable JSON' : `${String(parsed.size)} entr(ies)`}, `
           + `${String(kept.size)} kept, ${String(rejected)} path(s) rejected by the index`
           + `${outcome.truncated ? ', hit the step ceiling with no answer' : ''}`
-          + `, ${String(locateCalls)} tool call(s) over ${String(locateSteps)} step(s)`,
+          + `, ${String(locateCalls)} tool call(s) over ${String(locateSteps)} step(s)`
+          + `, file list ${String(fileList === undefined ? 0 : fileList.length)} path(s)`,
         {
           chars: outcome.text.length,
           entries: parsed?.size ?? 0,
@@ -957,6 +987,8 @@ function buildLocateByReading(
           truncated: outcome.truncated,
           locateSteps,
           locateCalls,
+          listSize: fileList === undefined ? 0 : fileList.length,
+          listFirst: fileList?.slice(0, 3) ?? [],
           head: outcome.text.slice(0, 400),
         },
       )
