@@ -851,7 +851,18 @@ function buildLocateByReading(
       'You are locating code for a memory store. Each entry below is a MEMORY with an id.',
       'Some name a file; most do not. For each entry, decide which file in this repository the memory describes.',
       `Repository root: ${projectPath}`,
-      'Use the read-only tools to list the tree and read candidates. Do not guess a path you have not seen listed.',
+      // A PROCEDURE, not an invitation — the same lesson `VERIFY_TOOL_INSTRUCTION` records:
+      // "use them" produced 92 text deltas and ZERO tool calls. Measured here 2026-11-30
+      // 09:23: two runs in a row answered `{"files": {"<id>": []}}` in 23 characters without
+      // calling a single tool, so "found nothing" was never a judgement about the code.
+      'PROCEDURE — follow it in order, and do not skip step 1:',
+      '  1. Before answering anything, call the directory-listing tool on the repository root',
+      '     and look at what it returns.',
+      '  2. For each entry, list candidate paths you have actually seen, and read the ones',
+      '     whose name matches what the memory describes.',
+      '  3. Only then answer. An empty array is acceptable ONLY for an entry whose subject',
+      '     you looked for and did not find — never as a way to skip step 1.',
+      'Do not guess a path you have not seen listed.',
       // The same three conditions `verify` needed, and for the same reasons — a budget as
       // a NUMBER, a step ceiling that can reach it, and enough output room for reasoning.
       // Measured 2026-11-30 09:08: without them this lane returned 0 characters and the
@@ -865,6 +876,8 @@ function buildLocateByReading(
       'MEMORIES:',
       ...rows.map(row => `- id ${String(row.id)}: ${row.content}`),
     ].join('\n')
+    let locateSteps = 0
+    let locateCalls = 0
     try {
       const outcome = await runToolLoop({
         llm: llm as unknown as Parameters<typeof runToolLoop>[0]['llm'],
@@ -873,6 +886,10 @@ function buildLocateByReading(
         messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
         maxTokens: 32_000,
         maxSteps: 10,
+        // Steps taken, so "answered without looking" is visible: measured 2026-11-30
+        // 09:23, a run that called no tool at all still produced valid JSON, and the only
+        // way to tell it from a run that searched was to count the steps.
+        onStep: (step) => { locateSteps = step.index + 1; locateCalls += step.calls },
       })
       const parsed = parseLocatedFiles(outcome.text)
       // The three ways this can come back empty look identical from the outside:
@@ -895,13 +912,16 @@ function buildLocateByReading(
         `map-memories locate: ${String(outcome.text.length)} chars, `
           + `${parsed === undefined ? 'no parsable JSON' : `${String(parsed.size)} entr(ies)`}, `
           + `${String(kept.size)} kept, ${String(rejected)} path(s) rejected by the index`
-          + `${outcome.truncated ? ', hit the step ceiling with no answer' : ''}`,
+          + `${outcome.truncated ? ', hit the step ceiling with no answer' : ''}`
+          + `, ${String(locateCalls)} tool call(s) over ${String(locateSteps)} step(s)`,
         {
           chars: outcome.text.length,
           entries: parsed?.size ?? 0,
           kept: kept.size,
           rejected,
           truncated: outcome.truncated,
+          locateSteps,
+          locateCalls,
           head: outcome.text.slice(0, 400),
         },
       )
