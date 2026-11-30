@@ -561,7 +561,9 @@ describe('runVerifyTick — a silent stream names its finish reason', () => {
     expect(outcome.reason).toBe('llm-failed')
     const warn = calls.find(call => call.summary.includes('no text deltas'))
     expect(warn?.summary).toContain('finish max-tokens')
-    expect(warn?.summary).toContain('maxTokens 16384')
+    // The number comes from the constant so raising the budget does not silently
+    // leave this assertion pinning an old value.
+    expect(warn?.summary).toContain('maxTokens 32000')
   })
 
   it('says the stream never reported finish at all', async () => {
