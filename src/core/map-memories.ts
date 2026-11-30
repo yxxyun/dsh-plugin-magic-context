@@ -64,6 +64,26 @@ export interface MapMemoriesDeps {
    * and shared, and so a test can answer without a repository.
    */
   readonly resolvePath?: (cited: string) => string | undefined
+  /**
+   * Ask the model which files a memory describes, for the rows mechanical extraction
+   * could not resolve.
+   *
+   * Upstream needs this: its mapper declares `requiresTools: true` with the purpose
+   * "needs read-only file tools to locate the code each memory describes". Extraction
+   * only reads what the memory already spells out — a memory that says "the scheduler
+   * retries twice" names no path, and upstream finds `src/core/scheduler.ts` by reading
+   * the tree. Without this seam such a row is recorded `file-independent`, which is a
+   * claim that nothing on disk can contradict it, and the gate then never re-visits it
+   * (measured 2026-11-30: 489 of 636 rows in one project are file-independent).
+   *
+   * A SEAM, not an inline model call: the core stays synchronous and testable, and a
+   * host without tools simply omits it. Every returned path is still resolved through
+   * `resolvePath` before it is stored, because a model naming a file that does not exist
+   * would make the gate treat the memory as permanently stale.
+   */
+  readonly locate?: (rows: readonly { readonly id: number; readonly content: string }[]) => Promise<
+    ReadonlyMap<number, readonly string[]>
+  >
 }
 
 export interface MapMemoriesOutcome {
@@ -192,13 +212,37 @@ export async function runMapMemoriesTick(deps: MapMemoriesDeps): Promise<MapMemo
     return { ...base, pool: pool.length, remaining: 0, ...truncated ? { truncated: true } : {} }
   }
 
+  // Rows whose text names no resolvable path, before anything is written: these are the
+  // only ones worth asking a model about, and asking about a row that already cites
+  // `src/core/x.ts` would spend a call to be told what we know.
+  const citingNothing = batch
+    .filter(row => extractFileReferences(row.content).length === 0)
+    .map(row => ({ id: row.id, content: row.content }))
+  let located: ReadonlyMap<number, readonly string[]> = new Map()
+  let locateError: string | undefined
+  if (deps.locate !== undefined && citingNothing.length > 0) {
+    try {
+      located = await deps.locate(citingNothing)
+    } catch (error) {
+      // A failed lookup must not lose the mechanical mappings below: the rows stay
+      // unmapped and the next tick retries, which is exactly the pre-existing behaviour.
+      locateError = error instanceof Error ? error.message : String(error)
+    }
+  }
+
   let mapped = 0
   let independent = 0
   let files = 0
   let unresolved = 0
   for (const row of batch) {
     // A path that appears twice in one memory is one mapping, not two.
-    const cited = [...new Set(extractFileReferences(row.content).map(reference => mappingPath(reference.raw)))]
+    const cited = [...new Set([
+      ...extractFileReferences(row.content).map(reference => mappingPath(reference.raw)),
+      // What the model found for a memory that named no path. Merged with (not
+      // substituted for) extraction: a memory can both cite one file and describe
+      // another, and both are evidence.
+      ...located.get(row.id) ?? [],
+    ])]
       .filter(path => path.length > 0)
       .sort()
     // Resolve before writing. A shorthand that cannot be resolved is DROPPED
@@ -245,7 +289,9 @@ export async function runMapMemoriesTick(deps: MapMemoriesDeps): Promise<MapMemo
       // What is left, so "0 mapped" cannot be confused with "done".
       + `, ${String(remainingNow)} still unmapped`
       // A ceiling that binds must say so in the one line people read.
-      + (truncated ? ` (pool truncated at ${String(poolLimit)})` : ''),
+      + (truncated ? ` (pool truncated at ${String(poolLimit)})` : '')
+      + (located.size === 0 ? '' : `, located ${String(located.size)} of ${String(citingNothing.length)} path-less row(s) by reading the tree`)
+      + (locateError === undefined ? '' : `, locate failed: ${locateError}`),
     { pool: pool.length, scanned: batch.length, mapped, independent, files, unresolved, remaining: remainingNow, ...truncated ? { truncated: true, poolLimit } : {} },
   )
   return { pool: pool.length, scanned: batch.length, mapped, independent, files, unresolved, remaining: remainingNow, ...truncated ? { truncated: true } : {} }

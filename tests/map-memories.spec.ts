@@ -197,4 +197,44 @@ describe('runMapMemoriesTick', () => {
       expect(next.remaining).toBe(0)
     } finally { done() }
   })
+
+  it('asks the model only about rows whose text names no path', async () => {
+    // Upstream's mapper declares `requiresTools: true` — "needs read-only file tools to
+    // locate the code each memory describes". Extraction alone records such a row as
+    // file-independent, which tells the gate nothing on disk can contradict it, and it is
+    // then never re-visited (measured 2026-11-30: 489 of 636 rows in one project).
+    const { writer, done } = harness()
+    try {
+      const cites = seed(writer, 'src/core/stores.ts holds the journal')
+      const silentRow = seed(writer, 'the scheduler retries a failed dream twice')
+      const asked: number[][] = []
+      await runMapMemoriesTick({
+        writer, identity: ID, now: () => 2_000,
+        locate: async (rows) => {
+          asked.push(rows.map(row => row.id))
+          return new Map([[silentRow, ['src/core/scheduler.ts']]])
+        },
+      })
+      // The row that already cites a path is not worth a model call.
+      expect(asked[0]).toEqual([silentRow])
+      expect(writer.memoryFileMappings(ID, [cites]).get(cites)).toEqual(['src/core/stores.ts'])
+      // And the finding is stored as a real mapping.
+      expect(writer.memoryFileMappings(ID, [silentRow]).get(silentRow)).toEqual(['src/core/scheduler.ts'])
+    } finally { done() }
+  })
+
+  it('keeps the mechanical mappings when the lookup throws', async () => {
+    // A failed model call must not cost the rows extraction already resolved; the
+    // path-less rows simply stay unmapped for the next tick.
+    const { writer, done } = harness()
+    try {
+      const id = seed(writer, 'src/core/stores.ts holds the journal')
+      const outcome = await runMapMemoriesTick({
+        writer, identity: ID, now: () => 2_000,
+        locate: async () => { throw new Error('llm unavailable') },
+      })
+      expect(writer.memoryFileMappings(ID, [id]).get(id)).toEqual(['src/core/stores.ts'])
+      expect(outcome.mapped).toBe(1)
+    } finally { done() }
+  })
 })

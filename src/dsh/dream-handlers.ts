@@ -25,7 +25,7 @@ import type { DreamTaskHandler, DreamTaskResult } from '../core/dream-runner.ts'
 const PRECONDITION_RETRY_MS = 5 * 60_000
 import { runClassifyTick, type ClassifyLlm } from '../core/classify-memories.ts'
 import { runVerifyTick, type VerifyLlm } from '../core/verify-memories.ts'
-import type { ToolLoopTools } from '../core/tool-loop.ts'
+import { runToolLoop, type ToolLoopTools } from '../core/tool-loop.ts'
 import { runMapMemoriesTick } from '../core/map-memories.ts'
 import { openRepoFileIndexes } from '../core/repo-files.ts'
 import { runCompressCuesTick, type CompressCuesLlm } from '../core/compress-cues.ts'
@@ -817,6 +817,98 @@ export function buildReviewUserMemoriesHandler(deps: DreamHandlerDeps): DreamTas
   }
 }
 
+/**
+ * A `locate` that reads the tree, for rows mechanical extraction cannot place.
+ *
+ * Upstream declares its mapper `requiresTools: true` because a memory like "the scheduler
+ * retries a failed dream twice" names no path — it is a description of code, and the file
+ * has to be FOUND. Recorded as `file-independent`, such a row claims that nothing on disk
+ * can contradict it, and the gate then never looks at it again.
+ *
+ * The model returns `{"files": {"<id>": ["<path>", …]}}` and every path is resolved
+ * through the same index the mechanical pass uses, so a hallucinated path is dropped
+ * rather than stored (storing it would make the memory permanently stale).
+ *
+ * Returns `undefined` when the host offers no tools or no route: the lane then behaves
+ * exactly as before, which is the honest degradation rather than a silent empty answer.
+ */
+function buildLocateByReading(
+  deps: DreamHandlerDeps,
+  projectPath: string,
+  index: Awaited<ReturnType<typeof openRepoFileIndexes>> | undefined,
+): ((rows: readonly { readonly id: number; readonly content: string }[]) => Promise<ReadonlyMap<number, readonly string[]>>) | undefined {
+  return async (rows) => {
+    // The same seam `verify` uses: the tool set and route are per-run resolvers, so a
+    // lane that mounted late is still picked up on the next tick.
+    const verify = deps.verify
+    const tools = verify?.tools?.()
+    const llm = verify?.llm
+    const route = verify?.route?.()
+    if (tools === undefined || llm === undefined || route === undefined || rows.length === 0) {
+      return new Map()
+    }
+    const prompt = [
+      'You are locating code for a memory store. Each entry below is a MEMORY with an id.',
+      'Some name a file; most do not. For each entry, decide which file in this repository the memory describes.',
+      `Repository root: ${projectPath}`,
+      'Use the read-only tools to list the tree and read candidates. Do not guess a path you have not seen listed.',
+      `Return ONLY JSON: {"files": {"<id>": ["<repo-relative path>", ...]}}`,
+      'Use an empty array for an entry that genuinely describes no single file (a process rule, a preference).',
+      '',
+      'MEMORIES:',
+      ...rows.map(row => `- id ${String(row.id)}: ${row.content}`),
+    ].join('\n')
+    try {
+      const outcome = await runToolLoop({
+        llm: llm as unknown as Parameters<typeof runToolLoop>[0]['llm'],
+        tools,
+        route,
+        messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+        maxTokens: 16_000,
+        maxSteps: 8,
+      })
+      const parsed = parseLocatedFiles(outcome.text)
+      if (parsed === undefined) return new Map()
+      const resolved = new Map<number, readonly string[]>()
+      for (const [id, paths] of parsed) {
+        const kept = paths
+          .map(path => (index === undefined ? path : index.resolve(path)))
+          .filter((path): path is string => path !== undefined && path.length > 0)
+        if (kept.length > 0) resolved.set(id, [...new Set(kept)])
+      }
+      return resolved
+    } catch {
+      // The core treats a throw as "no lookup this tick"; the rows stay unmapped and the
+      // next tick retries. Losing the run over a model failure would be worse.
+      return new Map()
+    }
+  }
+}
+
+/** `{"files": {"12": ["src/a.ts"]}}` → `Map(12 → ["src/a.ts"])`, or undefined. */
+function parseLocatedFiles(text: string): Map<number, string[]> | undefined {
+  const start = text.indexOf('{')
+  const end = text.lastIndexOf('}')
+  if (start < 0 || end <= start) return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text.slice(start, end + 1))
+  } catch {
+    return undefined
+  }
+  const files = (parsed as { files?: unknown }).files
+  if (typeof files !== 'object' || files === null || Array.isArray(files)) return undefined
+  const out = new Map<number, string[]>()
+  for (const [key, value] of Object.entries(files as Record<string, unknown>)) {
+    const id = Number(key)
+    if (!Number.isInteger(id)) continue
+    if (!Array.isArray(value)) continue
+    const paths = value.filter((entry): entry is string => typeof entry === 'string')
+    if (paths.length > 0) out.set(id, paths)
+  }
+  return out
+}
+
 /** `map-memories`: record which repository files back each memory. */
 export function buildMapMemoriesHandler(deps: DreamHandlerDeps): DreamTaskHandler {
   return async (context): Promise<DreamTaskResult> => {
@@ -850,12 +942,20 @@ export function buildMapMemoriesHandler(deps: DreamHandlerDeps): DreamTaskHandle
       ...extraRoots ?? [],
     ]
     const index = searchRoots.length === 0 ? undefined : await openRepoFileIndexes(searchRoots)
+    const locate = buildLocateByReading(deps, context.projectPath, index)
     const outcome = await runMapMemoriesTick({
       writer: seam.memoryWriter,
       identity: context.projectPath,
       ...index === undefined ? {} : { resolvePath: (cited: string) => index.resolve(cited) },
       ...seam.journal === undefined ? {} : { journal: seam.journal },
       now: () => context.now,
+      // Locate by reading, for the rows extraction cannot place.
+      //
+      // Upstream's mapper declares `requiresTools: true` for exactly this: a memory that
+      // says "the scheduler retries twice" names no path, and only reading the tree can
+      // bind it to `src/core/scheduler.ts`. Recorded `file-independent`, such a row is
+      // declared to have nothing on disk that can contradict it and is never re-visited.
+      ...locate === undefined ? {} : { locate },
     })
     const changed = outcome.mapped
     return {
