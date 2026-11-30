@@ -54,6 +54,9 @@ const PHASE_BASE = [
   // A seam that was declared but never supplied: `docFiles` existed while every project
   // still got `no-docs` unless it owned one of upstream's two hardcoded filenames.
   'tests/dream-doc-files.spec.ts',
+  // The handler half: whether the lane is handed tools at all, and whether a tool-less
+  // host still reaches the model exactly as it did before the wiring.
+  'tests/maintain-docs-wiring.spec.ts',
   // The two verify modes side by side: evidence pasted vs evidence fetched. The
   // pinned difference is that tool mode withholds the file body.
   'tests/verify-tool-mode.spec.ts',
