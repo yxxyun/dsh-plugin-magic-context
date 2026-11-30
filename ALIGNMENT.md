@@ -251,7 +251,32 @@ DROP INDEX IF EXISTS idx_memory_chunks_model;
 `retrospective` 已在跑（`3 friction signals over 14639 journal rows`），它的需求是搜索工具，
 接上去要额外引入检索接口，是独立的一步。
 
-**使能条件是先让工具轮次能收尾（`finish=error`），而不是先把车道接满。**
+**使能条件已于 2026-11-30 08:19 打通。** 工具轮次现在能收尾：
+
+```
+08:18:04  step 0  2 calls, 70 chars
+08:18:13  step 1  3 calls
+08:18:21  step 2  2 calls
+…
+08:19:27  step 6  0 calls, 3753 text chars   ← 模型停止调用并作答
+08:19:27  verify: 8 verified, 0 rewritten, 0 archived, 8 skipped
+回退粘贴证据次数：0
+```
+
+7 步、13 次工具调用，判决由工具读到的证据直接支撑，**没有一次回退**。
+打通它需要三处修正，每一处都是独立缺陷：
+
+1. **assistant 消息缺 `source`** —— `dsh-opencode-go/lib/index.js:1573` 无条件读
+   `message.source.replayState`，缺了就在请求构造阶段抛 TypeError，
+   表现成一条只说 `finish=error` 的空步骤；
+2. **没有数字预算** —— 模型 8 步 16 次调用还在成对读文件，从不收口；
+   给 `BUDGET: at most 16 tool calls … STOP CALLING TOOLS` 后才终止；
+3. **输出预算 16384 不够** —— 推理吃光整份额度，`finish max-tokens`、0 判决；
+   与 `compress-cues` 同一面墙，统一到 32000。
+
+**下一个待办**：`map-memories` 与 `maintain-docs` 属同一类（只读文件工具），
+可在本路径上接线；`maintain-docs` 的 `no-docs` 与 `refresh-primers` 的 `no-primers`
+是"找不到候选"，需单独查。
 
 0. **精度样本重新积累中**。`estWireTokens` 从 2026-11-18 13:06 才开始写（此前同一个
    key 被赋予过三种含义，详见教训一节）。旧 key 下的真实读数已经很好：
