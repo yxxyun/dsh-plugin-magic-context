@@ -868,15 +868,35 @@ function buildLocateByReading(
         maxSteps: 8,
       })
       const parsed = parseLocatedFiles(outcome.text)
-      if (parsed === undefined) return new Map()
-      const resolved = new Map<number, readonly string[]>()
-      for (const [id, paths] of parsed) {
-        const kept = paths
-          .map(path => (index === undefined ? path : index.resolve(path)))
-          .filter((path): path is string => path !== undefined && path.length > 0)
-        if (kept.length > 0) resolved.set(id, [...new Set(kept)])
+      // The three ways this can come back empty look identical from the outside:
+      // no JSON, JSON with no entries, and entries whose paths the index rejects. One
+      // journal line separates them, which is what turned `resolved 0` from a mystery
+      // into a diagnosis (measured 2026-11-30 08:58: asked 1, resolved 0).
+      const kept = new Map<number, readonly string[]>()
+      let rejected = 0
+      if (parsed !== undefined) {
+        for (const [id, paths] of parsed) {
+          const resolved = paths
+            .map(path => (index === undefined ? path : index.resolve(path)))
+            .filter((path): path is string => path !== undefined && path.length > 0)
+          rejected += paths.length - resolved.length
+          if (resolved.length > 0) kept.set(id, [...new Set(resolved)])
+        }
       }
-      return resolved
+      deps.housekeeping?.journal?.info(
+        'dream-map-memories',
+        `map-memories locate: ${String(outcome.text.length)} chars, `
+          + `${parsed === undefined ? 'no parsable JSON' : `${String(parsed.size)} entr(ies)`}, `
+          + `${String(kept.size)} kept, ${String(rejected)} path(s) rejected by the index`,
+        {
+          chars: outcome.text.length,
+          entries: parsed?.size ?? 0,
+          kept: kept.size,
+          rejected,
+          head: outcome.text.slice(0, 400),
+        },
+      )
+      return kept
     } catch {
       // The core treats a throw as "no lookup this tick"; the rows stay unmapped and the
       // next tick retries. Losing the run over a model failure would be worse.
