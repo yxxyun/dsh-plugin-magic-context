@@ -9,10 +9,10 @@ This document records the **effective-behavior contract** between the DSH adapte
 
 | Item | Value |
 |---|---|
-| Magic Context | **v0.49.50** (`80a3504d9`, swept 2026-11-11; the alignment core is still unchanged — `crates/` has **zero** commits between v0.49.48 and v0.49.50 beyond Cargo.toml version bumps, so every entry below keeps its verdict). The tags since v0.46.0 moved only `packages/`: host adapters, dashboard, cli, CI |
+| Magic Context | **v0.49.92** (`git describe` on `/c/data/code/mc-upstream`, 2026-11-30). The v0.49.50 figure this row used to carry was three releases and ten store-schema versions out of date |
 | MC store contract | shape inherited at the v95 cutover, **own lineage since 2026-10-13** (`src/core/memory-bridge.ts:45`; `MEMORY_SCHEMA_MAX_VERSION = 95`) |
 | DeepSeek Harness | **Desktop 0.2.1-rc.1** (host paths below are relative to the DSH checkout) |
-| Adapter | `dsh-plugin-magic-context` 0.9.0, own store **schema v10** (`src/core/stores.ts`) |
+| Adapter | `dsh-plugin-magic-context` 0.9.0, own store **schema v20** (`src/core/stores.ts:26`) |
 
 Scope split: `docs/dsh-plugin-upgrade-followup.md` says **how** to follow an
 upgrade; this file says **where we differ**. Three verdicts are used below:
@@ -48,6 +48,23 @@ numbered entries of §B/§C/§D and re-verify the cited lines: line numbers drif
 with every refactor, the semantics behind them do not.
 
 ---
+
+## Coverage at a glance (2026-11-30, enumerated — not recalled)
+
+Counted by listing both surfaces, not by reading this document's history.
+
+| Surface | Upstream | Here | |
+|---|---|---|---|
+| Tools | `ctx_search`, `ctx_expand`, `ctx_memory`, `ctx_note`, `ctx_reduce` | same five | **5/5** |
+| Slash commands | `ctx-dream`, `ctx-embed`, `ctx-flush`, `ctx-recomp`, `ctx-status`, `ctx-wrapup` | same six, plus `ctx-profile` | **6/6** |
+| Dream tasks | 15 canonical | same 15, cron + lease | **15/15** |
+| Dream tool-loop transport | 7 lanes | 5 lanes (`verify`, `verify-broad`, `maintain-docs`, `map-memories`, `refresh-primers`) | **5/7** |
+| Prompt sections | project-docs, project-memory, user-profile, new-user-profile, session-history, memory-updates, mural | same, mural as text | **7/7** carriers, 1 differing |
+| Functional gaps with no recorded reason | — | mural-as-image, search rerank, history vector search | **3 open** (see §C2) |
+
+**The honest headline**: the user-facing interfaces are covered; three capability
+differences remain, and the document you are reading was wrong about several rows until
+today — which is why this table is enumerated rather than summarised.
 
 ## A. Aligned effective behavior
 
@@ -199,7 +216,7 @@ arithmetic.
 
 | MC module | Status here | Why |
 |---|---|---|
-| `dreamer` — full task set (~90 files: task-executor, scheduler, lease, verify, map-memories, retrospective, primers) | tick slice only (TTL + verify) | curate/verify/expire would double-archive against this adapter's own archive path, and DSH has no cron/lease infrastructure; only the tasks that pay for themselves belong on the existing tick |
+| `dreamer` — full task set (~90 files) | **ported** (15 canonical tasks, cron + per-project lease, `src/core/dream-registry.ts` + `dream-runner.ts` + `dream-lease.ts`) | The row this replaces said "tick slice only (TTL + verify)" and "DSH has no cron/lease infrastructure". Both were true in 2026-10-08 and have been false since; the scheduler, the lease and all 15 tasks exist now. Remaining dreamer gap is transport-only: 5 of upstream's 7 `requiresTools` lanes run the tool loop (see ALIGNMENT.md). |
 | `caveman`, `decay_render` | absent | render-side product features, no DSH surface |
 | `decision_calibration`, `divergence` | absent | analysis lanes with no consumer in this host |
 | `healing` | absent | relies on MC's WAL recovery sweep (see §D) |
@@ -213,6 +230,18 @@ arithmetic.
 | tokenizer calibration, image token estimate, decision calibration | absent | accounting is `chars/4` (`src/core/compartments.ts:59`); image-heavy sessions are underestimated |
 | `edit-marker` (trim old edit/write inputs) | absent | only tool-result content is rewritten (§B4), so giant `edit` diffs stay resident |
 | LKG replay + degraded-pass refusal | absent (structurally unnecessary) | the wire is derived from the append-only log: a failed pass appends nothing, so there is no degraded wire to replace. The premise would return with any in-place rewrite of landed messages — see the survey §3.4 |
+
+### C2. Functional gaps that are NOT platform differences
+
+These three are real capability differences found by enumerating the two surfaces on
+2026-11-30, not by reading this file. None has a documented reason for existing, so each
+needs a decision: port, or record why not.
+
+| Upstream | Here | Difference that shows |
+|---|---|---|
+| `mural/render-mural.ts` + `mural-font.generated.ts` — cues rasterised into a **1092×1092 PNG** (Spleen 5×8 cells, 3 columns, 28px vision tiles, `deflateSync`) and shipped as an **image block** | `<mural>` renders the same cues as **text lines** (`src/core/compartments.ts:561`) | Cost and capacity. An image carries far more anchors per token of budget than an equal number of text lines; measured 2026-11-30 the block currently receives 4 cues and renders them as prose. The block itself works — this is a carrier difference, not a dead lane. |
+| `search-rerank.ts` — a cross-encoder pass over the fused candidate pool via `@cortexkit/subc-client` | **absent** (`grep -rln rerank src/` = 0) | Result ORDER. Fusion (0.7/0.3) still runs, so recall is unaffected; the top of the list is ordered without a reranker. |
+| `compartment-chunk-embedding.ts` + `chunk-embedding-writer.ts` + `recursive-text-splitter.ts` — 512-token windows of session history embedded for semantic search, consumed by `auto-search-worker` | message search is the host's **FTS only** (`ctx.sessionQuery.searchEvents`, `src/core/message-search.ts:54`) | Semantic recall over PAST CONVERSATION. Keyword search over history works; "find the time we discussed X" without the right words does not. Upstream also pays for this with an embedding lane we do not run. |
 
 Adding any of these is a product decision, not an upgrade task: record the
 decision here before writing code. The current ruling — MC classifies its twelve
