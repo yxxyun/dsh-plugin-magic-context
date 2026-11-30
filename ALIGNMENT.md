@@ -306,8 +306,41 @@ map-memories locate: 23 chars, 0 entr(ies), 0 kept, 0 rejected, 13 tool call(s) 
    才变成 13 次调用。这与 `VERIFY_TOOL_INSTRUCTION` 记录的
    「92 text deltas / ZERO tool calls」是同一课。
 
-**未达标部分**：返回空数组的比例过高（连续 3 次）。下一步应检查
-prompt 里的「空数组合法例外」是否被当成逃生口，以及 9 步预算对 637 行的仓库是否够。
+**打通了（2026-11-30 10:20:50）**：
+
+```
+map-memories locate: 47 chars, 1 entr(ies), 1 kept, 0 rejected,
+        12 tool call(s) over 7 step(s), file list 1201 path(s)
+原文: {"files": {"2320": ["scripts/score-diff.mjs"]}}
+2320 映射行: [{"file_path":"scripts/score-diff.mjs","mapping_origin":"mapper"}]
+```
+
+对照同一批的前一轮（10:10:57，清单还没进 prompt）：
+
+```
+locate: 23 chars, 0 entr(ies), 0 kept, listSize undefined
+原文: {"files": {"2320": []}}
+```
+
+**前者 0 kept、后者 1 kept 并落库。** 差别就是文件清单有没有交给模型。
+`2320` 的文本里不含任何路径，所以这个映射只能来自 locate —— 是本车道第一个正例。
+
+打通它一共修掉五个缺陷，每一个都单独可复用：
+
+1. **`locate` 缺数字预算** —— 首版 0 字符，且 `truncated` 无从得知
+2. **「邀请」不是「任务」** —— "Use the read-only tools…" 得到 23 字符、零调用；
+   `PROCEDURE … do not skip step 1` 才得到 12 次调用
+3. **空数组的逃生口是我自己写的** —— 必须写明它的语义后果
+   （"nothing on disk can ever contradict the memory"），而不只是"允许"
+4. **工具不在仓库里运行** —— 模型按
+   `cwd: …\deepseek-harness\default-workspace` 找，于是指向 `skills/story*`
+5. **清单必须排序** —— `openRepoFileIndexes` 并了每个已知项目的树，
+   全局字母序切 1200 条会把本仓库的 `src/` 挤到截断线以外；
+   按批次文本给路径打分后，`listSize 1201` 且目标在列
+
+**仍未达标**：选中的文件语义不对（记忆描述的是增量门控，它选了
+`scripts/score-diff.mjs`）。机制已通，判断质量待调 —— 这是下一步，
+不再是接线问题。
 
 **其余待办**：`maintain-docs` 接线；`no-docs` / `no-primers` 的排查。
 
