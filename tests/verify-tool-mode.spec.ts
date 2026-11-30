@@ -155,4 +155,31 @@ describe('runVerifyTick modes', () => {
       expect(outcome.reason).toBeUndefined()
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
+
+  it('states a hard tool-call budget and says answering beats reading', async () => {
+    // Measured 2026-11-30 08:03: with no stated limit the model spent all 8 steps on 16
+    // tool calls and answered nothing — the ceiling ended the run, not the model.
+    const dir = project()
+    try {
+      const seen = { prompts: [] as string[], toolSchemas: [] as unknown[] }
+      await runVerifyTick({
+        writer: writer({ verified: [] }),
+        identity: 'git:x',
+        projectRoot: dir,
+        llm: llm(seen) as never,
+        tools: tools({ count: 0 }),
+        route: ROUTE,
+        sessionId: 's',
+        journal: journal(),
+        now: () => 1_000,
+      })
+      const prompt = seen.prompts[0] ?? ''
+      expect(prompt).toContain('BUDGET')
+      // The number, not just the word: an unquantified "be efficient" is what failed.
+      expect(prompt).toMatch(/at most \d+ tool calls/)
+      expect(prompt).toContain('STOP CALLING TOOLS')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

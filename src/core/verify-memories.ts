@@ -197,6 +197,19 @@ const VERIFY_SKIP_TTL_MS = 7 * 24 * 60 * 60 * 1000
 /** Deadline for one host-driven turn, under the dream lease. */
 const VERIFY_TOOL_TIMEOUT_MS = 120_000
 
+/** Tool calls a single verify run may make, stated to the model as its budget. */
+const VERIFY_TOOL_CALL_BUDGET = 16
+
+/**
+ * Steps the loop may take.
+ *
+ * A step carries however many calls the model batches — measured at 2 per step — so the
+ * ceiling must exceed `VERIFY_TOOL_CALL_BUDGET / 2`, or the budget can never be reached and
+ * the ceiling silently becomes the real limit. Measured 2026-11-30 08:03: 8 steps × 2 calls
+ * ended the run with no answer.
+ */
+const VERIFY_TOOL_MAX_STEPS = 12
+
 const VERIFY_MAX_TOKENS = 16_384
 /**
  * Wall-clock ceiling for one verify call.
@@ -238,6 +251,15 @@ export const VERIFY_TOOL_INSTRUCTION = [
   // Measured 2026-11-29: four consecutive tool-mode runs emitted 92 text-delta
   // chunks and ZERO tool-call chunks. Naming a first step it has to perform is what
   // turns an invitation into a task.
+  // A budget, stated as a number.
+  //
+  // Measured 2026-11-30 08:03: with no stated limit the model spent all 8 steps on 16
+  // tool calls and answered nothing — the ceiling ended the run, not the model. A lane
+  // that reads forever is indistinguishable from one that cannot answer.
+  `BUDGET: you may make at most ${String(VERIFY_TOOL_CALL_BUDGET)} tool calls in total. `
+    + 'Spend them on the memories where a read decides the verdict, then STOP CALLING TOOLS '
+    + 'and answer with the verdicts you have. Answering with fewer reads is correct and '
+    + 'expected; running out of budget without an answer is a failure.',
   'PROCEDURE — follow it in order, and do not skip step 1:',
   '  1. For each memory that cites a file, read that file (or search for the path/identifier when it is incomplete) and look at the result. Do this BEFORE deciding anything about that memory.',
   '  2. Only then decide its verdict from what you saw.',
@@ -652,7 +674,7 @@ async function collectTextWithTools(
 }
 
 /** Enough for locate-then-read on a few memories, not enough to wander. */
-const VERIFY_TOOL_MAX_STEPS = 8
+
 
 
 function mergeAcrossRoots(
