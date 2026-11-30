@@ -22,7 +22,8 @@ describe('the tool-loop transport', () => {
     const declared = CANONICAL_DREAM_TASKS.filter(
       task => DREAM_TASK_CAPABILITIES[task].transport === 'tool-loop',
     )
-    expect(declared).toEqual(['verify', 'verify-broad'])
+    // `maintain-docs` joined on 2026-11-30: it now hands the lane the same read-only set.
+    expect(declared).toEqual(['maintain-docs', 'verify', 'verify-broad'])
   })
 
   it('matches the lanes a tool set is actually handed to', () => {
@@ -42,12 +43,14 @@ describe('the tool-loop transport', () => {
     expect(verifyLane).toContain('falling back to pasted evidence')
   })
 
-  it('does not claim tool-loop for the lanes that only get an llm', () => {
-    // These three are the known gap recorded in ALIGNMENT.md. Asserting the exact set
-    // means converting one of them later fails here first, instead of quietly leaving the
-    // document wrong.
-    const others = CANONICAL_DREAM_TASKS.filter(task => task !== 'verify' && task !== 'verify-broad')
-    const looping = others.filter(task => DREAM_TASK_CAPABILITIES[task].transport === 'tool-loop')
-    expect(looping).toEqual([])
+  it('does not let an unwired lane claim a transport it cannot use', () => {
+    // Upstream declares SEVEN tool-loop lanes. The three wired here are `verify`,
+    // `verify-broad` and `maintain-docs`; asserting the exact remainder means converting
+    // one of them later fails here first, instead of quietly leaving ALIGNMENT.md wrong.
+    const wired = new Set(['verify', 'verify-broad', 'maintain-docs'])
+    const stillShort = CANONICAL_DREAM_TASKS
+      .filter(task => !wired.has(task))
+      .filter(task => DREAM_TASK_CAPABILITIES[task].transport === 'tool-loop')
+    expect(stillShort).toEqual([])
   })
 })

@@ -1243,6 +1243,13 @@ export function buildMaintainDocsHandler(deps: DreamHandlerDeps): DreamTaskHandl
       ...seam.docFiles === undefined ? {} : { docs: seam.docFiles },
       llm: seam.llm as unknown as MaintainDocsLlm,
       route,
+      // The same read-only set `verify` uses: upstream declares this lane
+      // `requiresTools: true` so the model can check a doc's claim against the code.
+      // The read-only set lives on the verify seam (as it does for `map-memories`' locate).
+      ...deps.verify?.tools === undefined ? {} : (() => {
+        const tools = deps.verify?.tools?.()
+        return tools === undefined ? {} : { tools }
+      })(),
       ...seam.journal === undefined ? {} : { journal: seam.journal },
       now: context.now,
       ...seam.changedSince === undefined ? {} : { changeSummary: seam.changedSince },

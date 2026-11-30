@@ -165,7 +165,11 @@ export const DREAM_TASK_CAPABILITIES: Record<DreamTaskName, DreamTaskCapability>
     tokenBudget: 200_000,
   },
   'maintain-docs': {
-    transport: 'single-shot',
+    // Upstream: `requiresTools: true`, "needs read-only file tools to investigate
+    // documentation corrections". Wired 2026-11-30 — the handler now hands the lane the
+    // same read-only set `verify` uses, so it can check a doc's claim against the code
+    // instead of only reading the preloaded doc bodies.
+    transport: 'tool-loop',
     modelRole: 'decide whether the project docs still describe it, and propose corrections',
     // Proposals land in a side directory; no memory row is touched.
     mutatesMemories: false,

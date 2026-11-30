@@ -34,6 +34,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { runToolLoop, type ToolLoopTools } from './tool-loop.ts'
 import type { Journal } from './journal.ts'
 
 /** Upstream's default target list. */
@@ -64,6 +65,18 @@ export interface MaintainDocsDeps {
   readonly projectRoot?: string
   readonly docs?: readonly string[]
   readonly llm?: MaintainDocsLlm
+  /**
+   * Read-only file tools, when the host offers them.
+   *
+   * Upstream declares this lane `requiresTools: true` — "needs read-only file tools to
+   * investigate documentation corrections". Preloading only the doc bodies means the model
+   * cannot check a claim the docs make against the code, which is the difference between
+   * proposing a correction and guessing one.
+   *
+   * Absent on a tool-less host: the lane then runs single-shot exactly as before, which is
+   * the honest degradation rather than a silent empty answer.
+   */
+  readonly tools?: ToolLoopTools
   readonly route?: { readonly provider: string; readonly model: string }
   readonly journal?: Journal
   readonly now?: number
@@ -86,6 +99,9 @@ export interface MaintainDocsOutcome {
   readonly skipped: number
   readonly reason?: 'no-project-root' | 'no-docs' | 'no-route' | 'no-changes' | 'duplicate'
 }
+
+/** Steps the tool loop may take; a doc investigation needs a handful of reads. */
+const MAINTAIN_DOCS_TOOL_MAX_STEPS = 10
 
 const MAX_TOKENS = 4_000
 const DEFAULT_TIMEOUT_MS = 120_000
@@ -214,7 +230,41 @@ export async function runMaintainDocsTick(deps: MaintainDocsDeps): Promise<Maint
 
   const prompt = buildProposalPrompt({ docs, changes })
   let text = ''
+  // Tool mode first: the model may read the code a doc describes before proposing.
+  if (deps.tools !== undefined) {
+    try {
+      const outcome = await runToolLoop({
+        llm: deps.llm as unknown as Parameters<typeof runToolLoop>[0]['llm'],
+        tools: deps.tools,
+        route: deps.route,
+        messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+        maxTokens: MAX_TOKENS,
+        maxSteps: MAINTAIN_DOCS_TOOL_MAX_STEPS,
+      })
+      deps.journal?.info(
+        'dream-maintain-docs',
+        `maintain-docs[tool]: ${String(outcome.calls.length)} call(s), `
+          + `${String(outcome.text.length)} chars`
+          + `${outcome.truncated ? ', hit the step ceiling' : ''}`,
+        { calls: outcome.calls.length, chars: outcome.text.length, truncated: outcome.truncated },
+      )
+      if (outcome.text.trim().length > 0) text = outcome.text
+      else if (outcome.truncated) {
+        // The ceiling ended the run, not the model: reporting "no changes" here would
+        // blame the docs for our budget.
+        return { ...base, docs: docs.length }
+      }
+    } catch (error) {
+      deps.journal?.warn(
+        'dream-maintain-docs',
+        `maintain-docs[tool]: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  }
   try {
+    if (text.length > 0) {
+      // The tool loop already answered; nothing more to call.
+    } else {
     const deadline = new AbortController()
     const timer = setTimeout(() => deadline.abort(), deps.timeoutMs ?? DEFAULT_TIMEOUT_MS)
     try {
@@ -230,6 +280,7 @@ export async function runMaintainDocsTick(deps: MaintainDocsDeps): Promise<Maint
       }
     } finally {
       clearTimeout(timer)
+    }
     }
   } catch (error) {
     deps.journal?.warn('dream-maintain-docs', `maintain-docs: call failed: ${error instanceof Error ? error.message : String(error)}`)
