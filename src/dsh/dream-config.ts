@@ -48,6 +48,8 @@ export interface DreamRuntimeConfig {
   readonly profileReviewMinSessions: number
   /** Additional trees `verify` may search, always starting with none. */
   readonly verifyExtraRoots: readonly string[]
+  /** Doc filenames `maintain-docs` looks for; empty ⇒ upstream's two names. */
+  readonly docFiles: readonly string[]
 }
 
 const DAY = 24 * 60 * 60 * 1000
@@ -72,6 +74,7 @@ export const DEFAULT_DREAM_CONFIG: DreamRuntimeConfig = {
   // shipped default must not be a state machine that never advances.
   profileReviewMinSessions: 1,
   verifyExtraRoots: [],
+  docFiles: [],
 }
 
 
@@ -140,5 +143,8 @@ export function resolveDreamConfig(configured: unknown): DreamRuntimeConfig {
     verifyExtraRoots: liveStringArray(raw.verifyExtraRoots, [])
       .map(root => root.trim())
       .filter(root => root.length > 0),
+    docFiles: liveStringArray(raw.docFiles, [])
+      .map(name => name.trim())
+      .filter(name => name.length > 0),
   }
 }

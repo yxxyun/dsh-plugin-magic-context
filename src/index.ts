@@ -624,6 +624,13 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
       // The same writer, under the name that says it is a full contract rather
       // than the `dbPath`-only handle above. `map-memories` writes mapping rows.
       ...memoryWriter === undefined ? {} : { memoryWriter },
+      // Upstream's two names, unless the profile overrides them. Empty ⇒ omit, so the
+      // lane falls back to `DEFAULT_DOC_FILES` inside the task and the default stays
+      // upstream-aligned rather than being restated here.
+      ...(() => {
+        const names = readDreamConfig().docFiles
+        return names.length === 0 ? {} : { docFiles: names }
+      })(),
       // The primer side table for `refresh-primers`. Built by the lane, which
       // already holds the open corpus handle — reaching for a second connection
       // here would duplicate `commitDb`'s open/verify/close discipline.

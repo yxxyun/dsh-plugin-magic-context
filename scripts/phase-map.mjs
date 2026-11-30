@@ -51,6 +51,9 @@ const PHASE_BASE = [
   // The host's own loop, asked to run the turn: the hand-assembled request could not be
   // made acceptable, so this pins the three calls that reach the host and the readback.
   'tests/host-turn.spec.ts',
+  // A seam that was declared but never supplied: `docFiles` existed while every project
+  // still got `no-docs` unless it owned one of upstream's two hardcoded filenames.
+  'tests/dream-doc-files.spec.ts',
   // The two verify modes side by side: evidence pasted vs evidence fetched. The
   // pinned difference is that tool mode withholds the file body.
   'tests/verify-tool-mode.spec.ts',

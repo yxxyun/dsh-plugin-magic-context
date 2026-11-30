@@ -298,6 +298,15 @@ export interface MagicContextDshConfig {
      * index hits its file ceiling — 20k source files is the cap.
      */
     verifyExtraRoots?: string[]
+    /**
+     * Doc filenames `maintain-docs` looks for, relative to each project root.
+     *
+     * Upstream hardcodes `ARCHITECTURE.md` / `STRUCTURE.md`. Those names encode one
+     * project's convention: a repository that keeps its documentation in `ALIGNMENT.md`
+     * or `docs/*.md` gets `no-docs` forever, and the lane is indistinguishable from a
+     * broken one. Omitted ⇒ upstream's two names, so the default stays aligned.
+     */
+    docFiles?: string[]
   }
   /**
    * Host-supplied CompactionEngine base class (in-tree glue injects it; when
