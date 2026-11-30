@@ -217,7 +217,7 @@ DROP INDEX IF EXISTS idx_memory_chunks_model;
 跑法：`node scripts/gate-window-probe.mjs`（`PROBE_PROJECT` / `PROBE_REPO` 可覆盖）。
 脚本结束时把文件写回原内容，`git status` 保持干净。
 
-### `tool-loop` 上游是 7 条，本地覆盖 4 条
+### `tool-loop` 上游是 7 条，本地覆盖 5 条
 
 `task-registry.ts` 里 `requiresTools: true` 共 **7** 条（`grep -c` 实测），
 此前本文与项目记忆都写成「5 条」，且列表漏了 `map-memories` 与 `verify-broad` —— **记错了**。
@@ -230,7 +230,7 @@ DROP INDEX IF EXISTS idx_memory_chunks_model;
 | `maintain-docs` | 只读文件工具，调查文档修正 | **tool-loop** | 2026-11-30 接线 |
 | `curate` | **`ctx_memory` 工具**，应用 merge/archive | `host-evidence` | 见下方差异说明 |
 | `retrospective` | 搜索工具，调查过去会话的摩擦点 | `host-evidence` | 需要检索接口，独立一步 |
-| `refresh-primers` | 只读调查工具，回答常驻问题 | `single-shot` | 待接 |
+| `refresh-primers` | 只读调查工具，回答常驻问题 | **tool-loop** | 2026-11-30 接线 |
 
 **`maintain-docs` 的在线状态**：接线完成（`df8a5d7`），但本仓库没有
 `ARCHITECTURE.md` / `STRUCTURE.md`，所以每轮仍报 `no-docs` —— 与上游一致，
@@ -242,7 +242,24 @@ DROP INDEX IF EXISTS idx_memory_chunks_model;
 **未在本机启用**：profile 配置里含既有策略，不宜为验证而改动；
 在线证据因此仍是 `no-docs` 这一条，工具路径本身只有单元测试覆盖。
 
-**覆盖 4 / 7。** `curate` 的上游需求与其余六条不同类，理由记在
+### 每条车道的证据等级（不把"接线完成"当成"跑通了"）
+
+| 车道 | 在线证据 | 备注 |
+|---|---|---|
+| `verify` / `verify-broad` | **有**：7 步 13 次调用 → 3753 字符判决 → 8 verified，回退 0 次 | 工具机制的唯一在线证明 |
+| `map-memories` | **有**：`asked locate about 1`，正例 `1 kept` 并落库 | 首个模型产出的映射 |
+| `maintain-docs` | 仅有 `no-docs`（车道在跑，工具路径未被触发） | handler 级测试 + 变异验证 |
+| `refresh-primers` | 仅有 `no-primers`（primers 表为 0） | 3 条接线测试 |
+| `curate` | `dry run: 0 merge, 0 archive, 3 keep` | 按设计不同类 |
+
+`verify` 与另外三条共用**同一段接线**（`deps.verify.tools()` → `runToolLoop`），
+所以工具机制在线上已被证明；后两条缺的是**本机没有候选**
+（没有那两个文档名、没有 primer 簇），不是接线可疑。
+要补这两条的在线证据，需配 `dreamer.docFiles` 或攒出一个 primer 簇 —— 都是环境决定。
+
+**7 条里唯一还没碰的是 `retrospective`**：它的工具需求是检索接口，是独立一步。
+
+**覆盖 5 / 7。** `curate` 的上游需求与其余六条不同类，理由记在
 `dream-registry.ts` 的 `curate` 条目里：它要的是会改状态的 `ctx_memory`，
 本适配器用「模型返 JSON、宿主应用」达到同样终态，且 `curateDryRun` 默认 true
 （未 opt-in 前不写任何东西）。给模型一个可写工具会增加一条本宿主没有审批路径的
