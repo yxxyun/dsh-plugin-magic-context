@@ -1301,6 +1301,17 @@ export function buildCompressCuesHandler(deps: DreamHandlerDeps): DreamTaskHandl
         if (Date.now() - startedAt > CHUNK_BUDGET_MS) break
         round += 1
         if (round >= CHUNK_CEILING) break
+        seam.journal?.info(
+          'dream-compress-cues',
+          `compress-cues queued for ${identity}: ${ids.join(', ')}`,
+          {
+            identity,
+            queuedIds: ids,
+            // The rank the queue assigned, so "picked the wrong rows" can be told apart
+            // from "ranked right but the row was excluded before the queue".
+            ranks: ids.map(id => ({ id, rank: rankOf.get(id) ?? null })),
+          },
+        )
         current = await runCompressCuesTick({
           writer,
           identity,
