@@ -28,6 +28,7 @@ import { runVerifyTick, type VerifyLlm } from '../core/verify-memories.ts'
 import { runToolLoop, type ToolLoopTools } from '../core/tool-loop.ts'
 import { compareMemoryPriority } from '../core/memory-budget.ts'
 import { scoreMemory } from '../core/memory-scoring.ts'
+import { makeDomainResolver } from './memory-lane.ts'
 import { runMapMemoriesTick } from '../core/map-memories.ts'
 import { openRepoFileIndexes } from '../core/repo-files.ts'
 import { runCompressCuesTick, type CompressCuesLlm } from '../core/compress-cues.ts'
@@ -1165,8 +1166,25 @@ export function buildCompressCuesHandler(deps: DreamHandlerDeps): DreamTaskHandl
     // `MemoryRecord.retrievalCount` is `number | null` while `RankableMemory` wants
     // `number | undefined`; build the rankable projection instead of spreading the row,
     // so the comparator sees exactly the five fields it documents.
-    const recallOrder = seam.memoryWriter
-      .listMemories(context.projectPath, { now: context.now })
+    // Cue every identity recall can render, not just this project.
+    //
+    // `memory-bridge`'s `peersFor` puts the DOMAIN's member projects into the same pool
+    // (`memory-bridge.ts:691`), so the block draws rows from sibling projects too.
+    // Measured 2026-12-02 01:00: the recalled 40 spanned `dir:af36666a8eb6`,
+    // `dir:4b05fa030495` and `dir:ad68640d0cd5` (`members: 12`), and the two siblings had
+    // **zero** cued rows — 245 and 100 active memories, none cued. So the block could only
+    // ever show cues for this project's share, which is why 44% corpus coverage produced a
+    // 14-cue block. Coverage was never the whole story; scope was.
+    const writer = seam.memoryWriter
+    const resolveDomains = makeDomainResolver(seam.stores)
+    const peers = resolveDomains(context.projectPath) ?? []
+    const peerIdentities = [...new Set(
+      peers.flatMap((domain: { identity: string; members?: readonly string[] }) =>
+        domain.members === undefined ? [domain.identity] : domain.members),
+    )].filter(identity => identity !== context.projectPath)
+    const cueIdentities = [context.projectPath, ...peerIdentities]
+    const recallOrder = cueIdentities
+      .flatMap(identity => writer.listMemories(identity, { now: context.now }))
       .map(row => ({
         row,
         rankable: {
@@ -1208,64 +1226,63 @@ export function buildCompressCuesHandler(deps: DreamHandlerDeps): DreamTaskHandl
     }
     const priority = (row: { readonly id: number }): number =>
       retired(row) ? Number.MIN_SAFE_INTEGER : -(rankOf.get(row.id) ?? Number.MAX_SAFE_INTEGER)
-    const outcome = await runCompressCuesTick({
-      writer: seam.memoryWriter,
-      identity: context.projectPath,
-      priority,
-      batchSize: COMPRESS_CUES_CHUNK_SIZE,
-      llm: seam.llm as unknown as CompressCuesLlm,
-      route,
-      ...seam.journal === undefined ? {} : { journal: seam.journal },
-      now: () => context.now,
-    })
-    // Drain the candidate set in several chunks, the way upstream does inside one run
-    // (`compress-cues.ts:266` walks every chunk of 40 within the run's deadline).
+    // One drain per identity, sharing ONE wall-clock budget.
     //
-    // One batch per tick meant 625 memories took 21 daily runs to cover, so the mural
-    // could only ever show the rows one batch happened to reach. Measured 2026-11-29:
-    // the recalled 40 rows and the cued rows were different subsets, and `<mural>`
-    // reported 0 cues for a project that had 30.
-    //
-    // Bounded on three sides so a slow model cannot hold the lease: chunk count, total
-    // wall time, and "stop as soon as a chunk makes no progress" — that last one is what
-    // ends the loop when the model starts returning unusable answers.
-    const handled: number[] = []
+    // Each identity is a separate corpus namespace (the writer takes an identity), so the
+    // write has to run per identity even though the ranking is global. The budget is
+    // divided up front so the first identity cannot eat the whole tick — the sibling that
+    // made this necessary (`dir:ad68640d0cd5`, 245 memories, 0 cued) would otherwise never
+    // be reached.
+    const startedAt = Date.now()
+    const perIdentityBudget = Math.max(120_000, Math.floor(CHUNK_BUDGET_MS / cueIdentities.length))
     let written = 0
     let rejected = 0
     let scanned = 0
-    let pool = outcome.pool
-    let lastReason: typeof outcome.reason = outcome.reason
-    const startedAt = Date.now()
-    const chunks: number = CHUNK_CEILING
-    let round = 0
-    let current = outcome
-    while (round < chunks) {
-      written += current.written
-      rejected += current.rejected
-      scanned += current.scanned
-      pool = current.pool
-      lastReason = current.reason
-      if (current.reason !== undefined && current.reason !== 'empty-pool') break
-      // Nothing examined means every remaining row is already cued or latched.
-      if (current.scanned === 0) break
-      const ids = current.handledIds ?? []
-      if (ids.length === 0) break
-      handled.push(...ids)
-      if (Date.now() - startedAt > CHUNK_BUDGET_MS) break
-      round += 1
-      if (round >= chunks) break
-      current = await runCompressCuesTick({
-        ...seam.llm === undefined ? {} : { llm: seam.llm as unknown as CompressCuesLlm },
-        writer: seam.memoryWriter,
-        identity: context.projectPath,
+    let pool = 0
+    let lastReason: string | undefined
+    for (const identity of cueIdentities) {
+      const handled: number[] = []
+      let round = 0
+      let current = await runCompressCuesTick({
+        writer,
+        identity,
         priority,
         batchSize: COMPRESS_CUES_CHUNK_SIZE,
+        llm: seam.llm as unknown as CompressCuesLlm,
         route,
         ...seam.journal === undefined ? {} : { journal: seam.journal },
-        excludeIds: handled,
         now: () => context.now,
       })
+      while (round < CHUNK_CEILING) {
+        written += current.written
+        rejected += current.rejected
+        scanned += current.scanned
+        pool = current.pool
+        if (current.reason !== undefined) lastReason = current.reason
+        if (current.reason !== undefined && current.reason !== 'empty-pool') break
+        // Nothing examined means every remaining row is already cued or latched.
+        if (current.scanned === 0) break
+        const ids = current.handledIds ?? []
+        if (ids.length === 0) break
+        handled.push(...ids)
+        if (Date.now() - startedAt > CHUNK_BUDGET_MS) break
+        if (Date.now() - startedAt > perIdentityBudget * (cueIdentities.indexOf(identity) + 1)) break
+        round += 1
+        if (round >= CHUNK_CEILING) break
+        current = await runCompressCuesTick({
+          writer,
+          identity,
+          priority,
+          batchSize: COMPRESS_CUES_CHUNK_SIZE,
+          llm: seam.llm as unknown as CompressCuesLlm,
+          route,
+          ...seam.journal === undefined ? {} : { journal: seam.journal },
+          excludeIds: handled,
+          now: () => context.now,
+        })
+      }
     }
+
     const failed = lastReason === 'llm-failed' || lastReason === 'parse-failed'
     return {
       status: failed ? 'failed' : 'ok',
@@ -1275,7 +1292,7 @@ export function buildCompressCuesHandler(deps: DreamHandlerDeps): DreamTaskHandl
       summary: lastReason === undefined
         ? `${String(written)} cues written, ${String(rejected)} over budget, `
           + `${String(scanned)} of ${String(pool)} examined`
-          + `${round > 0 ? ` in ${String(round + 1)} chunks` : ''}`
+          + `${cueIdentities.length > 1 ? ` across ${String(cueIdentities.length)} identit(ies)` : ''}`
         : written > 0
           ? `${String(written)} cues written before: ${lastReason}`
           : `nothing written: ${lastReason}`,

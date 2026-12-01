@@ -607,6 +607,14 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
                 : [...(memoryWriter.muralCueState(memoryIdentity, memories.rows.map(row => row.id)).values())]
                   .filter(entry => entry.cue !== null && entry.hash !== null).length,
               muralCues: mural.muralCues?.length ?? 0,
+              // WHICH rows, not just how many.
+              //
+              // Two rounds of fixing the cue queue were spent inferring the recalled set
+              // from `muralCandidates` alone, and both guesses were wrong: coverage went
+              // 20% → 44% while the block stayed at 13 cues, so the queue was demonstrably
+              // cueing rows recall never renders. The ids are the only way to see that
+              // without guessing, and 40 numbers are cheap in a journal row.
+              recalledIds: memories.rows.map(row => row.id),
               projects: [...new Set(memories.rows.map(row => row.projectPath.slice(0, 24)))],
             },
             sessionId,
