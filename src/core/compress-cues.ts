@@ -234,7 +234,7 @@ export interface CompressCuesOutcome {
  * quarter of that quadrupled the fixed per-call cost (system prompt, output format, JSON
  * skeleton) without buying anything.
  */
-const DEFAULT_BATCH = 40
+const DEFAULT_BATCH = 20
 /**
  * Output budget for one batch.
  *

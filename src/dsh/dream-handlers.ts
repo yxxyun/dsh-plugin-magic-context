@@ -27,6 +27,7 @@ import { runClassifyTick, type ClassifyLlm } from '../core/classify-memories.ts'
 import { runVerifyTick, type VerifyLlm } from '../core/verify-memories.ts'
 import { runToolLoop, type ToolLoopTools } from '../core/tool-loop.ts'
 import { compareMemoryPriority } from '../core/memory-budget.ts'
+import { scoreMemory } from '../core/memory-scoring.ts'
 import { runMapMemoriesTick } from '../core/map-memories.ts'
 import { openRepoFileIndexes } from '../core/repo-files.ts'
 import { runCompressCuesTick, type CompressCuesLlm } from '../core/compress-cues.ts'
@@ -268,7 +269,7 @@ export interface HousekeepingHandlerDeps {
    * Absent on a host whose memory lane is down: the cue queue then stays id-ordered.
    */
   readonly memoryScoring?: (identity: string) => {
-    readonly config: { readonly enabled: boolean }
+    readonly config: { readonly enabled: boolean; readonly archiveThreshold: number }
     readonly statsById: ReadonlyMap<number, { readonly hits: number; readonly lastHitAt?: number; readonly localArchived?: boolean }>
   }
   /**
@@ -1116,7 +1117,7 @@ export function buildMapMemoriesHandler(deps: DreamHandlerDeps): DreamTaskHandle
  * four times the per-cue overhead. Measured 2026-12-01 on this adapter before the change:
  * 30 cues per night at 10 per chunk versus the ~480 upstream drains in one run.
  */
-const COMPRESS_CUES_CHUNK_SIZE = 40
+const COMPRESS_CUES_CHUNK_SIZE = 20
 
 /**
  * How many model calls one `compress-cues` tick may make.
@@ -1179,9 +1180,34 @@ export function buildCompressCuesHandler(deps: DreamHandlerDeps): DreamTaskHandl
       }))
       .sort((left, right) => compareMemoryPriority(left.rankable, right.rankable))
       .map(entry => entry.row)
+    const rowsById = new Map(recallOrder.map(row => [row.id, row] as const))
     const rankOf = new Map(recallOrder.map((row, index) => [row.id, index] as const))
+    // Recall also DROPS rows it scores below `archiveThreshold` before ordering
+    // (`memory-bridge.ts:1238` adds them to `retiredIds`, and `pick()` filters them out).
+    // A cue queue that ranks purely by the comparator spends its batches on rows the
+    // block will never render — measured 2026-12-01: coverage rose 20% → 36% while
+    // `muralCandidates` stayed at 13, because the new cues landed on retired rows.
+    const scoring = seam.memoryScoring?.(context.projectPath)
+    const retired = (row: { readonly id: number }): boolean => {
+      if (scoring === undefined || !scoring.config.enabled) return false
+      const stat = scoring.statsById.get(row.id)
+      if (stat?.localArchived === true) return true
+      const memory = rowsById.get(row.id)
+      if (memory === undefined) return false
+      const score = scoreMemory(
+        {
+          importance: memory.importance,
+          category: memory.category,
+          hits: stat?.hits ?? 0,
+          ...stat?.lastHitAt === undefined ? {} : { lastHitAt: stat.lastHitAt },
+        },
+        scoring.config as never,
+        context.now,
+      )
+      return score < scoring.config.archiveThreshold
+    }
     const priority = (row: { readonly id: number }): number =>
-      -(rankOf.get(row.id) ?? Number.MAX_SAFE_INTEGER)
+      retired(row) ? Number.MIN_SAFE_INTEGER : -(rankOf.get(row.id) ?? Number.MAX_SAFE_INTEGER)
     const outcome = await runCompressCuesTick({
       writer: seam.memoryWriter,
       identity: context.projectPath,
