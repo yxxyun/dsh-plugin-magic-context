@@ -63,6 +63,9 @@ const PHASE_BASE = [
   // The cue queue must share recall's ORDER, not just its corpus — the id sort it
   // replaced was justified by a premise that measurement contradicted.
   'tests/compress-cues-order.spec.ts',
+  // Throughput constants matched to upstream's arithmetic (40 per chunk, "~12 chunks
+  // for a 470-memory pool") so a "keep it small" edit fails here first.
+  'tests/compress-cues-throughput.spec.ts',
   // The two verify modes side by side: evidence pasted vs evidence fetched. The
   // pinned difference is that tool mode withholds the file body.
   'tests/verify-tool-mode.spec.ts',

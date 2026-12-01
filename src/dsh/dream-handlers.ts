@@ -1107,15 +1107,38 @@ export function buildMapMemoriesHandler(deps: DreamHandlerDeps): DreamTaskHandle
 }
 
 /**
+ * Memories per model call — upstream's `COMPRESS_CUES_CHUNK_SIZE`
+ * (`mural/compress-cues.ts:67`).
+ *
+ * Was 10. Upstream's own arithmetic is why it is 40: "First run on a 470-memory pool is
+ * ~12 chunks". At 10 the same pool is 47 calls, and each call pays the same fixed cost —
+ * system prompt, output format, JSON skeleton — so a quarter-size chunk buys nothing but
+ * four times the per-cue overhead. Measured 2026-12-01 on this adapter before the change:
+ * 30 cues per night at 10 per chunk versus the ~480 upstream drains in one run.
+ */
+const COMPRESS_CUES_CHUNK_SIZE = 40
+
+/**
  * How many model calls one `compress-cues` tick may make.
  *
- * Upstream walks every chunk of 40 inside one run; eight calls is the same spirit with a
- * ceiling that keeps a slow or verbose model from holding the dream lease.
+ * Upstream has no such ceiling: it bounds the run by `timeout_minutes` alone and walks
+ * every chunk (12 for a 470-memory pool). This ceiling exists only so a stalled model
+ * cannot hold the dream lease forever, so it is sized to the budget below rather than to
+ * a hunch: 32 chunks × 40 = 1 280 memories, comfortably past this corpus.
  */
-const CHUNK_CEILING = 8
+const CHUNK_CEILING = 32
 
-/** Wall-clock ceiling for one tick's chunk drain, well under the 5-minute lease. */
-const CHUNK_BUDGET_MS = 240_000
+/**
+ * Wall-clock ceiling for one tick's chunk drain.
+ *
+ * Upstream's `CHUNK_TIMEOUT_FLOOR_MS = 240_000` is a PER-CHUNK floor, not a run budget —
+ * the run is bounded by `timeout_minutes` (schema floor 5, `config/schema/magic-context.ts:282`).
+ * This constant used to be 240 000 and was read as the whole tick's budget, which is what
+ * cut a run to three chunks. It is now a run budget at the same scale as upstream's
+ * timeout: ten minutes, still under the fifteen-minute dream lease (900 s) so the
+ * scheduler always gets the lease released rather than expired.
+ */
+const CHUNK_BUDGET_MS = 600_000
 
 /** `compress-cues`: one mnemonic anchor per memory, for the mural block. */
 export function buildCompressCuesHandler(deps: DreamHandlerDeps): DreamTaskHandler {
@@ -1163,6 +1186,7 @@ export function buildCompressCuesHandler(deps: DreamHandlerDeps): DreamTaskHandl
       writer: seam.memoryWriter,
       identity: context.projectPath,
       priority,
+      batchSize: COMPRESS_CUES_CHUNK_SIZE,
       llm: seam.llm as unknown as CompressCuesLlm,
       route,
       ...seam.journal === undefined ? {} : { journal: seam.journal },
@@ -1208,6 +1232,8 @@ export function buildCompressCuesHandler(deps: DreamHandlerDeps): DreamTaskHandl
         ...seam.llm === undefined ? {} : { llm: seam.llm as unknown as CompressCuesLlm },
         writer: seam.memoryWriter,
         identity: context.projectPath,
+        priority,
+        batchSize: COMPRESS_CUES_CHUNK_SIZE,
         route,
         ...seam.journal === undefined ? {} : { journal: seam.journal },
         excludeIds: handled,

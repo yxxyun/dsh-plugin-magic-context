@@ -226,7 +226,15 @@ export interface CompressCuesOutcome {
  * 32 000 allowance, and the handler drains up to eight chunks per tick, so a tick still
  * covers 80 rows.
  */
-const DEFAULT_BATCH = 10
+/**
+ * Memories per call when the caller does not say.
+ *
+ * Upstream's `COMPRESS_CUES_CHUNK_SIZE` is 40 (`mural/compress-cues.ts:67`), and its own
+ * arithmetic assumes it: "First run on a 470-memory pool is ~12 chunks". Defaulting to a
+ * quarter of that quadrupled the fixed per-call cost (system prompt, output format, JSON
+ * skeleton) without buying anything.
+ */
+const DEFAULT_BATCH = 40
 /**
  * Output budget for one batch.
  *
