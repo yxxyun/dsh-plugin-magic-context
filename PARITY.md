@@ -231,6 +231,40 @@ arithmetic.
 | `edit-marker` (trim old edit/write inputs) | absent | only tool-result content is rewritten (§B4), so giant `edit` diffs stay resident |
 | LKG replay + degraded-pass refusal | absent (structurally unnecessary) | the wire is derived from the append-only log: a failed pass appends nothing, so there is no degraded wire to replace. The premise would return with any in-place rewrite of landed messages — see the survey §3.4 |
 
+### C1. `compress-cues` throughput: aligned to upstream's outcome, not its constant
+
+Upstream: `COMPRESS_CUES_CHUNK_SIZE = 40`, "First run on a 470-memory pool is ~12 chunks",
+per-chunk slice `min(remaining, max(240_000, remaining/chunksRemaining))`, run bounded by
+`timeout_minutes` (≥5).
+
+This adapter originally ran 10 per chunk under a 240 s **whole-run** budget and drained 30
+memories a night, leaving the corpus at 19% cued.
+
+Taking upstream's 40 literally produced **zero cues**:
+
+```
+batch 40 → reasoningChars 55 821, answerChars 0, finish "aborted"   (240 s slice)
+batch 30 → 31 443 once, 81 311 the next (max-tokens)
+batch 10 → completes in ~10 s
+```
+
+Reasoning scales superlinearly with the batch on `deepseek-v4.1-flash`, and upstream's own
+slice formula still yields 240 s when twelve chunks remain — so upstream's constant assumes
+a model that does not behave this way.
+
+**Decision: 20 per chunk**, which is the largest size measured to complete:
+
+```
+batch 20 → three chunks, 20 + 20 + 19 cues in one run (~60 s per chunk)
+```
+
+Plus the two budgets upstream actually has: a multi-minute run budget (600 s, under the
+900 s lease) and a chunk ceiling that cannot become the real limit (32 × 20 = 640).
+
+**Recorded as a deviation on purpose**: the constant differs (20 vs 40), the outcome does
+not (drain the backlog in one run). Re-check this number if the routed model changes — it is
+a property of the model's reasoning behaviour, not of the task.
+
 ### C2. Functional gaps that are NOT platform differences
 
 These three are real capability differences found by enumerating the two surfaces on
