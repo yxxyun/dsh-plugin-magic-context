@@ -624,6 +624,10 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
       // The same writer, under the name that says it is a full contract rather
       // than the `dbPath`-only handle above. `map-memories` writes mapping rows.
       ...memoryWriter === undefined ? {} : { memoryWriter },
+      // The recall scorer, so `compress-cues` cues the rows the injection path renders.
+      // Same accessor the pre-step uses (`lane.memoryScoring`), not a second config
+      // derivation — one ordering or the two lanes drift apart again.
+      memoryScoring: (identity: string) => lane.memoryScoring(identity),
       // Upstream's two names, unless the profile overrides them. Empty ⇒ omit, so the
       // lane falls back to `DEFAULT_DOC_FILES` inside the task and the default stays
       // upstream-aligned rather than being restated here.

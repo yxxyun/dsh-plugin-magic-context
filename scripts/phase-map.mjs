@@ -60,6 +60,9 @@ const PHASE_BASE = [
   // The same three states for the primers lane: tool answer is final, tool-less host
   // still asks once, and an empty loop must not leave a standing question unanswered.
   'tests/refresh-primers-wiring.spec.ts',
+  // The cue queue must share recall's ORDER, not just its corpus — the id sort it
+  // replaced was justified by a premise that measurement contradicted.
+  'tests/compress-cues-order.spec.ts',
   // The two verify modes side by side: evidence pasted vs evidence fetched. The
   // pinned difference is that tool mode withholds the file body.
   'tests/verify-tool-mode.spec.ts',

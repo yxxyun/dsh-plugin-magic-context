@@ -26,6 +26,7 @@ const PRECONDITION_RETRY_MS = 5 * 60_000
 import { runClassifyTick, type ClassifyLlm } from '../core/classify-memories.ts'
 import { runVerifyTick, type VerifyLlm } from '../core/verify-memories.ts'
 import { runToolLoop, type ToolLoopTools } from '../core/tool-loop.ts'
+import { scoreMemory } from '../core/memory-scoring.ts'
 import { runMapMemoriesTick } from '../core/map-memories.ts'
 import { openRepoFileIndexes } from '../core/repo-files.ts'
 import { runCompressCuesTick, type CompressCuesLlm } from '../core/compress-cues.ts'
@@ -258,6 +259,18 @@ export interface HousekeepingHandlerDeps {
    * the lane reporting "no primer store" forever.
    */
   readonly primerStore?: () => PrimerStorePort | undefined
+  /**
+   * The recall scorer the injection path uses, resolved per run.
+   *
+   * `compress-cues` must cue the rows recall will actually render, and recall keeps a
+   * `scoreMemory`-ordered prefix (`memory-bridge.ts` `pick()`). Sharing this accessor —
+   * rather than re-deriving a config — is what keeps the two lanes on one ordering.
+   * Absent on a host whose memory lane is down: the cue queue then stays id-ordered.
+   */
+  readonly memoryScoring?: (identity: string) => {
+    readonly config: { readonly enabled: boolean }
+    readonly statsById: ReadonlyMap<number, { readonly hits: number; readonly lastHitAt?: number; readonly localArchived?: boolean }>
+  }
   /**
    * Doc files `maintain-docs` should consider.
    *
@@ -1114,9 +1127,35 @@ export function buildCompressCuesHandler(deps: DreamHandlerDeps): DreamTaskHandl
     const route = seam.route?.()
     if (route === undefined) return { status: 'skipped', summary: 'no llm route is known yet' }
     if (seam.llm === undefined) return { status: 'skipped', summary: 'no llm in this build' }
+    // Cue what recall renders: the same S(t) score `pick()` orders by.
+    const scoring = seam.memoryScoring?.(context.projectPath)
+    // The priority seam only receives the id (that is the shape `compress-cues` needs),
+    // so the scoring inputs come from one read of the pool here rather than per row.
+    const rowsById = new Map(
+      seam.memoryWriter.listMemories(context.projectPath, { now: context.now })
+        .map(row => [row.id, row] as const),
+    )
+    const priority = scoring === undefined || !scoring.config.enabled
+      ? undefined
+      : (row: { readonly id: number }): number => {
+        const stat = scoring.statsById.get(row.id)
+        const memory = rowsById.get(row.id)
+        if (memory === undefined) return 0
+        return scoreMemory(
+          {
+            importance: memory.importance,
+            category: memory.category,
+            hits: stat?.hits ?? 0,
+            ...stat?.lastHitAt === undefined ? {} : { lastHitAt: stat.lastHitAt },
+          },
+          scoring.config as never,
+          context.now,
+        )
+      }
     const outcome = await runCompressCuesTick({
       writer: seam.memoryWriter,
       identity: context.projectPath,
+      ...priority === undefined ? {} : { priority },
       llm: seam.llm as unknown as CompressCuesLlm,
       route,
       ...seam.journal === undefined ? {} : { journal: seam.journal },

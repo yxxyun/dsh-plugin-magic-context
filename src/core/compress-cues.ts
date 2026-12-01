@@ -150,6 +150,17 @@ export interface CompressCuesDeps {
   readonly now?: () => number
   readonly batchSize?: number
   /**
+   * Recall priority for a row — higher first.
+   *
+   * The mural renders what recall surfaces, and recall keeps a `scoreMemory`-ordered
+   * prefix, so the cue queue has to share that order or it cues rows nobody reads.
+   * Injected (not imported) so this module keeps no dependency on the store or the
+   * scoring config, and a test can state the order directly.
+   *
+   * Absent ⇒ ascending id, the previous behaviour.
+   */
+  readonly priority?: (row: { readonly id: number }) => number
+  /**
    * Rows this caller has already handled in the current tick.
    *
    * Upstream drains the whole candidate set in ONE run, in chunks of
@@ -366,18 +377,31 @@ export async function runCompressCuesTick(deps: CompressCuesDeps): Promise<Compr
       if (state === undefined || state.cue === null || state.hash === null) return true
       return state.hash !== hash
     })
-    // Oldest ids first, because that is the order recall uses.
+    // Cue the rows recall will actually render, in recall's own order.
     //
-    // The mural can only show a cue for a row recall actually surfaces, and
-    // `memory-bridge.ts` builds its pool with no ORDER BY — rowid order, i.e. ascending
-    // id. `listMemories` orders by `category, updated_at DESC, id`, so the two lanes were
-    // walking disjoint parts of the corpus: measured 2026-11-30 01:08, a project with 35
-    // cues reported `muralCandidates: 0` for the 40 rows it had just recalled.
+    // This used to sort by ascending id, justified by the claim that "`memory-bridge.ts`
+    // builds its pool with no ORDER BY — rowid order, i.e. ascending id". **That premise
+    // was wrong.** The pool query has no ORDER BY, but `pick()` then orders it by
+    // `scoreMemory` descending (S(t) score, MC priority as tiebreak) and keeps a priority
+    // prefix. So recall reads the HIGHEST-SCORING rows while the cue lane walked from the
+    // lowest ids: two lanes on opposite ends of the corpus.
     //
-    // Sorting here makes the lanes converge instead of hoping they intersect. Upstream
-    // has the same shape of problem and solves it the same way: cue the rows the block
-    // will actually render.
-    .sort((left, right) => left.id - right.id)
+    // Measured 2026-12-01, `dir:af36666a8eb6`: the lowest 40 active ids were 40/40 cued
+    // while the 40 rows actually recalled carried only 8 cues — the journal's own
+    // `muralCandidates` field said so every pass. The id sort was not converging, it was
+    // cuing the tail.
+    //
+    // `priority` is a seam rather than an import so this module stays model- and
+    // store-agnostic; when absent the old id order remains as the deterministic fallback.
+    .sort(deps.priority === undefined
+      ? (left, right) => left.id - right.id
+      : (left, right) => {
+        const priority = deps.priority
+        const byPriority = (priority === undefined ? 0 : priority(right)) - (priority === undefined ? 0 : priority(left))
+        // Ties by id so the queue is stable across runs: an unstable order would make
+        // `slice` pick a different batch each tick and the tail could starve.
+        return byPriority !== 0 ? byPriority : left.id - right.id
+      })
     .slice(0, deps.batchSize ?? DEFAULT_BATCH)
   if (due.length === 0) {
     deps.journal?.info('dream-compress-cues', 'compress-cues: every cue is current', { pool: pool.length })
