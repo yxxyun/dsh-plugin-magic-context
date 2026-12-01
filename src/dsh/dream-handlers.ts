@@ -1182,7 +1182,17 @@ export function buildCompressCuesHandler(deps: DreamHandlerDeps): DreamTaskHandl
       peers.flatMap((domain: { identity: string; members?: readonly string[] }) =>
         domain.members === undefined ? [domain.identity] : domain.members),
     )].filter(identity => identity !== context.projectPath)
+    // Serve the biggest backlog first, then let each identity use what it needs.
+    //
+    // An even split looked fair and was useless: with 13 identities a slice is ~45 s while
+    // one chunk takes ~60 s, so every peer started a chunk and timed out without writing
+    // anything (measured 2026-12-02: peers stayed at 0 cued while the own project — already
+    // 58% cued — took the first slices). Ordering by uncued rows puts a project that has
+    // never been cued ahead of one that is nearly done.
     const cueIdentities = [context.projectPath, ...peerIdentities]
+    // The scope is the whole question here: recall renders domain peers, and two rounds
+    // were spent on ordering while the lane was cueing one project out of three. Print the
+    // resolved scope every run so the next investigation starts from it.
     const recallOrder = cueIdentities
       .flatMap(identity => writer.listMemories(identity, { now: context.now }))
       .map(row => ({
@@ -1234,7 +1244,30 @@ export function buildCompressCuesHandler(deps: DreamHandlerDeps): DreamTaskHandl
     // made this necessary (`dir:ad68640d0cd5`, 245 memories, 0 cued) would otherwise never
     // be reached.
     const startedAt = Date.now()
-    const perIdentityBudget = Math.max(120_000, Math.floor(CHUNK_BUDGET_MS / cueIdentities.length))
+    // Backlog order, computed from the cue state rather than the pool size: the own project
+    // is the largest pool here AND the only one partly cued, so size would rank it first.
+    const backlog = cueIdentities.map(identity => {
+      const rows = writer.listMemories(identity, { now: context.now })
+      const state = writer.muralCueState(identity, rows.map(row => row.id))
+      const uncued = rows.filter(row => {
+        const entry = state.get(row.id)
+        return entry === undefined || entry.cue === null
+      }).length
+      return { identity, uncued }
+    }).sort((left, right) => right.uncued - left.uncued)
+    cueIdentities.length = 0
+    cueIdentities.push(...backlog.map(entry => entry.identity))
+    seam.journal?.info(
+      'dream-compress-cues',
+      `compress-cues scope: ${String(cueIdentities.length)} identit(ies) by backlog — ${backlog.map(entry => `${entry.identity}(${String(entry.uncued)})`).join(', ')}`,
+      {
+        projectPath: context.projectPath,
+        domainAnswers: peers.length,
+        peerIdentities,
+        hasStores: seam.stores !== undefined,
+      },
+    )
+
     let written = 0
     let rejected = 0
     let scanned = 0
@@ -1266,7 +1299,6 @@ export function buildCompressCuesHandler(deps: DreamHandlerDeps): DreamTaskHandl
         if (ids.length === 0) break
         handled.push(...ids)
         if (Date.now() - startedAt > CHUNK_BUDGET_MS) break
-        if (Date.now() - startedAt > perIdentityBudget * (cueIdentities.indexOf(identity) + 1)) break
         round += 1
         if (round >= CHUNK_CEILING) break
         current = await runCompressCuesTick({
