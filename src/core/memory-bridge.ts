@@ -1251,10 +1251,16 @@ export function openMemoryBridge(options: MemoryBridgeOptions): MemoryBridge {
             candidates: readonly MemoryRow[],
             budgetTokens: number,
           ): MemoryRow[] => {
-            // Priority order picks the budget (S(t) score desc first when the
-            // decay scoring is on, MC priority as the tiebreak); the render
-            // order is MC's category order, so the injected block reads like
+            // Priority order picks the budget: `compareMemoryPriority` — permanent →
+            // utilityTier → seenCount → content length → id (`memory-budget.ts:51`).
+            // The render order is MC's category order, so the injected block reads like
             // the OpenCode/Pi block.
+            //
+            // This comment used to say "S(t) score desc first when the decay scoring is
+            // on". That was wrong, and it misled the cue lane: `scoreOf` below is
+            // consulted ONLY for the archive threshold, never for ordering. Measured
+            // 2026-12-01 — a cue queue built on the score converged to 11 of 40 recalled
+            // rows, while one built on this comparator reaches the rows recall renders.
             const usable = scoringActive
               ? candidates.filter(row => !retiredIds.has(row.id))
               : candidates

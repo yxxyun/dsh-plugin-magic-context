@@ -26,7 +26,7 @@ const PRECONDITION_RETRY_MS = 5 * 60_000
 import { runClassifyTick, type ClassifyLlm } from '../core/classify-memories.ts'
 import { runVerifyTick, type VerifyLlm } from '../core/verify-memories.ts'
 import { runToolLoop, type ToolLoopTools } from '../core/tool-loop.ts'
-import { scoreMemory } from '../core/memory-scoring.ts'
+import { compareMemoryPriority } from '../core/memory-budget.ts'
 import { runMapMemoriesTick } from '../core/map-memories.ts'
 import { openRepoFileIndexes } from '../core/repo-files.ts'
 import { runCompressCuesTick, type CompressCuesLlm } from '../core/compress-cues.ts'
@@ -1127,35 +1127,42 @@ export function buildCompressCuesHandler(deps: DreamHandlerDeps): DreamTaskHandl
     const route = seam.route?.()
     if (route === undefined) return { status: 'skipped', summary: 'no llm route is known yet' }
     if (seam.llm === undefined) return { status: 'skipped', summary: 'no llm in this build' }
-    // Cue what recall renders: the same S(t) score `pick()` orders by.
-    const scoring = seam.memoryScoring?.(context.projectPath)
-    // The priority seam only receives the id (that is the shape `compress-cues` needs),
-    // so the scoring inputs come from one read of the pool here rather than per row.
-    const rowsById = new Map(
-      seam.memoryWriter.listMemories(context.projectPath, { now: context.now })
-        .map(row => [row.id, row] as const),
-    )
-    const priority = scoring === undefined || !scoring.config.enabled
-      ? undefined
-      : (row: { readonly id: number }): number => {
-        const stat = scoring.statsById.get(row.id)
-        const memory = rowsById.get(row.id)
-        if (memory === undefined) return 0
-        return scoreMemory(
-          {
-            importance: memory.importance,
-            category: memory.category,
-            hits: stat?.hits ?? 0,
-            ...stat?.lastHitAt === undefined ? {} : { lastHitAt: stat.lastHitAt },
-          },
-          scoring.config as never,
-          context.now,
-        )
-      }
+    // Cue what recall renders, in recall's own order.
+    //
+    // Recall orders by `compareMemoryPriority` (permanent → utilityTier → seenCount →
+    // content length → id, `memory-budget.ts:51`), NOT by `scoreMemory`: `scoreOf` in
+    // `memory-bridge.ts` is consulted only for the archive threshold, never for ordering.
+    // An earlier version of this wiring used the score and converged only halfway
+    // (measured 2026-12-01: `muralCandidates` 8 → 11 in one run instead of the ~19 the
+    // batch should have contributed).
+    //
+    // The rank is precomputed once and handed over as a number, so `compress-cues` needs
+    // no knowledge of the comparator — only "lower rank first".
+    // `MemoryRecord.retrievalCount` is `number | null` while `RankableMemory` wants
+    // `number | undefined`; build the rankable projection instead of spreading the row,
+    // so the comparator sees exactly the five fields it documents.
+    const recallOrder = seam.memoryWriter
+      .listMemories(context.projectPath, { now: context.now })
+      .map(row => ({
+        row,
+        rankable: {
+          id: row.id,
+          content: row.content,
+          ...row.retrievalCount === null ? {} : { retrievalCount: row.retrievalCount },
+          // `MemoryRecord` carries permanence as a status, not a boolean.
+          ...row.status === 'permanent' ? { permanent: true } : {},
+          ...row.retrievalCount === null ? {} : { seenCount: row.retrievalCount },
+        },
+      }))
+      .sort((left, right) => compareMemoryPriority(left.rankable, right.rankable))
+      .map(entry => entry.row)
+    const rankOf = new Map(recallOrder.map((row, index) => [row.id, index] as const))
+    const priority = (row: { readonly id: number }): number =>
+      -(rankOf.get(row.id) ?? Number.MAX_SAFE_INTEGER)
     const outcome = await runCompressCuesTick({
       writer: seam.memoryWriter,
       identity: context.projectPath,
-      ...priority === undefined ? {} : { priority },
+      priority,
       llm: seam.llm as unknown as CompressCuesLlm,
       route,
       ...seam.journal === undefined ? {} : { journal: seam.journal },
