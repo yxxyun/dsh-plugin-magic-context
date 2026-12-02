@@ -335,9 +335,20 @@ export const DEFAULT_DREAM_SCHEDULES: Record<DreamTaskName, string> = {
   // Sunday 05:17, after the overnight batch and before the weekly retrospective.
   // Weekly, not hourly: a broad pass is the slow lane by design.
   'verify-broad': '17 5 * * 0',
-  // After classify (11 4) so importance — and therefore the budget — is settled,
-  // and well before the weekly broad verify.
-  'compress-cues': '43 4 * * *',
+  // HOURLY, not daily — and the reason is measured, not stylistic.
+  //
+  // Upstream runs this daily ("Daily trickle: chunks are small (~40 memories)") because one
+  // run there DRAINS the backlog: 40 per chunk, no chunk ceiling, a multi-minute
+  // `timeout_minutes`. This adapter reaches the same outcome by frequency instead, because
+  // one run here cannot: measured 2026-12-02, a 600 s run covers 5 chunks of 20 = ~100 cues,
+  // while the corpus holds 2 461 active memories across 13 domain identities. At one run a
+  // day that is a 12-day drain, and the mural only ever sees a fraction cued.
+  //
+  // Safe to run this often: when nothing is due `runCompressCuesTick` returns before any
+  // model call (`due.length === 0` ⇒ "every cue is current"), so a no-op run costs nothing
+  // beyond one SQL read. Once the backlog is gone this behaves like upstream's daily
+  // trickle anyway.
+  'compress-cues': '43 * * * *',
   // Two hours after promotion (17 4), so a primer created tonight has its first
   // answer before morning rather than waiting a day.
   'refresh-primers': '17 6 * * *',

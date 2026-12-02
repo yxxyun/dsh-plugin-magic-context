@@ -12,6 +12,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
+import { DEFAULT_DREAM_SCHEDULES } from '../src/core/dream-registry.ts'
 
 const handlers = readFileSync(new URL('../src/dsh/dream-handlers.ts', import.meta.url), 'utf8')
 const core = readFileSync(new URL('../src/core/compress-cues.ts', import.meta.url), 'utf8')
@@ -51,6 +52,14 @@ describe('compress-cues throughput alignment', () => {
     // only has to exceed what that budget can reach; 640 covers this corpus's 719.
     const reach = constant(handlers, 'CHUNK_CEILING') * constant(handlers, 'COMPRESS_CUES_CHUNK_SIZE')
     expect(reach).toBeGreaterThanOrEqual(600)
+  })
+
+  it('runs hourly, because one run here cannot drain the backlog', () => {
+    // Upstream is daily because one run there drains everything (40/chunk, no ceiling,
+    // multi-minute timeout). Measured 2026-12-02 here: 600 s buys ~5 chunks of 20 = 100
+    // cues against a 2 461-memory corpus across 13 identities — a 12-day drain at one run a
+    // day. Frequency substitutes for the long run upstream can afford.
+    expect(DEFAULT_DREAM_SCHEDULES['compress-cues']).toBe('43 * * * *')
   })
 
   it('stays under the dream lease so the scheduler always gets it back', () => {
