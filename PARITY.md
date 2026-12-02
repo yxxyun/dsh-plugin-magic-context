@@ -265,6 +265,26 @@ Plus the two budgets upstream actually has: a multi-minute run budget (600 s, un
 not (drain the backlog in one run). Re-check this number if the routed model changes — it is
 a property of the model's reasoning behaviour, not of the task.
 
+### C1b. The cue pipeline, measured end to end (2026-12-03)
+
+The mural block was empty for reasons that had nothing to do with the renderer. Fixed in
+order, each with its own measurement:
+
+| Defect | Evidence | Fix |
+|---|---|---|
+| Cue queue walked ascending id while recall reads `compareMemoryPriority` | lowest 40 ids were 40/40 cued; the 40 actually recalled carried 8 | rank the queue by `compareMemoryPriority` |
+| `priority` was built from `scoreMemory` | 19 cues written, `muralCandidates` 8 → 11 | `scoreOf` is consulted only for the archive threshold, never for ordering (`memory-bridge.ts:1258` said otherwise — comment corrected) |
+| `seenCount` was substituted with `retrievalCount` | queue picked ids 219/221 (`retrieval_count` 7/8) while the block rendered 550/554 (`seen_count` all 1) | read `seen_count`, its own column |
+| Only the own project was cued | recall spanned 3 projects (`members: 12`); peers had 0 cued rows | cue every domain member, round-robin, biggest backlog first |
+| `muralCueState` filtered by `project_path` | 84.5% coverage, 2 103/2 103 hashes valid, `muralCandidates` flat at 14 for eight hours | look cues up by id only |
+| Daily cron + 20/chunk could not drain the backlog | one run = ~5 chunks = 100 cues against 2 461 memories | hourly; a no-op run costs one SQL read |
+
+**Measured result: `muralCandidates` 40 of 40, corpus coverage 2 282 / 2 511 = 90.9%.**
+
+Three identities remain at 0 cued (`dir:ecf308ef693e` 46 rows, `dir:global:machine` 4,
+`git:2da2d3af` 1). They are not domain members and have no schedule row of their own, so
+they are seeded — and cued — the first time a session mounts them. That is lazy, not broken.
+
 ### C2. Functional gaps that are NOT platform differences
 
 These three are real capability differences found by enumerating the two surfaces on
