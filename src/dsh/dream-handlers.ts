@@ -1203,7 +1203,13 @@ export function buildCompressCuesHandler(deps: DreamHandlerDeps): DreamTaskHandl
           ...row.retrievalCount === null ? {} : { retrievalCount: row.retrievalCount },
           // `MemoryRecord` carries permanence as a status, not a boolean.
           ...row.status === 'permanent' ? { permanent: true } : {},
-          ...row.retrievalCount === null ? {} : { seenCount: row.retrievalCount },
+          // `seenCount` is its OWN column (`seen_count`), not `retrieval_count`.
+          // `memory-bridge.ts:765` reads it from the row, and `compareMemoryPriority` uses
+          // it as the tiebreak right after `utilityTier` — so substituting retrievalCount
+          // reorders every tier-0 row and the queue then cues a different set than recall
+          // renders. Measured 2026-12-02: the queue picked ids 219/221/222 from a project
+          // while the block rendered 550/554/555 from the same one.
+          ...row.seenCount === null || row.seenCount === undefined ? {} : { seenCount: row.seenCount },
         },
       }))
       .sort((left, right) => compareMemoryPriority(left.rankable, right.rankable))
@@ -1273,10 +1279,26 @@ export function buildCompressCuesHandler(deps: DreamHandlerDeps): DreamTaskHandl
     let scanned = 0
     let pool = 0
     let lastReason: string | undefined
-    for (const identity of cueIdentities) {
-      const handled: number[] = []
-      let round = 0
-      let current = await runCompressCuesTick({
+    // ROUND-ROBIN, one chunk per identity per pass.
+    //
+    // Draining one identity to exhaustion was worse than it looked: the biggest backlog
+    // (`dir:addef9f024b0`, 727 uncued) absorbed an entire 600 s run, so the second project
+    // never got a turn and the mural — which renders rows from EVERY domain member — kept
+    // showing nothing from it. Measured 2026-12-02 08:04: two runs, both spent entirely on
+    // that one project, while 12 recalled rows in another project still had no cue.
+    //
+    // A pass over all identities gives every source a piece of each run, which is what the
+    // block actually needs.
+    const handled: number[] = []
+    let round = 0
+    let progressed = true
+    while (progressed && round < CHUNK_CEILING) {
+      progressed = false
+      for (const identity of cueIdentities) {
+        if (Date.now() - startedAt > CHUNK_BUDGET_MS) break
+        round += 1
+        if (round > CHUNK_CEILING) break
+        const current = await runCompressCuesTick({
         writer,
         identity,
         priority,
@@ -1284,45 +1306,30 @@ export function buildCompressCuesHandler(deps: DreamHandlerDeps): DreamTaskHandl
         llm: seam.llm as unknown as CompressCuesLlm,
         route,
         ...seam.journal === undefined ? {} : { journal: seam.journal },
+        excludeIds: handled,
         now: () => context.now,
       })
-      while (round < CHUNK_CEILING) {
-        written += current.written
-        rejected += current.rejected
-        scanned += current.scanned
-        pool = current.pool
-        if (current.reason !== undefined) lastReason = current.reason
-        if (current.reason !== undefined && current.reason !== 'empty-pool') break
-        // Nothing examined means every remaining row is already cued or latched.
-        if (current.scanned === 0) break
-        const ids = current.handledIds ?? []
-        if (ids.length === 0) break
-        handled.push(...ids)
-        if (Date.now() - startedAt > CHUNK_BUDGET_MS) break
-        round += 1
-        if (round >= CHUNK_CEILING) break
-        seam.journal?.info(
-          'dream-compress-cues',
-          `compress-cues queued for ${identity}: ${ids.join(', ')}`,
-          {
-            identity,
-            queuedIds: ids,
-            // The rank the queue assigned, so "picked the wrong rows" can be told apart
-            // from "ranked right but the row was excluded before the queue".
-            ranks: ids.map(id => ({ id, rank: rankOf.get(id) ?? null })),
-          },
-        )
-        current = await runCompressCuesTick({
-          writer,
-          identity,
-          priority,
-          batchSize: COMPRESS_CUES_CHUNK_SIZE,
-          llm: seam.llm as unknown as CompressCuesLlm,
-          route,
-          ...seam.journal === undefined ? {} : { journal: seam.journal },
-          excludeIds: handled,
-          now: () => context.now,
-        })
+          written += current.written
+          rejected += current.rejected
+          scanned += current.scanned
+          pool = current.pool
+          if (current.reason !== undefined) lastReason = current.reason
+          const ids = current.handledIds ?? []
+          if (ids.length > 0) {
+            handled.push(...ids)
+            progressed = true
+            seam.journal?.info(
+              'dream-compress-cues',
+              `compress-cues queued for ${identity}: ${ids.join(', ')}`,
+              {
+                identity,
+                queuedIds: ids,
+                // The rank the queue assigned, so "picked the wrong rows" can be told apart
+                // from "ranked right but the row was excluded before the queue".
+                ranks: ids.map(id => ({ id, rank: rankOf.get(id) ?? null })),
+              },
+            )
+          }
       }
     }
 
