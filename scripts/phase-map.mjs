@@ -66,6 +66,9 @@ const PHASE_BASE = [
   // Throughput constants matched to upstream's arithmetic (40 per chunk, "~12 chunks
   // for a 470-memory pool") so a "keep it small" edit fails here first.
   'tests/compress-cues-throughput.spec.ts',
+  // The mural went blind to every domain peer because the cue lookup was scoped to one
+  // project; this pins the id-only clause so it cannot come back.
+  'tests/mural-cue-identity.spec.ts',
   // The two verify modes side by side: evidence pasted vs evidence fetched. The
   // pinned difference is that tool mode withholds the file body.
   'tests/verify-tool-mode.spec.ts',

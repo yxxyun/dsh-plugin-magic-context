@@ -2087,15 +2087,29 @@ export function openMemoryWriter(options: MemoryWriterOptions): MemoryWriter {
        * before these columns existed must degrade to "no cues" rather than throw
        * from inside a maintenance tick.
        */
-      muralCueState: (identity, ids) => {
+      // `identity` is kept in the signature for callers that pass it, but the lookup is
+      // by id alone — see the comment on the query below.
+      muralCueState: (_identity, ids) => {
         const out = new Map<number, { cue: string | null; hash: string | null; rejectionCount?: number }>()
         if (ids.length === 0) return out
         try {
           const placeholders = ids.map(() => '?').join(',')
+          // NO `project_path` filter, deliberately.
+          //
+          // `memories.id` is unique across the single table, and every caller has already
+          // chosen the rows it asks about. Scoping the lookup to one identity silently
+          // returned nothing for the rows of DOMAIN PEERS — and the injection path passes
+          // exactly that mixed set, because `memory-bridge`'s `peersFor` puts sibling
+          // projects in the same pool.
+          //
+          // Measured 2026-12-02: corpus coverage reached 84.5% (2 103 of 2 488) with a
+          // verified 2 103/2 103 hash match, yet `muralCandidates` sat at 14 of 40 for
+          // eight hours. Those 14 were this project's rows; the ~26 peer rows in the same
+          // recall set reported `cue: null` purely because of this clause.
           const rows = db.prepare(
             'SELECT id, mural_cue, mural_cue_hash, COALESCE(mural_cue_rejection_count, 0) AS rejection_count'
-              + ` FROM memories WHERE project_path = ? AND id IN (${placeholders})`,
-          ).all(identity, ...ids) as Array<{
+              + ` FROM memories WHERE id IN (${placeholders})`,
+          ).all(...ids) as Array<{
             id: number
             mural_cue: string | null
             mural_cue_hash: string | null
