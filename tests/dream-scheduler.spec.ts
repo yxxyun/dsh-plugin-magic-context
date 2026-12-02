@@ -166,16 +166,55 @@ describe('ensureDreamSchedules', () => {
     expect(stores.listDreamSchedules(PROJECT)).toHaveLength(first.seeded.length)
   })
 
-  it('does not overwrite a cron the user changed', () => {
+  it('re-arms a row whose stored cron no longer matches the configured default', () => {
+    // This used to assert the opposite ("does not overwrite a cron the user changed").
+    // That premise was wrong: nothing in this adapter writes `dream_schedule.cron` except
+    // the runner itself, so the column is a DERIVED COPY, not a user setting — a user could
+    // only change it by editing SQLite by hand. Upstream treats it the same way: the
+    // scheduler reconciles the row against config on every pass (`reconcileSchedule`,
+    // `dreamer/task-scheduler.ts:178`), precisely so a schedule change re-arms.
+    //
+    // Measured 2026-12-02: switching `compress-cues` from daily to hourly left every row
+    // pointing at the next day's slot, because the runner read the default and never
+    // compared it with the row.
     ensureDreamSchedules(stores, PROJECT, 1_000)
     const before = stores.getDreamSchedule(PROJECT, 'promote-primers')
     stores.upsertDreamSchedule({
       ...before!,
+      // Simulate a row seeded by an older default, armed far in the future.
       cron: '0 9 * * *',
+      // Far beyond anything `now = 4 000` can produce, so the new slot must win.
+      nextDueAt: 999_999_999_999,
       updatedAt: 3_000,
     })
     ensureDreamSchedules(stores, PROJECT, 4_000)
-    expect(stores.getDreamSchedule(PROJECT, 'promote-primers')?.cron).toBe('0 9 * * *')
+    const after = stores.getDreamSchedule(PROJECT, 'promote-primers')
+    expect(after?.cron).toBe(DEFAULT_DREAM_SCHEDULES['promote-primers'])
+    // Earlier of the two slots wins: a cadence change must fire sooner, never later.
+    expect(after?.nextDueAt).toBeLessThan(999_999_999_999)
+  })
+
+  it('keeps failure state and an already-earlier slot when reconciling', () => {
+    // Upstream: "a schedule edit must not restart retries". The counter is about runs, and
+    // the earlier slot is kept so a shortening never postpones an armed run.
+    ensureDreamSchedules(stores, PROJECT, 1_000)
+    const before = stores.getDreamSchedule(PROJECT, 'verify')
+    stores.upsertDreamSchedule({
+      ...before!,
+      cron: '0 9 * * 1',
+      nextDueAt: 5_000,
+      consecutiveFailures: 3,
+      lastStatus: 'failed',
+      lastError: 'provider 500',
+      updatedAt: 3_000,
+    })
+    ensureDreamSchedules(stores, PROJECT, 4_000)
+    const after = stores.getDreamSchedule(PROJECT, 'verify')
+    expect(after?.consecutiveFailures).toBe(3)
+    expect(after?.lastStatus).toBe('failed')
+    expect(after?.lastError).toBe('provider 500')
+    // The held slot (5 000) is earlier than the new cron's slot, so it survives.
+    expect(after?.nextDueAt).toBe(5_000)
   })
 
   it('turns an empty cron into "never due", not into "due now"', () => {

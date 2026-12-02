@@ -21,7 +21,7 @@
  * lets phase 2..5 add tasks without touching this file.
  */
 
-import type { AdapterStores, DreamRunStatus } from './stores.ts'
+import type { AdapterStores, DreamRunStatus, DreamScheduleRow } from './stores.ts'
 import { DREAM_LEASE_TTL_MS } from './dream-lease.ts'
 import type { DreamLease } from './dream-lease.ts'
 import {
@@ -160,8 +160,10 @@ export function ensureDreamSchedules(
   const seeded: DreamTaskName[] = []
   const existing: DreamTaskName[] = []
   for (const task of CANONICAL_DREAM_TASKS) {
-    if (stores.getDreamSchedule(projectPath, task) !== undefined) {
+    const stored = stores.getDreamSchedule(projectPath, task)
+    if (stored !== undefined) {
       existing.push(task)
+      reconcileScheduleCron(stores, projectPath, task, stored, now)
       continue
     }
     const cron = DEFAULT_DREAM_SCHEDULES[task]
@@ -179,6 +181,53 @@ export function ensureDreamSchedules(
     seeded.push(task)
   }
   return { seeded, existing }
+}
+
+/**
+ * Re-arm a row whose stored cron no longer matches the configured one.
+ *
+ * Ported from upstream `reconcileSchedule` (`dreamer/task-scheduler.ts:178`), which states
+ * the rule and the reason:
+ *
+ *   "Preserve retries when retaining that slot; a schedule edit must not restart retries
+ *    or use an old successful run to re-arm an already-consumed occurrence."
+ *
+ * So a schedule change does not simply overwrite `next_due_at` with the new slot: it takes
+ * the EARLIER of the slot already held and the next slot the new cron produces. Shortening
+ * a cadence therefore fires sooner; lengthening it never pushes an already-armed run out.
+ *
+ * This adapter previously ignored the stored `cron` entirely — the runner always read
+ * `DEFAULT_DREAM_SCHEDULES` — so a schedule edit never re-armed anything. Measured
+ * 2026-12-02: changing `compress-cues` from daily to hourly left every row pointing at the
+ * next day's slot until it was patched by hand.
+ */
+function reconcileScheduleCron(
+  stores: AdapterStores,
+  projectPath: string,
+  task: DreamTaskName,
+  stored: DreamScheduleRow,
+  now: number,
+): void {
+  const desired = DEFAULT_DREAM_SCHEDULES[task]
+  // `stored.cron` is always a string in this schema (`''` = never), so there is no legacy
+  // null case as in upstream; comparing directly covers both the change and the no-op.
+  if (stored.cron === desired) return
+  const candidate = nextDueAtMs(desired, now)
+  const nextDueAt = candidate === null
+    ? stored.nextDueAt
+    : stored.nextDueAt === undefined
+      ? candidate
+      : Math.min(stored.nextDueAt, candidate)
+  // Everything except the cadence is carried over verbatim: `lastRunAt`, `lastStatus`,
+  // `lastError` and `consecutiveFailures` are about RUNS, and upstream is explicit that a
+  // schedule edit "must not restart retries or use an old successful run to re-arm an
+  // already-consumed occurrence".
+  stores.upsertDreamSchedule({
+    ...stored,
+    cron: desired,
+    ...nextDueAt === undefined ? {} : { nextDueAt },
+    updatedAt: now,
+  })
 }
 
 /**
