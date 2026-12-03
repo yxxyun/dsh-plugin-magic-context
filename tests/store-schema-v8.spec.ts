@@ -81,7 +81,8 @@ describe('schema v8 migration', () => {
   it('is the current version and upgrades a v7 store without losing rows', () => {
     const dir = tempDir()
     const store = openStore(dir)
-    expect(SCHEMA_VERSION).toBe(20)
+    // Moves with every migration; v21 added `curate_refusals` + `model_failure_streak`.
+    expect(SCHEMA_VERSION).toBe(21)
     store.allocateTag('s1', { kind: 'user-message', messageId: 'm1' }, NOW)
     store.saveBaselineState({
       sessionId: 's1',

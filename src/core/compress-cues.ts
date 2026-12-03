@@ -29,6 +29,7 @@
  */
 
 import { createHash } from 'node:crypto'
+import { classifyModelFailure, type ModelFailureClass } from './refusal-signal.ts'
 import type { Journal } from './journal.ts'
 import type { MemoryWriter } from './memory-write.ts'
 
@@ -175,6 +176,13 @@ export interface CompressCuesDeps {
 
 export interface CompressCuesOutcome {
   readonly pool: number
+  /**
+   * Why the model call produced nothing usable, when it produced nothing.
+   *
+   * The caller persists this so the NEXT run can pick a batch size this model can finish
+   * (`refusal-signal.ts`). Absent on a run that wrote cues or had nothing due.
+   */
+  readonly failureClass?: ModelFailureClass
   readonly scanned: number
   readonly written: number
   /** Cues rejected for exceeding the budget or repeating the id. */
@@ -489,10 +497,16 @@ export async function runCompressCuesTick(deps: CompressCuesDeps): Promise<Compr
     // `length` with no text is the diagnosis upstream spells out: the whole output
     // budget went into reasoning. Naming it separately means the next reader does not
     // have to infer it from a character count.
+    const failureClass = classifyModelFailure({
+      finishKind,
+      answerChars: text.length,
+      reasoningChars,
+    })
     return {
       ...base,
       pool: pool.length,
       scanned: due.length,
+      ...failureClass === undefined ? {} : { failureClass },
       reason: text.length > 0
         ? 'parse-failed'
         : isLengthFinish(finishKind) ? 'length-capped' : 'empty-answer',

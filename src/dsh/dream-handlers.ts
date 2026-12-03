@@ -27,6 +27,10 @@ import { runClassifyTick, type ClassifyLlm } from '../core/classify-memories.ts'
 import { runVerifyTick, type VerifyLlm } from '../core/verify-memories.ts'
 import { runToolLoop, type ToolLoopTools } from '../core/tool-loop.ts'
 import { compareMemoryPriority } from '../core/memory-budget.ts'
+import { batchSizeForStreak } from '../core/refusal-signal.ts'
+
+/** Refusals before a curate decision is left alone; upstream's number (`ctx_memory` tools). */
+const CURATE_LEAVE_ALONE_AFTER = 3
 import { scoreMemory } from '../core/memory-scoring.ts'
 import { makeDomainResolver } from './memory-lane.ts'
 import { runMapMemoriesTick } from '../core/map-memories.ts'
@@ -642,9 +646,33 @@ export function buildCurateHandler(deps: DreamHandlerDeps): DreamTaskHandler {
     // immediately — the reverse (a stale snapshot keeping writes enabled) is the
     // failure that matters.
     const dryRun = cfg === undefined ? curate.dryRun !== false : cfg.curateDryRun
+    // Cross-run refusal memory: a row the gate has refused three times is not offered
+    // again until its content changes, and a decision that lands clears the count.
+    // Upstream spells the rule out in the tool's reply ("left as it is for this run;
+    // do not try it again"); here it is a table, because this adapter applies decisions
+    // itself instead of handing the model a mutating tool.
+    const refusals = deps.housekeeping?.stores?.listCurateRefusals(context.projectPath)
+      ?? new Map<number, { reason: string; count: number }>()
+    const leaveAlone = new Set(
+      [...refusals].filter(([, entry]) => entry.count >= CURATE_LEAVE_ALONE_AFTER).map(([id]) => id),
+    )
+    if (leaveAlone.size > 0) {
+      deps.housekeeping?.journal?.info(
+        'dream-curate',
+        `curate: ${String(leaveAlone.size)} memory(ies) left alone after ${String(CURATE_LEAVE_ALONE_AFTER)} refusals`,
+        { leaveAlone: [...leaveAlone] },
+      )
+    }
     const outcome = await runCurateTick({
       writer: curate.writer,
       identity: context.projectPath,
+      leaveAlone,
+      ...deps.housekeeping?.stores === undefined ? {} : {
+        recordRefusal: (memoryId: number, reason: string) =>
+          deps.housekeeping?.stores?.recordCurateRefusal(context.projectPath, memoryId, reason, context.now) ?? 1,
+        clearRefusal: (memoryId: number) =>
+          deps.housekeeping?.stores?.clearCurateRefusal(context.projectPath, memoryId),
+      },
       llm: curate.llm,
       route,
       modelId,
@@ -1298,11 +1326,18 @@ export function buildCompressCuesHandler(deps: DreamHandlerDeps): DreamTaskHandl
         if (Date.now() - startedAt > CHUNK_BUDGET_MS) break
         round += 1
         if (round > CHUNK_CEILING) break
-        const current = await runCompressCuesTick({
+        // Adapt the batch to this model's own failure streak instead of to a constant.
+      //
+      // Measured on `deepseek-v4.1-flash`: 40 per call aborts, 30 exhausts the output
+      // budget on reasoning alone, 20 completes. Every one of those numbers was found by
+      // hand; the streak is what lets the lane find it itself, and forget it on success.
+      const streak = seam.stores?.modelFailureStreak(context.projectPath, 'compress-cues')
+      const chunkSize = batchSizeForStreak(COMPRESS_CUES_CHUNK_SIZE, streak)
+      const current = await runCompressCuesTick({
         writer,
         identity,
         priority,
-        batchSize: COMPRESS_CUES_CHUNK_SIZE,
+        batchSize: chunkSize,
         llm: seam.llm as unknown as CompressCuesLlm,
         route,
         ...seam.journal === undefined ? {} : { journal: seam.journal },
@@ -1314,6 +1349,18 @@ export function buildCompressCuesHandler(deps: DreamHandlerDeps): DreamTaskHandl
           scanned += current.scanned
           pool = current.pool
           if (current.reason !== undefined) lastReason = current.reason
+          if (current.failureClass === undefined) {
+            seam.stores?.clearModelFailure(context.projectPath, 'compress-cues')
+          } else {
+            const record = seam.stores?.recordModelFailure(
+              context.projectPath, 'compress-cues', current.failureClass, context.now,
+            )
+            seam.journal?.info(
+              'dream-compress-cues',
+              `compress-cues: ${current.failureClass} streak ${String(record?.count ?? 1)}; next chunk uses ${String(batchSizeForStreak(COMPRESS_CUES_CHUNK_SIZE, record))}`,
+              { failureClass: current.failureClass, streak: record?.count, batch: chunkSize },
+            )
+          }
           const ids = current.handledIds ?? []
           if (ids.length > 0) {
             handled.push(...ids)

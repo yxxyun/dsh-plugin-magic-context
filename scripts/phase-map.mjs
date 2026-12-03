@@ -72,6 +72,12 @@ const PHASE_BASE = [
   // Reclaimed nodes must stay searchable; excluding every surface node hid exactly the
   // history a search is for.
   'tests/search-dropped-tail.spec.ts',
+  // The failure classifier and the batch adaptation it drives; the numbers in the test are
+  // this adapter's own journal measurements, not invented thresholds.
+  'tests/refusal-signal.spec.ts',
+  // A curate pair the gate keeps refusing must not keep costing a slot; upstream's rule is
+  // three refusals, then leave the memory alone.
+  'tests/curate-leave-alone.spec.ts',
   // The two verify modes side by side: evidence pasted vs evidence fetched. The
   // pinned difference is that tool mode withholds the file body.
   'tests/verify-tool-mode.spec.ts',

@@ -23,7 +23,7 @@ import { openCompartmentLease, type CompartmentLease, type LeaseDatabase } from 
 import { openDreamLease, type DreamLease, type DreamLeaseOptions } from './dream-lease.ts'
 import type { TagRecord, TagTarget, UsageRecord } from './types.ts'
 
-export const SCHEMA_VERSION = 20
+export const SCHEMA_VERSION = 21
 
 /** The m[0]/m[1] baseline identity for one session. */
 export interface BaselineState {
@@ -590,6 +590,29 @@ export interface AdapterStores {
   getDreamSchedule(projectPath: string, task: string): DreamScheduleRow | undefined
   /** Every schedule row for one project, in canonical task order. */
   listDreamSchedules(projectPath: string): DreamScheduleRow[]
+  /**
+   * Count one refused curate decision and return the new total.
+   *
+   * Upstream stops re-offering a memory once the same gate has refused it three times
+   * (`tools/ctx-memory/tools.ts`, v0.49.93+: "Memory [ID: N] is left as it is for this
+   * run. Do not try it again."). The count has to outlive the pass, because the next pass
+   * is exactly where the same decision comes back.
+   */
+  recordCurateRefusal(projectPath: string, memoryId: number, reason: string, at: number): number
+  /** Rows already refused often enough to leave alone, with their last reason. */
+  listCurateRefusals(projectPath: string): Map<number, { reason: string; count: number }>
+  /** A decision that finally passed clears the row: the count is about THIS content. */
+  clearCurateRefusal(projectPath: string, memoryId: number): void
+  /**
+   * Count one failed model call for a lane and return the streak.
+   *
+   * Letting a lane see its own streak is what lets it adapt (share fewer memories per
+   * call after `empty`/`timeout`) instead of retrying a size this model cannot finish.
+   */
+  recordModelFailure(projectPath: string, task: string, klass: string, at: number): { klass: string; count: number }
+  /** The current streak, or undefined when the last call for this lane succeeded. */
+  modelFailureStreak(projectPath: string, task: string): { klass: string; count: number } | undefined
+  clearModelFailure(projectPath: string, task: string): void
   /**
    * Every project the scheduler knows about, derived from its own rows.
    *
@@ -1229,6 +1252,39 @@ const MIGRATIONS: readonly Migration[] = [
       const columns = db.prepare('PRAGMA table_info(dream_schedule)').all() as Array<{ name: string }>
       if (columns.some(column => column.name === 'last_broad_run_at')) return
       db.exec('ALTER TABLE dream_schedule ADD COLUMN last_broad_run_at INTEGER')
+    },
+  },
+  {
+    // v21: two pieces of cross-run memory that a single pass cannot have.
+    //
+    // 1. `curate_refusals` — upstream refuses an unsafe curate and then tells the model
+    //    "leave this one alone for this run; do not try it again" once the same memory has
+    //    been refused three times (`tools/ctx-memory/tools.ts`, v0.49.93+). Without the
+    //    count, every pass re-offers a decision the gate will refuse again.
+    // 2. `model_failure_streak` — the classifier for a failed model call, per project and
+    //    task, so a lane that keeps getting `empty`/`timeout` shares one at a time instead
+    //    of retrying the same batch size forever. Every batch-size change in this adapter
+    //    so far was made by hand after reading a journal line.
+    version: 21,
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS curate_refusals(
+          project_path TEXT NOT NULL,
+          memory_id INTEGER NOT NULL,
+          reason TEXT NOT NULL,
+          count INTEGER NOT NULL DEFAULT 0,
+          last_at INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY (project_path, memory_id)
+        );
+        CREATE TABLE IF NOT EXISTS model_failure_streak(
+          project_path TEXT NOT NULL,
+          task TEXT NOT NULL,
+          klass TEXT NOT NULL,
+          count INTEGER NOT NULL DEFAULT 0,
+          last_at INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY (project_path, task)
+        );
+      `)
     },
   },
 ]
@@ -2384,6 +2440,50 @@ export function openStores(dataDir: string): AdapterStores {
     (db.prepare('SELECT * FROM dream_schedule WHERE project_path = ? ORDER BY task')
       .all(projectPath) as unknown as DreamScheduleDbRow[]).map(toDreamSchedule)
 
+  const recordCurateRefusal = (projectPath: string, memoryId: number, reason: string, at: number): number => {
+    db.prepare(
+      'INSERT INTO curate_refusals(project_path, memory_id, reason, count, last_at) VALUES (?, ?, ?, 1, ?)'
+      + ' ON CONFLICT(project_path, memory_id) DO UPDATE SET count = count + 1, reason = excluded.reason, last_at = excluded.last_at',
+    ).run(projectPath, memoryId, reason, at)
+    const row = db.prepare('SELECT count FROM curate_refusals WHERE project_path = ? AND memory_id = ?')
+      .get(projectPath, memoryId) as { count: number } | undefined
+    return Number(row?.count ?? 0)
+  }
+
+  const listCurateRefusals = (projectPath: string): Map<number, { reason: string; count: number }> => {
+    const rows = db.prepare('SELECT memory_id, reason, count FROM curate_refusals WHERE project_path = ?')
+      .all(projectPath) as Array<{ memory_id: number; reason: string; count: number }>
+    return new Map(rows.map(row => [Number(row.memory_id), { reason: row.reason, count: Number(row.count) }]))
+  }
+
+  const clearCurateRefusal = (projectPath: string, memoryId: number): void => {
+    db.prepare('DELETE FROM curate_refusals WHERE project_path = ? AND memory_id = ?').run(projectPath, memoryId)
+  }
+
+  const recordModelFailure = (projectPath: string, task: string, klass: string, at: number): { klass: string; count: number } => {
+    // A different class starts a new streak: two `timeout`s followed by a `size-refusal`
+    // is one size problem, not three of the timeouts.
+    db.prepare(
+      'INSERT INTO model_failure_streak(project_path, task, klass, count, last_at) VALUES (?, ?, ?, 1, ?)'
+      + ' ON CONFLICT(project_path, task) DO UPDATE SET'
+      + ' count = CASE WHEN klass = excluded.klass THEN count + 1 ELSE 1 END,'
+      + ' klass = excluded.klass, last_at = excluded.last_at',
+    ).run(projectPath, task, klass, at)
+    const row = db.prepare('SELECT klass, count FROM model_failure_streak WHERE project_path = ? AND task = ?')
+      .get(projectPath, task) as { klass: string; count: number } | undefined
+    return { klass: row?.klass ?? klass, count: Number(row?.count ?? 1) }
+  }
+
+  const modelFailureStreak = (projectPath: string, task: string): { klass: string; count: number } | undefined => {
+    const row = db.prepare('SELECT klass, count FROM model_failure_streak WHERE project_path = ? AND task = ?')
+      .get(projectPath, task) as { klass: string; count: number } | undefined
+    return row === undefined ? undefined : { klass: row.klass, count: Number(row.count) }
+  }
+
+  const clearModelFailure = (projectPath: string, task: string): void => {
+    db.prepare('DELETE FROM model_failure_streak WHERE project_path = ? AND task = ?').run(projectPath, task)
+  }
+
   const listDreamProjects = (): string[] =>
     (db.prepare('SELECT DISTINCT project_path FROM dream_schedule ORDER BY project_path').all() as unknown as Array<{ project_path: string }>)
       .map(row => row.project_path)
@@ -2630,6 +2730,12 @@ export function openStores(dataDir: string): AdapterStores {
     clearBroadCycleStart,
     listUnknownDreamTasks,
     listDreamSchedules,
+    recordCurateRefusal,
+    listCurateRefusals,
+    clearCurateRefusal,
+    recordModelFailure,
+    modelFailureStreak,
+    clearModelFailure,
     listDreamProjects,
     upsertDreamSchedule,
     listDueDreamTasks,

@@ -65,6 +65,15 @@ export interface CurateVectorRow {
   readonly embedding: Float32Array
 }
 
+/**
+ * How many refusals a memory may collect before the gate stops offering it.
+ *
+ * Upstream's number (`tools/ctx-memory/tools.ts`, v0.49.93+): three. Below it a refusal is
+ * treated as "the model has not found the right formulation yet"; at it, the run is told to
+ * leave the row alone rather than spend another pass on a decision the gate will refuse.
+ */
+const LEAVE_ALONE_AFTER = 3
+
 export interface CurateDeps {
   readonly writer?: MemoryWriter
   readonly identity?: string
@@ -82,6 +91,19 @@ export interface CurateDeps {
   /** Pairs examined per run. */
   readonly maxPairs?: number
   readonly timeoutMs?: number
+  /**
+   * Rows the gate has already refused enough times to stop offering them.
+   *
+   * Upstream answers a third refusal with "Memory [ID: N] is left as it is for this run.
+   * Do not try it again." (`tools/ctx-memory/tools.ts`, v0.49.93+). A pair involving such
+   * a row is skipped before the model sees it, so the batch is spent on decisions that
+   * can actually land.
+   */
+  readonly leaveAlone?: ReadonlySet<number>
+  /** Count one refusal; the return value is the new total, used for the journal line. */
+  readonly recordRefusal?: (memoryId: number, reason: string) => number
+  /** A decision that landed clears the row: the count is about THIS content, not the id. */
+  readonly clearRefusal?: (memoryId: number) => void
 }
 
 export type CurateAction = 'merge' | 'archive' | 'keep' | 'skip'
@@ -163,7 +185,13 @@ export interface CandidatePair {
  * single strongest partner per row avoids that without needing a clustering
  * algorithm.
  */
-export function selectCandidatePairs(rows: readonly CurateVectorRow[], floor: number, maxPairs: number): CandidatePair[] {
+export function selectCandidatePairs(
+  rows: readonly CurateVectorRow[],
+  floor: number,
+  maxPairs: number,
+  /** Rows the gate has refused too often to keep offering (upstream: three times). */
+  leaveAlone?: ReadonlySet<number>,
+): CandidatePair[] {
   const byCategory = new Map<string, CurateVectorRow[]>()
   for (const row of rows) {
     const bucket = byCategory.get(row.category)
@@ -179,6 +207,9 @@ export function selectCandidatePairs(rows: readonly CurateVectorRow[], floor: nu
       for (let j = i + 1; j < bucket.length; j += 1) {
         const a = bucket[i] as CurateVectorRow
         const b = bucket[j] as CurateVectorRow
+        // Skipped before the model sees the pair: offering a decision the gate will refuse
+        // costs a slot that a decidable pair could have used.
+        if (leaveAlone?.has(a.id) === true || leaveAlone?.has(b.id) === true) continue
         // Different vector widths means different spaces; cosine across them is
         // meaningless rather than merely noisy.
         if (a.embedding.length !== b.embedding.length) continue
@@ -383,7 +414,7 @@ export async function runCurateTick(deps: CurateDeps): Promise<CurateOutcome> {
   }
 
   const floor = deps.similarityFloor ?? DEFAULT_FLOOR
-  const pairs = selectCandidatePairs(rows, floor, deps.maxPairs ?? DEFAULT_MAX_PAIRS)
+  const pairs = selectCandidatePairs(rows, floor, deps.maxPairs ?? DEFAULT_MAX_PAIRS, deps.leaveAlone)
   if (pairs.length === 0) {
     deps.journal.info('dream-curate', 'curate: no pair is similar enough', {
       pool: rows.length,
@@ -527,7 +558,13 @@ export async function runCurateTick(deps: CurateDeps): Promise<CurateOutcome> {
     })
     if (refusal !== null) {
       refused += 1
-      deps.journal.warn('dream-curate', `curate: refused ${String(sourceRow.id)} → ${String(targetRow.id)}: ${refusal.reason}`, {
+      const total = deps.recordRefusal?.(sourceRow.id, refusal.reason)
+      // Name the consequence rather than the count: a row at the limit will not be offered
+      // again until its content changes, and a reader deserves to know that from the log.
+      const tail = total !== undefined && total >= LEAVE_ALONE_AFTER
+        ? ` — left alone from now on (${String(total)} refusals)`
+        : total === undefined ? '' : ` (${String(total)})`
+      deps.journal.warn('dream-curate', `curate: refused ${String(sourceRow.id)} → ${String(targetRow.id)}: ${refusal.reason}${tail}`, {
         archiveId: sourceRow.id,
         keepId: targetRow.id,
         reason: refusal.reason,
@@ -578,6 +615,8 @@ export async function runCurateTick(deps: CurateDeps): Promise<CurateOutcome> {
         continue
       }
       merged += 1
+      // The decision landed: the refusal count for this row has done its job.
+      deps.clearRefusal?.(sourceRow.id)
       decisions.push({
         archiveId: sourceRow.id, keepId: targetRow.id,
         similarity: pair.similarity, action: 'merge',
@@ -613,6 +652,7 @@ export async function runCurateTick(deps: CurateDeps): Promise<CurateOutcome> {
       continue
     }
     archived += 1
+    deps.clearRefusal?.(sourceRow.id)
     decisions.push({
       archiveId: sourceRow.id, keepId: targetRow.id,
       similarity: pair.similarity, action: 'archive', applied: true,
