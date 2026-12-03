@@ -1164,11 +1164,24 @@ export function defineCtxSearchTool(deps: SearchToolDeps): unknown {
       if (sources.includes('message') && sessionId !== undefined) {
         // Live surface seqs are excluded: they are already in the window, and
         // returning them spends output tokens on what the model just read.
+        // Only nodes whose content the model can STILL READ are excluded.
+        //
+        // Excluding every surface node also hid the ones already replaced by a
+        // `[dropped §N§]` placeholder — whose text is gone from the window. Those are
+        // precisely the messages worth finding by search, so the filter was inverted for
+        // them: the model could not search for what it could no longer see.
+        //
+        // Upstream fixes the same class with `includeDroppedTailMessages: true` in
+        // `tools/ctx-search/tools.ts` (v0.49.93+). We can decide it exactly per node
+        // because `SurfaceNode.isPlaceholder` already says whether the text was reclaimed.
         const live = new Set<number>()
         try {
           const session = exec.agent?.session
           if (session !== undefined) {
-            for (const node of enumerateSurfaceNodes(session)) live.add(node.seq as unknown as number)
+            for (const node of enumerateSurfaceNodes(session)) {
+              if (node.isPlaceholder) continue
+              live.add(node.seq as unknown as number)
+            }
           }
         } catch {
           /* no session view: no exclusion, worst case a redundant hit */

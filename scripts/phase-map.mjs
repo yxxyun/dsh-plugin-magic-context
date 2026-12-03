@@ -69,6 +69,9 @@ const PHASE_BASE = [
   // The mural went blind to every domain peer because the cue lookup was scoped to one
   // project; this pins the id-only clause so it cannot come back.
   'tests/mural-cue-identity.spec.ts',
+  // Reclaimed nodes must stay searchable; excluding every surface node hid exactly the
+  // history a search is for.
+  'tests/search-dropped-tail.spec.ts',
   // The two verify modes side by side: evidence pasted vs evidence fetched. The
   // pinned difference is that tool mode withholds the file body.
   'tests/verify-tool-mode.spec.ts',
