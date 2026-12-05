@@ -16,9 +16,10 @@ const runner = readFileSync(new URL('../src/core/dream-runner.ts', import.meta.u
 
 describe('cron reconcile coverage', () => {
   it('reconciles every project from the tick, not only the opened one', () => {
-    // The loop that walks all projects must call the reconcile helper. Without it a cron
-    // change is a per-project lottery.
-    const sweep = /for \(const projectPath of deps\.stores\.listDreamProjects\?\.\(\) \?\? \[\]\) \{[\s\S]{0,320}?reconcileScheduleCron/.exec(runner)
+    // The loop that walks all projects must run the seeding path, which both reconciles a
+    // stale cron and seeds a task this build gained. Without it a registry change is a
+    // per-project lottery.
+    const sweep = /for \(const projectPath of deps\.stores\.listDreamProjects\?\.\(\) \?\? \[\]\) \{[\s\S]{0,320}?ensureDreamSchedules/.exec(runner)
     expect(sweep).not.toBeNull()
   })
 
