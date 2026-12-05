@@ -79,6 +79,8 @@ const PHASE_BASE = [
   // The failure classifier and the batch adaptation it drives; the numbers in the test are
   // this adapter's own journal measurements, not invented thresholds.
   'tests/refusal-signal.spec.ts',
+  // A cron change must reach every project from the tick, not only the opened one.
+  'tests/schedule-reconcile-coverage.spec.ts',
   // A curate pair the gate keeps refusing must not keep costing a slot; upstream's rule is
   // three refusals, then leave the memory alone.
   'tests/curate-leave-alone.spec.ts',

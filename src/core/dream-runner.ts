@@ -302,6 +302,19 @@ export async function runDueDreamTasks(
     for (const projectPath of task.projects) deps.stores.deleteDreamSchedule(projectPath, task.task)
     log(`dream: retired ${String(task.projects.length)} schedule row(s) for removed task ${task.task}`)
   }
+  // Reconcile stale crons ACROSS ALL PROJECTS, for the same reason the sweep above lives
+  // here: `ensureDreamSchedules` only sees a project when that project is first opened, so
+  // a schedule change reaches a rarely-visited project whenever someone happens to open it
+  // — possibly never. Measured 2026-12-05: changing `curate` to `53 */6 * * *` left 11 of
+  // 12 rows on the old weekly slot after a reload; only the open project had switched.
+  //
+  // `reconcileScheduleCron` is idempotent (it returns immediately when the cron matches),
+  // so this costs one comparison per row per tick and keeps the earlier of the two slots.
+  for (const projectPath of deps.stores.listDreamProjects?.() ?? []) {
+    for (const row of deps.stores.listDreamSchedules(projectPath)) {
+      reconcileScheduleCron(deps.stores, projectPath, row.task as DreamTaskName, row, now())
+    }
+  }
   const due = options.force === undefined
     ? deps.stores.listDueDreamTasks(now(), options.limit)
     : deps.stores
