@@ -2511,18 +2511,56 @@ export function openStores(dataDir: string): AdapterStores {
     )
   }
 
-  const listDueDreamTasks = (now: number, limit?: number): DreamScheduleRow[] =>
-    (db.prepare(
+  /**
+   * Due rows, in an order that cannot starve a task.
+   *
+   * The SQL sorts by due instant, which is what the clock says but NOT what a
+   * scheduler wants: a short-period task with many due rows (12 projects, each
+   * every 30 minutes) fills the front of the list, and when one tick cannot
+   * drain everything the next tick starts at the same head. Measured 2026-12-04
+   * 00:43–01:49 on the live table: `curate` sat due for 21 minutes while
+   * `compress-cues` (whose skipped runs carry `retryInMs`, so it re-arms at once)
+   * took the head on every tick; `index-commits` had 12 rows due from 00:43 and
+   * did not run until 01:47. Before that, on 2026-11-19, the same shape kept
+   * `verify` from getting a slot for two hours (the comment below records it).
+   *
+   * The fix is round-robin over TASKS: emit each task's earliest row, then each
+   * task's second row, and so on. Any task is then at most `taskCount - 1`
+   * positions from the front no matter how many rows its neighbours have, while
+   * a single task's own rows keep their due order. Upstream needs no such
+   * interleaving because it plans ONE project at a time and walks the canonical
+   * task list (`planDueTasks`, dreamer/task-scheduler.ts:267) — this table spans
+   * every project, so fairness has to be encoded here.
+   */
+  const listDueDreamTasks = (now: number, limit?: number): DreamScheduleRow[] => {
+    const cap = Math.max(1, Math.min(1_000, limit ?? 1_000))
+    const rows = db.prepare(
       'SELECT * FROM dream_schedule WHERE enabled = 1 AND next_due_at IS NOT NULL AND next_due_at <= ? '
-        + 'ORDER BY next_due_at ASC, task ASC LIMIT ?',
-    // No practical cap by default. Upstream's `planDueTasks`
-    // (dreamer/task-scheduler.ts:258) collects EVERY due task for the project and
-    // runs them; this table spans all projects, and the old default of 20 against
-    // 65 rows meant the same short-interval tasks (auto-stage, every 90 s) always
-    // occupied the window while `verify` (every 2 h) never got a slot — measured
-    // 2026-11-19: verify last ran at 14:29, was due at 16:27, and 16:32 ran
-    // auto-stage again. A caller that wants a bound can still pass `limit`.
-    ).all(now, Math.max(1, Math.min(1_000, limit ?? 1_000))) as unknown as DreamScheduleDbRow[]).map(toDreamSchedule)
+        + 'ORDER BY next_due_at ASC, task ASC',
+    ).all(now) as unknown as DreamScheduleDbRow[]
+    // Lanes keyed by task; insertion order is the first row's due instant, so
+    // the task that has waited longest opens the round.
+    const lanes = new Map<string, DreamScheduleDbRow[]>()
+    for (const row of rows) {
+      const lane = lanes.get(row.task)
+      if (lane === undefined) lanes.set(row.task, [row])
+      else lane.push(row)
+    }
+    const ordered: DreamScheduleDbRow[] = []
+    const members = [...lanes.values()]
+    for (let round = 0; ordered.length < Math.min(cap, rows.length); round += 1) {
+      let emitted = false
+      for (const lane of members) {
+        const row = lane[round]
+        if (row === undefined) continue
+        ordered.push(row)
+        emitted = true
+        if (ordered.length >= cap) break
+      }
+      if (!emitted) break
+    }
+    return ordered.map(toDreamSchedule)
+  }
 
   const recordDreamRun: AdapterStores['recordDreamRun'] = (input) => {
     // Both writes in one transaction: a crash between them would leave a task

@@ -266,7 +266,12 @@ describe('memory write path (promotion, watermark, dedup)', () => {
         expect(row.project_path).toBe('git:memwrite')
         expect(row.category).toBe('CONSTRAINTS')
         expect(row.content).toBe(fact.content)
-        expect(row.importance).toBe(50)
+        // NULL, not 50: upstream `to_store_fact` sets `importance: None` and the
+        // selection comparator ranks a NULL score last (`m0_compose.rs:175-181`).
+        // Writing 50 made all 1 518 historian rows share one score, so ranking
+        // fell through to content length and id. `classify-memories` assigns the
+        // real score later.
+        expect(row.importance).toBeNull()
         expect(row.source_type).toBe('historian')
         expect(row.status).toBe('active')
         expect(row.seen_count).toBe(1)

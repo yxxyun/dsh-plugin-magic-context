@@ -104,6 +104,19 @@ export interface CurateDeps {
   readonly recordRefusal?: (memoryId: number, reason: string) => number
   /** A decision that landed clears the row: the count is about THIS content, not the id. */
   readonly clearRefusal?: (memoryId: number) => void
+  /**
+   * Which category this run should start with (upstream `curate.cursor`).
+   * Absent = start at PROJECT_RULES.
+   */
+  readonly categoryCursor?: number
+  /**
+   * Called once the run picked its category, with the cursor for the NEXT run.
+   *
+   * Upstream persists `{cursor: index + 1}` in the task state when the turn ends
+   * (`curateTaskStateAfterCategoryTurn`). The host owns that write here because
+   * the adapter's curate tick never touches schedule state itself.
+   */
+  readonly onCategoryTurn?: (category: string, nextCursor: number) => void
 }
 
 export type CurateAction = 'merge' | 'archive' | 'keep' | 'skip'
@@ -126,8 +139,10 @@ export interface CurateDecision {
 export interface CurateOutcome {
   /** Rows carrying a vector in the chosen space. */
   readonly pool: number
-  /** Pairs above the floor, before batching. */
+  /** Pairs above the floor in the category this run took. */
   readonly candidates: number
+  /** Which category this run visited (upstream curate-category-rotation). */
+  readonly category?: string
   readonly asked: number
   readonly merged: number
   readonly archived: number
@@ -142,6 +157,46 @@ export interface CurateOutcome {
 
 const DEFAULT_FLOOR = 0.92
 const DEFAULT_MAX_PAIRS = 6
+
+/**
+ * The five categories, in upstream's rotation order (`MEMORY_CATEGORY_ORDER`,
+ * `memory_render.rs:62-68`). Curate visits ONE per run.
+ */
+export const CURATE_CATEGORIES = [
+  'PROJECT_RULES', 'ARCHITECTURE', 'CONSTRAINTS', 'CONFIG_VALUES', 'NAMING',
+] as const
+
+/**
+ * One category's turn, or `undefined` when no category has a candidate pair.
+ *
+ * Upstream curates one category per window (`buildCuratePrompt`: "This run covers
+ * the whole of the `<category>` category (the other categories run in later
+ * windows)") and remembers where it stopped in the task state
+ * (`curate-category-rotation.ts`: `{curate: {cursor, activeCategory}}`). The
+ * reason is budget, not correctness: five categories' worth of pairs in one call
+ * either overflows the prompt or gets truncated, and a truncated batch silently
+ * drops the tail.
+ *
+ * The cursor advances past the category it just visited, and skips categories
+ * with nothing to offer this run rather than burning a window on them — upstream
+ * `categoryStartIndex` does the same (`(activeIndex + 1) % len` when the active
+ * category is empty).
+ */
+export function selectCurateCategoryTurn(
+  pairs: readonly CandidatePair[],
+  cursor: number,
+): { readonly category: string; readonly pairs: readonly CandidatePair[]; readonly nextCursor: number } | undefined {
+  if (pairs.length === 0) return undefined
+  const start = Number.isInteger(cursor) && cursor >= 0 ? cursor % CURATE_CATEGORIES.length : 0
+  for (let offset = 0; offset < CURATE_CATEGORIES.length; offset += 1) {
+    const index = (start + offset) % CURATE_CATEGORIES.length
+    const category = CURATE_CATEGORIES[index] as string
+    const scoped = pairs.filter(pair => pair.a.category === category)
+    if (scoped.length === 0) continue
+    return { category, pairs: scoped, nextCursor: (index + 1) % CURATE_CATEGORIES.length }
+  }
+  return undefined
+}
 const CURATE_MAX_TOKENS = 8192
 const CURATE_TIMEOUT_MS = 120_000
 /** Rows pulled from the vector table per run. Comparing every pair is O(n²), so
@@ -156,17 +211,43 @@ const CONTENT_PREVIEW = 900
  * parameter so a project with a different embedding model can move it.
  */
 
-const CURATE_INSTRUCTION = [
-  'You are consolidating a project memory store. Each item below is a PAIR of memories that are semantically very similar.',
-  'Decide, for each pair, whether they are one fact recorded twice:',
-  '- "merge": the same fact. Give the combined "content" — ONE self-contained sentence or short paragraph that keeps every distinct detail from both. If they disagree, keep the more specific claim and say nothing about the other.',
-  '- "archive": one is obsolete and the other already covers it. Name which to archive via "archiveId" (one of the two ids).',
-  '- "keep": they are related but distinct facts, both worth keeping. This is the common case — similarity is not identity.',
+/**
+ * The consolidation instruction.
+ *
+ * Aligned with upstream's curate prompt (`task-prompts.ts:107-139`): its three
+ * phases — consolidate duplicates / improve wording / archive only into a
+ * survivor — plus the KEEP overrides and the taxonomy that says what a memory is
+ * NOT. Upstream runs an AGENT over the whole category with `ctx_memory_curate`;
+ * this host has no write tool for a background task, so the same judgement is
+ * expressed as a verdict on a pair and the host applies it. The judgement rules
+ * are the part that decides what the pool looks like, so they are reproduced
+ * rather than approximated.
+ *
+ * The KEEP block is the load-bearing half: it is what stops a curator from
+ * deleting the rules that matter (`must`/`never`), the entries that explain WHY,
+ * external-system limits, path/config facts WITH their context, and anything the
+ * recall lane has actually used (`retrieval_count > 0`).
+ */
+export const CURATE_INSTRUCTION = [
+  'You are curating a project memory pool. Each item below is a PAIR of similar memories.',
+  'A separate verify task keeps memories TRUE; you judge QUALITY only — duplicates, wording, and stale one-off measurements.',
+  'Decide, for each pair:',
+  '- "merge": one fact recorded twice. Give the combined "content": ONE present-tense statement keeping every distinct detail from both.',
+  '  While merging, drop session-local context and commit hashes unless the hash IS the point ("X uses Y because Z", not "we switched to Y").',
+  '- "archive": one is obsolete and the other already covers it. Name which via "archiveId"; the survivor must be the same category and must preserve every detail that is lost.',
+  '- "keep": related but distinct facts, both worth keeping. This is the common case — similarity is not identity.',
   '- "skip": cannot tell from the text alone.',
   'Rules:',
   'Never merge two rules that could both be violated independently — two prohibitions are two rules even when worded alike.',
   'Never merge across categories; if a pair looks cross-category, answer "keep".',
   'Prefer "keep" when the memories differ in a detail that would change behaviour: a file path, a number, a version, a command.',
+  'KEEP, overriding an archive: wording with must/never/always; anything that explains WHY (because / so that / to prevent);',
+  'a limit imposed by an EXTERNAL system; a path or config value that carries its context; and any memory the recall lane has used.',
+  // Upstream PROJECT_MEMORY_TAXONOMY: CONFIG_VALUES is "stable keys/values and
+  // conventions. Not transient measurements (test counts, sizes, versions)".
+  'A one-off measurement is not a fact: test counts, test-file counts, installed versions or commit SHAs,',
+  'backup file paths, and "gate passed" lines are true for one afternoon. Merge them away, or archive one that a',
+  'stable statement already covers — never keep two of them side by side.',
   'Reply with ONLY a JSON object: {"decisions":[{"archiveId":<number>,"keepId":<number>,"action":"merge"|"archive"|"keep"|"skip","content"?:"...","reason"?:"..."}]}',
 ].join('\n')
 
@@ -422,20 +503,28 @@ export async function runCurateTick(deps: CurateDeps): Promise<CurateOutcome> {
     })
     return stop('no-candidates', { pool: rows.length })
   }
+  // One category per run, then move on (upstream `curate-category-rotation`).
+  // Everything below works on `scopedPairs`, so a run can never blend two
+  // categories into one batch — which also guarantees the merge it asks for is
+  // same-category, the rule the gate would otherwise have to refuse later.
+  const turn = selectCurateCategoryTurn(pairs, deps.categoryCursor ?? 0)
+  if (turn === undefined) return stop('no-candidates', { pool: rows.length, candidates: pairs.length })
+  deps.onCategoryTurn?.(turn.category, turn.nextCursor)
+  const scopedPairs = turn.pairs
 
   // Remembered skips: a pair the model already declined is not re-asked. Keyed
   // by content hash, so editing either side re-opens it.
-  const ids = pairs.flatMap(pair => [pair.a.id, pair.b.id])
+  const ids = scopedPairs.flatMap(pair => [pair.a.id, pair.b.id])
   const skipHashes = writer.curateSkipHashes(identity, ids)
   const byId = new Map(rows.map(row => [row.id, row] as const))
-  const livePairs = pairs.filter(pair =>
+  const livePairs = scopedPairs.filter(pair =>
     skipHashes.get(pair.a.id) !== memoryContentHash(pair.a.content)
     && skipHashes.get(pair.b.id) !== memoryContentHash(pair.b.content))
   if (livePairs.length === 0) {
     deps.journal.info('dream-curate', 'curate: every candidate pair is a remembered skip', {
-      candidates: pairs.length,
+      candidates: scopedPairs.length,
     })
-    return stop('no-candidates', { pool: rows.length, candidates: pairs.length })
+    return stop('no-candidates', { pool: rows.length, candidates: scopedPairs.length })
   }
 
   const prompt = CURATE_INSTRUCTION
@@ -452,7 +541,7 @@ export async function runCurateTick(deps: CurateDeps): Promise<CurateOutcome> {
     return {
       ...base,
       pool: rows.length,
-      candidates: pairs.length,
+      candidates: scopedPairs.length,
       asked: livePairs.length,
       tokensUsed: call.tokensUsed,
       reason: 'llm-failed',
@@ -468,7 +557,7 @@ export async function runCurateTick(deps: CurateDeps): Promise<CurateOutcome> {
     return {
       ...base,
       pool: rows.length,
-      candidates: pairs.length,
+      candidates: scopedPairs.length,
       asked: livePairs.length,
       tokensUsed: call.tokensUsed,
       reason: 'parse-failed',
@@ -664,7 +753,8 @@ export async function runCurateTick(deps: CurateDeps): Promise<CurateOutcome> {
     `curate${dryRun ? ' (dry run)' : ''}: ${String(merged)} merged, ${String(archived)} archived, `
       + `${String(kept)} kept, ${String(skipped)} skipped, ${String(refused)} refused`,
     {
-      pool: rows.length, candidates: pairs.length, asked: livePairs.length,
+      pool: rows.length, candidates: scopedPairs.length, asked: livePairs.length,
+      category: turn.category,
       merged, archived, kept, skipped, refused,
       dryRun, tokensUsed: call.tokensUsed,
       decisions: decisions.length,
@@ -673,8 +763,9 @@ export async function runCurateTick(deps: CurateDeps): Promise<CurateOutcome> {
 
   return {
     pool: rows.length,
-    candidates: pairs.length,
+    candidates: scopedPairs.length,
     asked: livePairs.length,
+    category: turn.category,
     merged, archived, kept, skipped, refused,
     tokensUsed: call.tokensUsed,
     dryRun,

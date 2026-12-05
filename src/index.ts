@@ -732,6 +732,20 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
         }
       },
     })
+      .then((outcomes) => {
+        // One line per tick naming WHAT it saw, not just what each task did.
+        // The 2026-12-04 starvation took an hour to diagnose because the journal
+        // showed the tasks that ran and said nothing about the ones that had been
+        // due for forty minutes — the per-task lines look identical whether a
+        // tick drained the table or only its head.
+        if (outcomes.length === 0) return
+        const counts: Record<string, number> = {}
+        for (const outcome of outcomes) counts[outcome.task] = (counts[outcome.task] ?? 0) + 1
+        journal?.info('dream-run', `dream: tick handled ${String(outcomes.length)} row(s)`, {
+          tasks: counts,
+          skipped: outcomes.filter(outcome => outcome.status === 'skipped').length,
+        })
+      })
       .catch((error: unknown) => {
         ctx.logger.warn(`magic-context: background-task tick failed: ${errText(error)}`)
       })

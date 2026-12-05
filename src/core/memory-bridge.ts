@@ -103,7 +103,8 @@ export interface MemoryRow {
   readonly projectPath: string
   readonly category: string
   readonly content: string
-  readonly importance: number
+  /** NULL in the store when the row was never scored (a historian fact). */
+  readonly importance?: number
   readonly shareable: boolean
   readonly permanent: boolean
   readonly updatedAt: number
@@ -757,7 +758,7 @@ export function openMemoryBridge(options: MemoryBridgeOptions): MemoryBridge {
       projectPath: row.project_path,
       category: row.category ?? '',
       content: row.content,
-      importance: row.importance ?? 50,
+      ...row.importance === null ? {} : { importance: row.importance },
       shareable: row.shareable === 1,
       permanent: row.status === 'permanent',
       updatedAt: row.updated_at,
@@ -1223,7 +1224,12 @@ export function openMemoryBridge(options: MemoryBridgeOptions): MemoryBridge {
             const stat = scoring.statsById.get(row.id)
             return scoreMemory(
               {
-                importance: row.importance,
+                // An unscored row (historian fact, importance NULL) has no
+                // calibrated value to decay. Upstream's S(t) default is the
+                // neutral 50, and this is the ONE place 50 is honest: it is the
+                // scoring fallback, not a stored score. Ranking still puts the
+                // NULL row last via `compareMemoryPriority`.
+                importance: row.importance ?? 50,
                 category: row.category,
                 hits: stat?.hits ?? 0,
                 ...stat?.lastHitAt === undefined ? {} : { lastHitAt: stat.lastHitAt },

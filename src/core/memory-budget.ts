@@ -31,6 +31,16 @@ export interface RankableMemory {
   readonly permanent?: boolean
   /** Times the memory matched a recall query. */
   readonly seenCount?: number
+  /**
+   * `memories.importance`, 1–100. Absent means the column is NULL — what a
+   * historian-promoted fact carries (`to_store_fact` sets `importance: None`).
+   * It is NOT fifty: an unscored row ranks below every scored one.
+   */
+  readonly importance?: number
+  /** `memories.last_seen_at` — the last time the fact was re-observed. */
+  readonly lastSeenAt?: number
+  /** `memories.verified_at` — the last time a verify pass confirmed it. */
+  readonly verifiedAt?: number
 }
 
 /** Lower is better: retrieved > constraint wording > everything else. */
@@ -40,23 +50,42 @@ export function utilityTier(memory: RankableMemory): 0 | 1 | 2 {
   return 2
 }
 
+/** When a row was last reinforced (re-observed or verified); 0 when never. */
+function reinforcedAt(memory: RankableMemory): number {
+  return Math.max(memory.lastSeenAt ?? 0, memory.verifiedAt ?? 0)
+}
+
 /**
- * Upstream's priority order, as a comparator:
- *   1. permanent first
- *   2. utility tier
- *   3. seen count, descending
- *   4. shorter content first (more memories fit)
- *   5. id, for a stable order
+ * Upstream `memory_selection_order` (`m0_compose.rs:160-188`), as a comparator:
+ *   1. permanent first;
+ *   2. `importance` DESCENDING, with a NULL score ranked LAST
+ *      (upstream `importance.unwrap_or(i32::MIN)`) — never as 50;
+ *   3. most recently reinforced first — `max(last_seen_at, verified_at)`;
+ *   4. id, so the order is total.
+ *
+ * Keys 2 and 3 are the ones that make a large pool usable: a row the verifier
+ * just confirmed or the historian just re-derived rises without anyone editing
+ * it. The previous order was utility tier → seen count → content LENGTH, and
+ * with `importance` read as `?? 50` the 1 518 historian rows shared one score, so
+ * "is it short and is its id small" decided what the model saw. Measured
+ * 2026-12-03: 31 of 2 184 active rows (1.4 %) had ever been recalled.
+ *
+ * `utilityTier` stays exported (compress-cues and the dream panels classify by
+ * it) but is deliberately NOT part of this comparator: upstream has no such key,
+ * and it would outrank `importance`, which is the opposite of the intent.
  */
 export function compareMemoryPriority(left: RankableMemory, right: RankableMemory): number {
   const permanentDiff = Number(right.permanent === true) - Number(left.permanent === true)
   if (permanentDiff !== 0) return permanentDiff
-  const tierDiff = utilityTier(left) - utilityTier(right)
-  if (tierDiff !== 0) return tierDiff
-  const seenDiff = (right.seenCount ?? 0) - (left.seenCount ?? 0)
-  if (seenDiff !== 0) return seenDiff
-  const lengthDiff = left.content.length - right.content.length
-  if (lengthDiff !== 0) return lengthDiff
+  // Branches, not subtraction: `undefined - undefined` is NaN, and a NaN
+  // comparator makes Array.sort's result implementation-defined.
+  if (left.importance !== right.importance) {
+    if (left.importance === undefined) return 1
+    if (right.importance === undefined) return -1
+    return right.importance - left.importance
+  }
+  const recencyDiff = reinforcedAt(right) - reinforcedAt(left)
+  if (recencyDiff !== 0) return recencyDiff
   return left.id - right.id
 }
 

@@ -21,6 +21,10 @@
 /** Phase 0: the behaviour that already shipped, before any of the takeover work. */
 const PHASE_BASE = [
   'tests/phase-map.spec.ts',
+  'tests/historian-fact-noise.spec.ts',
+  'tests/memory-taxonomy-prompts.spec.ts',
+  'tests/curate-category-rotation.spec.ts',
+  'tests/dream-schedule-fairness.spec.ts',
   'tests/historian-chunk-floor.spec.ts',
   'tests/memory-pool-digest.spec.ts',
   'tests/baseline-two-anchors.spec.ts',

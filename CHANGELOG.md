@@ -10,6 +10,59 @@
 
 ## [Unreleased]
 
+**调度：到期任务的取用改为按任务轮转，短周期任务不再饿死长周期任务。** 依据 2026-12-04
+00:43–01:49 的实测（`curate` 到期 21 分钟没被轮到，`index-commits` 12 行从 00:43 到期直到
+01:47 才跑）。
+
+### Fixed
+
+- **`listDueDreamTasks` 改为按任务交错**。原来 `ORDER BY next_due_at ASC`：短周期任务
+  （`compress-cues` 每小时、`backfill-vectors` 每 30 分钟×12 个项目）的到期行总是排在前面，
+  而一次 tick 若跑不完，下次仍从同一条开始。现在每个任务先出一行、再出第二行，任一任务最多
+  被其他任务各挡一轮（`任务数 - 1`），同一任务内部仍按到期时间。上游没有这个问题，因为它
+  一次只规划**一个项目**的 canonical 任务表（`planDueTasks`，`task-scheduler.ts:267`）；
+  这张表跨全部项目，公平性只能在这里表达。
+- **每个 tick 记一行总览** `dream: tick handled N row(s)`，带各任务的条数与跳过数。以前只有
+  「某任务跑了」的行，饥饿时两种情况看起来一模一样——一次 tick 清空了整张表，还是只跑了表头。
+
+## 记忆池
+
+**按上游口径修正「什么算一条记忆、按什么排序」。** 依据 2026-12-03 对生产库的只读
+审计（2 189 行、单日新增 218 行、召回覆盖率 1.4 %）。
+
+### Fixed
+
+- **`<facts>` 的兜底不再生产标签垃圾**。`compartments.ts` 的 catch-all 会把标签剥不干净的
+  行原样收下；`/<[^>]*>/` 剥不掉**未闭合**的 `<CONFIG_VALUES`，于是「<CONFIG_VALUES」
+  「</ARCHITECTURE>」这类碎片成了记忆（实测 8 条，importance 1–50）。上游没有这个兜底：
+  `paired_elements` 跳过没有闭合的标签，未知 category 整块丢弃并计入 `dropped_facts`
+  （`historian_validate.rs:380-408`）。现在兜底仍保留（模型不写分类时的容错），但只收
+  「像话的行」：纯标记、裸类别名、过短的碎片一律不收。
+- **historian 晋升的 `importance` 写 NULL，不再兜底成 50**。上游 `to_store_fact` 设
+  `importance: None`，选择比较器把它当 `i32::MIN` 排在最后（`m0_compose.rs:175-181`）。
+  写 50 让 **1 518 行**（占 active 的 69.5 %）共享同一个分数，排序只能落到「内容短的先」
+  和 id 上。
+- **记忆排序换成上游 `memory_selection_order`**：permanent → importance 降序（NULL 最后）
+  → **最近被再次观察/验证的优先（`max(last_seen_at, verified_at)`）** → id。此前是
+  utility tier → seenCount → **内容长度** → id，上游没有后两个键。第三层是让上千行可用的
+  关键：没人再碰过的行自然下沉，不需要人工编辑。
+- **historian 的 category 定义与上游 taxonomy 对齐**。此前 CONFIG_VALUES 写着
+  「exact keys, ports, paths, **versions**」，而上游明确排除：「stable configuration
+  keys/values and conventions. **Not transient measurements (test counts, sizes,
+  versions)**」（`task-prompts.ts:30-39`）。`Installed HEAD = <sha>`、`Gate result: 1684
+  tests passed`、`Backup taken …` 正是照着旧措辞被晋升的。现在逐类给出「不是什么」，
+  并加一条可判定标准：一个月后还成立才算 fact。
+- **curate 的判定口径补上上游三阶段与 KEEP 规则**。此前只处理「相似对」，不判断改写质量、
+  不识别一次性测量。现在 prompt 携带：合并时改现在时并去掉会话局部信息与 commit hash、
+  archive 必须有同类别存活者、以及覆盖 archive 的 KEEP 清单（must/never/always、解释
+  WHY、外部系统限制、带上下文的 path、被召回用过的行）。archive 的硬约束
+  （`missing-active-same-category-successor`）原本已在 `curate-safety.ts` 里。
+- **curate 补上 category 轮转**。上游一次只跑一个类别，断点存在任务状态里
+  （`curate-category-rotation.ts`）；五个类别的候选塞进一次调用要么溢出、要么被截断，
+  而截断的批次会静默丢掉尾部。现在 `selectCurateCategoryTurn` 按 `CURATE_CATEGORIES` 顺序
+  取第一个有候选的类别并推进游标（存主库 `meta`，键 `curate.cursor.<identity>`），
+  每次调用的批次因此天然同类别——那正是接受闸本来要事后拒绝的情形。
+
 **缓存命中：把「本不该重写前缀」的四条路堵掉。** 依据 2026-11-26 的实测审计
 （`docs/reports/cache-audit-2026-11-26.md`）：4 天 4451 步、156 次 baseline 重建中
 31 次有害，合计 1,203 万 token 的重复读取，全部落在这四条路上。

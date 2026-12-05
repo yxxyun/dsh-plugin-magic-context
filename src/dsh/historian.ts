@@ -335,9 +335,20 @@ export const HISTORIAN_INSTRUCTION = [
   '',
   'The `importance` attribute on <compartment> is an integer 0-100: how much this span matters for continuing the work (80+ for decisions that constrain everything after it).',
   'Each line under <facts> is one short standalone statement that must survive independently (exact values, paths, constraints).',
-  'EVERY fact block is named with its category, exactly one of: PROJECT_RULES (rules/commands the project must follow),',
-  'ARCHITECTURE (how the system is built or organised), CONSTRAINTS (hard limits, do-nots, external requirements),',
-  'CONFIG_VALUES (exact keys, ports, paths, versions), NAMING (names/shorthands plus what they mean).',
+  // Upstream's taxonomy (task-prompts.ts:30-39 `PROJECT_MEMORY_TAXONOMY`). The
+  // wording matters as much as the names: this prompt used to define
+  // CONFIG_VALUES as "exact keys, ports, paths, VERSIONS", and upstream's
+  // definition explicitly excludes exactly that — "Not transient measurements
+  // (test counts, sizes, versions)". A historian that reads "versions" under
+  // CONFIG_VALUES promotes `Installed HEAD = <sha>` and `Gate result: 1684 tests
+  // passed`, which are true for one afternoon and then wrong forever.
+  'EVERY fact block is named with its category, exactly one of:',
+  '- PROJECT_RULES: durable process/workflow rules for this repo (release, commit, test conventions).',
+  '- ARCHITECTURE: load-bearing decisions and WHY they hold — not what a file does.',
+  '- CONSTRAINTS: hard limits from EXTERNAL systems. Not our own code\'s behavior.',
+  '- CONFIG_VALUES: stable keys/values/conventions. NOT transient measurements — test counts, sizes, versions, hashes, backup paths.',
+  '- NAMING: naming conventions and canonical names. Not inventories.',
+  'Write a fact only if it stays true a month from now; a one-run measurement belongs in the summary tiers.',
   'Use one <facts> child tag per category you actually have; omit a category you have nothing for rather than inventing a line.',
   'Prefer few high-value facts over many trivial ones; a fact whose category you cannot decide should be omitted.',
   'Each <events> child is one short chronological note: the kind is the tag name and the note goes inside <summary> (e.g. <causal_incident>, <tool_failure>, <dead_end>).',

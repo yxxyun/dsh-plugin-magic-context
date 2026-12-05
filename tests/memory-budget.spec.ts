@@ -41,16 +41,39 @@ describe('compareMemoryPriority', () => {
     expect(compareMemoryPriority(permanent, retrieved)).toBeLessThan(0)
   })
 
-  it('orders by tier before seen count', () => {
-    const constraint = memory({ id: 2, content: 'always X', seenCount: 0 })
-    const popular = memory({ id: 1, content: 'plain', seenCount: 99 })
-    expect(compareMemoryPriority(constraint, popular)).toBeLessThan(0)
+  // Upstream `memory_selection_order` (m0_compose.rs:160-188) ranks by importance
+  // and recency, NOT by wording tier or content length. The two cases that used
+  // to sit here pinned the old, invented order; they are replaced by the real one.
+  it('orders by importance, descending', () => {
+    const high = memory({ id: 2, importance: 90 })
+    const low = memory({ id: 1, importance: 20 })
+    expect(compareMemoryPriority(high, low)).toBeLessThan(0)
   })
 
-  it('prefers shorter content at the same tier and seen count', () => {
-    const short = memory({ id: 2, content: 'aaa' })
-    const long = memory({ id: 1, content: 'a'.repeat(200) })
-    expect(compareMemoryPriority(short, long)).toBeLessThan(0)
+  it('ranks a NULL importance BELOW every scored row, never as 50', () => {
+    // What a historian-promoted fact carries (`to_store_fact`: importance None).
+    const unscored = memory({ id: 1 })
+    const fifty = memory({ id: 2, importance: 50 })
+    expect(compareMemoryPriority(unscored, fifty)).toBeGreaterThan(0)
+    expect(compareMemoryPriority(fifty, unscored)).toBeLessThan(0)
+  })
+
+  it('breaks an importance tie by the most recently reinforced row', () => {
+    const fresh = memory({ id: 9, importance: 50, lastSeenAt: 2_000 })
+    const stale = memory({ id: 1, importance: 50, lastSeenAt: 1_000 })
+    expect(compareMemoryPriority(fresh, stale)).toBeLessThan(0)
+    // verified_at counts as reinforcement too: a row verified after its last
+    // sighting is not stale.
+    const verified = memory({ id: 2, importance: 50, verifiedAt: 3_000 })
+    expect(compareMemoryPriority(verified, fresh)).toBeLessThan(0)
+  })
+
+  it('does not use wording tier or content length as a ranking key', () => {
+    // Same importance: a plain long row still beats a short one by recency/id,
+    // which proves neither tier nor length participates.
+    const constraintShort = memory({ id: 5, content: 'always X', importance: 50, lastSeenAt: 1 })
+    const plainFresh = memory({ id: 6, content: 'a'.repeat(400), importance: 50, lastSeenAt: 2 })
+    expect(compareMemoryPriority(plainFresh, constraintShort)).toBeLessThan(0)
   })
 
   it('falls back to id, so the order is total', () => {

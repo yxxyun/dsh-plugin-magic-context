@@ -663,10 +663,22 @@ export function buildCurateHandler(deps: DreamHandlerDeps): DreamTaskHandler {
         { leaveAlone: [...leaveAlone] },
       )
     }
+    // Which category this run takes. Upstream keeps `{curate: {cursor}}` in the
+    // task state (`curate-category-rotation.ts`); here it rides the main store's
+    // meta row, keyed by project identity so each project rotates on its own.
+    const cursorKey = `curate.cursor.${context.projectPath}`
+    const storedCursor = deps.housekeeping?.stores?.getMeta(cursorKey)
+    const categoryCursor = storedCursor === undefined ? 0 : Number.parseInt(storedCursor, 10)
     const outcome = await runCurateTick({
       writer: curate.writer,
       identity: context.projectPath,
       leaveAlone,
+      categoryCursor: Number.isFinite(categoryCursor) ? categoryCursor : 0,
+      ...deps.housekeeping?.stores === undefined ? {} : {
+        onCategoryTurn: (_category: string, nextCursor: number) => {
+          deps.housekeeping?.stores?.setMeta(cursorKey, String(nextCursor))
+        },
+      },
       ...deps.housekeeping?.stores === undefined ? {} : {
         recordRefusal: (memoryId: number, reason: string) =>
           deps.housekeeping?.stores?.recordCurateRefusal(context.projectPath, memoryId, reason, context.now) ?? 1,

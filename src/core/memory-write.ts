@@ -617,13 +617,28 @@ export interface MemoryWriter {
   close(): void
 }
 
+/**
+ * Historian promotion: `importance` is written as NULL, not 50.
+ *
+ * Upstream `to_store_fact` (`historian.rs:216-227`) sets `importance: None`, and
+ * the selection comparator reads a NULL score as `i32::MIN`
+ * (`m0_compose.rs:175-181`) — an unscored row ranks BELOW every scored one, then
+ * ties break by recency. Writing 50 instead made all 1 518 historian rows share
+ * one score (69.5 % of the active pool), so ranking fell through to content
+ * length and id and 98.6 % of the pool was never recalled.
+ *
+ * The historian has no calibrated scale for a single fact: its `importance`
+ * attribute scores a COMPARTMENT ("how much this span matters for continuing the
+ * work"), which is a different question. NULL says "not scored" honestly, and
+ * `classify-memories` is the task that assigns a real score later.
+ */
 const INSERT_MEMORY = `
   INSERT INTO memories(
     project_path, category, content, normalized_hash, importance, scope, shareable,
     source_session_id, source_type, seen_count, retrieval_count,
     first_seen_at, created_at, updated_at, last_seen_at,
     status, expires_at, verification_status
-  ) VALUES(?, ?, ?, ?, 50, 'project', 0, ?, 'historian', 1, 0, ?, ?, ?, ?, 'active', ?, 'unverified')
+  ) VALUES(?, ?, ?, ?, NULL, 'project', 0, ?, 'historian', 1, 0, ?, ?, ?, ?, 'active', ?, 'unverified')
 `
 
 /**

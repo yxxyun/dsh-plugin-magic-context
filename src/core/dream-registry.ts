@@ -355,11 +355,14 @@ export const DEFAULT_DREAM_SCHEDULES: Record<DreamTaskName, string> = {
   // Sunday 06:47, after the weekly batch. Weekly because docs change with the
   // architecture, not with the day.
   'maintain-docs': '47 6 * * 0',
-  // Saturday 03:37, ahead of the weekday batch and well clear of the Sunday
-  // retrospective. It runs on a schedule now, but `curateDryRun` still defaults
-  // to true — the schedule decides when a report is produced, and the config
-  // decides whether anything is written.
-  curate: '37 3 * * 6',
+  // Every six hours, at :53. Weekly (`37 3 * * 6`) was the original guess, but the
+  // pool grows 150–300 rows a day and curate visits ONE category per run with a
+  // capped batch, so a weekly cadence could never even hold the backlog level —
+  // measured 2026-12-03: 239 candidate pairs against 6 per run. Six hours puts
+  // :53 clear of every other task's slot (:07 :13 :17 :27 :37 :43 :47 :52), so a
+  // curate tick never competes with the batch that just ran, and the round-robin
+  // in `listDueDreamTasks` keeps it from being pushed behind `compress-cues`.
+  curate: '53 */6 * * *',
   retrospective: '52 4 * * 0',
   // Every two hours. A note carries its own `next_check_at`, so this is only
   // the resolution at which the scheduler asks "is anything due" — too fine

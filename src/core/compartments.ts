@@ -934,6 +934,40 @@ function linesOf(raw: string): string[] {
     .map(decodeEntities)
 }
 
+/**
+ * True when a line under `<facts>` carries actual statement content.
+ *
+ * The catch-all below keeps prose that arrived without a category tag, and it
+ * has to be able to tell prose from the wreckage of a malformed tag. A line is
+ * NOT a fact when it is:
+ *
+ *  - still markup (`<…` / `…>` / `</…>`), which is what an unclosed `<TAG`
+ *    leaves behind after the tag stripper runs;
+ *  - a category name on its own (`CONFIG_VALUES`, `<CONFIG_VALUES`), i.e. the
+ *    tag that was meant to WRAP facts being read as one;
+ *  - a bare closer (`</ARCHITECTURE>`);
+ *  - shorter than {@link MIN_FACT_CHARS} after trimming — a two-character
+ *    fragment carries no statement, and the pool renders every row it keeps.
+ *
+ * Upstream reaches the same place structurally (`paired_elements` never yields
+ * an unclosed tag, and an unknown category's block is dropped outright), so this
+ * is the shape of that rule expressed as a predicate rather than a new gate.
+ */
+function isProseLine(line: string): boolean {
+  const text = line.trim()
+  if (text.length < MIN_FACT_CHARS) return false
+  // Any angle bracket left at this point came from a tag the stripper could not
+  // remove, i.e. malformed markup rather than a quoted comparison.
+  if (/[<>]/.test(text) && /^\s*<\/?[A-Za-z_]/.test(text)) return false
+  if (/<\/?[A-Za-z_][\w-]*\s*$/.test(text)) return false
+  const bare = text.replace(/[<>/\s]/g, '')
+  if ((FACT_CATEGORIES as readonly string[]).includes(bare)) return false
+  return true
+}
+
+/** Shortest string that can carry a standalone statement. */
+const MIN_FACT_CHARS = 8
+
 /** True when the text is shaped like Magic Context's tag envelope. */
 export function hasHistorianEnvelope(text: string): boolean {
   return /<\s*output[\s>]/i.test(text) || /<\s*compartment[\s/>]/i.test(text)
@@ -1151,16 +1185,32 @@ export function parseHistorianEnvelope(text: string): CompartmentDraft {
       }
     }
     // A model that ignores the category rule and writes prose under <facts>
-    // still gets its lines kept — under the catch-all category, never dropped.
+    // still gets its lines kept — under the catch-all category — but ONLY when
+    // the line is prose. This fallback used to take everything the tag stripper
+    // left behind, and `<[^>]*>` cannot strip an UNCLOSED tag, so a malformed
+    // `<CONFIG_VALUES` (no `>`) survived as a literal and became a "fact".
+    // Measured 2026-12-03: eight such rows (`<CONFIG_VALUES`, `</ARCHITECTURE>`,
+    // bare `CONFIG_VALUES`) were promoted into the pool with importance 1–50.
+    //
+    // Upstream has no such fallback at all (`historian_validate.rs:380-408`):
+    // `paired_elements` skips an opening tag that never closes, an unknown
+    // category drops its whole block, and both are counted (`dropped_facts`,
+    // `dropped_fact_blocks`) so the loss is visible. `isProseLine` is that same
+    // rule expressed as a filter: anything still shaped like markup, or equal to
+    // a category name, is not a fact.
     if (facts.length === 0) {
       for (const line of linesOf(factsBlock.inner.replace(/<[^>]*>/g, ' '))) {
-        facts.push({ category: 'CONSTRAINTS', content: line })
+        if (isProseLine(line)) facts.push({ category: 'CONSTRAINTS', content: line })
       }
     }
   } else {
     // Legacy shape (golden case 6): bare category blocks outside <facts>.
     for (const name of FACT_CATEGORIES) {
-      for (const block of scanTagBlocks(sideText, name)) pushFacts(name, block.inner)
+      for (const block of scanTagBlocks(sideText, name)) {
+        for (const line of linesOf(block.inner)) {
+          if (isProseLine(line)) facts.push({ category: name, content: line })
+        }
+      }
     }
   }
   const events: string[] = []
