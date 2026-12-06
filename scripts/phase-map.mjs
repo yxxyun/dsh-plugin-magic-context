@@ -81,6 +81,9 @@ const PHASE_BASE = [
   'tests/refusal-signal.spec.ts',
   // A cron change must reach every project from the tick, not only the opened one.
   'tests/schedule-reconcile-coverage.spec.ts',
+  // get must read back every id the session was shown: own rows in any status, peer rows
+  // only through the canonical predicate.
+  'tests/memory-get-visible.spec.ts',
   // A curate pair the gate keeps refusing must not keep costing a slot; upstream's rule is
   // three refusals, then leave the memory alone.
   'tests/curate-leave-alone.spec.ts',

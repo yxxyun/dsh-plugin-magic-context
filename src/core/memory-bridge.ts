@@ -199,6 +199,27 @@ export interface MemoryBridge {
     readonly shareCategories?: readonly string[]
   } | undefined
   /**
+   * Read one memory by id under the SAME visibility rule as search.
+   *
+   * Upstream's `get` is documented as "fetch by id (ids: 1–20), readable in every status",
+   * and its SQL spells the pair out (`workspace_union_memory_visibility_filter_for_column`):
+   *
+   *   "Own rows keep the get-action's broad visibility. Foreign rows must satisfy the
+   *    complete canonical predicate even when the caller requests a specific id."
+   *
+   * This adapter answered `No memory N in this project` for any row whose `project_path`
+   * differed from the caller's — while showing that same row to that same caller through
+   * `<project-memory>`, the mural and `ctx_search` (all three go through the domain union).
+   * An id handed to the agent by our own injected block could not be read back.
+   */
+  getVisibleMemory(project: string | undefined, id: number): {
+    readonly id: number
+    readonly category: string
+    readonly content: string
+    readonly importance: number | null
+    readonly projectPath: string
+  } | undefined
+  /**
    * The additive watermark for a project (its own rows plus its domain
    * peers'). Frozen at every HARD rebuild so later writes land in m[1].
    */
@@ -618,6 +639,7 @@ export function openMemoryBridge(options: MemoryBridgeOptions): MemoryBridge {
       // No space resolution without a store: recall is off, and so is every
       // domain-scoped read that would have used this.
       searchSpace: () => undefined,
+      getVisibleMemory: () => undefined,
       maxMemoryId: () => 0,
       mutations: () => undefined,
       maxMemoryMutationId: () => 0,
@@ -1078,6 +1100,55 @@ export function openMemoryBridge(options: MemoryBridgeOptions): MemoryBridge {
             ...auto.domains === undefined ? {} : { domains: auto.domains },
             ...auto.shareCategories === undefined ? {} : { shareCategories: auto.shareCategories },
           }
+        } catch {
+          return undefined
+        }
+      },
+      getVisibleMemory: (project, id) => {
+        if (!Number.isInteger(id) || id <= 0) return undefined
+        try {
+          const row = db.prepare(
+            'SELECT id, project_path, category, content, importance, status, shareable, scope,'
+            + ' expires_at FROM memories WHERE id = ?',
+          ).get(id) as {
+            id: number
+            project_path: string
+            category: string
+            content: string
+            importance: number | null
+            status: string
+            shareable: number | null
+            scope: string | null
+            expires_at: number | null
+          } | undefined
+          if (row === undefined) return undefined
+
+          const own = identityCandidates(project)
+          const visible = {
+            id: row.id,
+            category: row.category,
+            content: row.content,
+            importance: row.importance,
+            projectPath: row.project_path,
+          }
+          // Own rows: every status, exactly as upstream ("readable in every status").
+          if (own.includes(row.project_path)) return visible
+
+          // Foreign rows: the complete canonical predicate, even for a single id —
+          // `workspace_union_memory_visibility_filter_for_column` in upstream. Every
+          // clause is load-bearing: an archived row is not readable from outside, and a
+          // row whose category is outside the domain allowlist was never shared.
+          const auto = peersFor(own)
+          const foreign = auto.members.flatMap(candidate => identityCandidates(candidate))
+          if (!foreign.includes(row.project_path)) return undefined
+          const share = auto.shareCategories ?? []
+          if (!share.includes(row.category)) return undefined
+          if (row.status !== 'active' && row.status !== 'permanent') return undefined
+          if (row.expires_at !== null && row.expires_at !== undefined && row.expires_at <= Date.now()) return undefined
+          if ((row.shareable ?? 0) === 0) return undefined
+          if (row.scope !== null && row.scope !== undefined
+            && row.scope !== 'project' && row.scope !== 'ecosystem' && row.scope !== 'universe') return undefined
+          return visible
         } catch {
           return undefined
         }

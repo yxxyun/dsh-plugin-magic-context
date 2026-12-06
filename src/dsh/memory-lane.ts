@@ -914,6 +914,10 @@ export function openMemoryLane(
         ...journal === undefined ? {} : { journal },
         ...memoryWriter === undefined || config.memory?.write === false ? {} : { writer: memoryWriter },
         ...memorySearchForTool === undefined ? {} : { search: memorySearchForTool },
+        // `get` reads through the same visibility rule as search and recall: the ids the
+        // agent holds come from the block, the mural and ctx_search, all of which span the
+        // domain union, so an own-project-only lookup refuses ids we ourselves handed out.
+        readMemory: (identity, id) => bridge.getVisibleMemory(identity, id),
         ...reviewGlobal === undefined ? {} : { reviewGlobal },
         ...promoteGlobal === undefined ? {} : { promoteGlobal },
         // A2: ctx_memory search suppresses rows this session's injected

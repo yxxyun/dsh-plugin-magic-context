@@ -460,6 +460,21 @@ export interface MemoryToolDeps {
   readonly defineTool: ToolBridgeDeps['defineTool']
   readonly journal?: Journal
   /**
+   * Read one memory by id under the search/recall visibility rule.
+   *
+   * `writer.getMemory` only answers for the caller's OWN project, while the ids the agent
+   * is handed come from `<project-memory>`, the mural and `ctx_search` — all of which span
+   * the domain union. Upstream's `get` is explicit about the pair: own rows are readable in
+   * every status, foreign rows must satisfy the canonical predicate "even when the caller
+   * requests a specific id". Absent = fall back to the own-project-only writer.
+   */
+  readonly readMemory?: (identity: string, id: number) => {
+    readonly id: number
+    readonly category: string
+    readonly content: string
+    readonly importance: number | null
+  } | undefined
+  /**
    * Recall callback. The second argument is the tool's run context: a host that
    * scopes recall by `config.memory.project ?? session cwd` needs it, because
    * the request alone carries no session information. `request.identity` is the
@@ -861,7 +876,11 @@ export function defineCtxMemoryTool(deps: MemoryToolDeps): unknown {
       }
 
       if (action === 'get') {
-        const row = writer.getMemory(identity, args.id as number)
+        // Prefer the visibility-aware read: the id may name a domain peer's row, which
+        // every other surface (block, mural, ctx_search) shows this session. Falling back
+        // to the writer keeps hosts without a bridge working exactly as before.
+        const row = deps.readMemory?.(identity, args.id as number)
+          ?? writer.getMemory(identity, args.id as number)
         if (row === undefined) return finish({ outcome: `No memory ${String(args.id)} in this project.` })
         // Contract §9.1: a single-row get does NOT count as a retrieval — only
         // explicit list/query searches do (MC search.ts:2258-2281: "a row read
