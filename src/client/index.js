@@ -1611,8 +1611,14 @@ window.__ModuleLoader__.load({
             ])
           }
           const writeish = action === 'write' || action === 'update' || action === 'archive' || action === 'merge'
-          // `search` is the agent's read lane (MC ctx_search's memory half) and
-          // used to be dropped for not being list/get.
+          // `list` and `search` are HISTORICAL only: `ctx_memory` no longer offers
+          // either (upstream's CTX_MEMORY_ACTIONS is write/update/archive/merge/get,
+          // and text retrieval moved to `ctx_search` with `sources: ["memory"]`).
+          // They stay here because the journal still holds rows that used them —
+          // measured 2026-12-06: 15 `list` and 44 `search` records, the last at 20:23 —
+          // and an action missing from both lists is dropped from the record view
+          // entirely (`return null`). Deleting these two names would silently erase
+          // that history from the panel.
           const readish = action === 'list' || action === 'get' || action === 'search'
           if (!writeish && !readish) return null
           const hits = numberField(data, 'hits')

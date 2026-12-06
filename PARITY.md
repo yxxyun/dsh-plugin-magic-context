@@ -322,6 +322,17 @@ earlier "add promote-primers next" reading).
   `scope ∈ project|ecosystem|universe`) "even when the caller requests a specific id"
   (`memory-bridge.ts` `getVisibleMemory`, mirroring
   `workspace_union_memory_visibility_filter_for_column`).
+- **Changing the tool surface is a multi-file edit, not a schema edit.** `ctx_memory`'s
+  action set appears in five places that no compiler links: the tool's own `parameters`
+  enum, `buildDeskSection()` in `reduce-guidance.ts` (injected once per session — the model
+  reads it as authoritative instruction, so a stale line there is worse than a stale
+  schema), the `search-hint.ts` module comment, the README tool table, and
+  `src/client/index.js`'s `readish`/`writeish` lists that decide how a journal record
+  renders. The 2026-12-06 removal of `list`/`search` missed the desk section and shipped a
+  prompt telling the model to call an action the host rejects (`f977104` fixed it). Note the
+  client lists are the one place the removed names must STAY: they render historical
+  journal rows (59 at the time of writing), and an action absent from both lists is dropped
+  from the record view.
 - `recordRetrieval` does **not** write `updated_at` (MC does), keeping the m[0]
   digest `id:updatedAt` stable.
 - Above v94 the write path degrades to read-only; `seen_count` uses `COALESCE`;

@@ -45,3 +45,6 @@ npm-debug.log*
 
 # 数据库迁移前的 VACUUM INTO 备份
 backups/
+
+# Harness planning artifacts (process, not project content)
+.plan-mode/
