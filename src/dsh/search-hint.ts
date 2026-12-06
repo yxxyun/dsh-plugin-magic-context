@@ -31,8 +31,9 @@
  *   and the transcript renders the same collapsed `source.kind` row as before.
  * - **FTS-only search.** `lane.searchForSession` skips the embedding request, so a
  *   cold local model cannot delay the turn the hint is meant to inform. The
- *   stored-vector lane remains available to `ctx_memory` (`action:"search"`),
- *   where the agent asked for it.
+ *   stored-vector lane is reached through `ctx_search` (`sources: ["memory"]`),
+ *   which is the only text-retrieval entry now that `ctx_memory` carries upstream's
+ *   action set (`get`/`write`/`update`/`archive`/`merge`).
  *
  * Fail-open everywhere: a hint is an optimisation, and no turn may fail over it.
  */

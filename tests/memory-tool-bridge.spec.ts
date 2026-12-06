@@ -584,3 +584,34 @@ describe('ctx_memory explicit project scoping', () => {
     expect(built.journal[0]?.data.explicitProject).toBeUndefined()
   })
 })
+
+describe('the removed bulk actions', () => {
+  /**
+   * `list` and `search` were removed with the rest of the bulk surface (upstream's
+   * CTX_MEMORY_ACTIONS), so `ctx_memory` must not answer them — and an omitted
+   * action must not fall back to `list`, a word the tool used to accept. The old
+   * default produced `Unknown action "list"`, which reads like a typo rather than
+   * a removal.
+   */
+  it('refuses an omitted action by naming the accepted ones', async () => {
+    const path = makeMemoryDb()
+    const built = buildTool(path)
+    cleanups.push(built.close)
+    const result = await built.tool.execute({}, fakeExec('D:/work/project')) as { outcome?: string }
+    expect(result.outcome).toContain('action is required')
+    expect(result.outcome).toContain('get, write, update, archive, merge, review_global, promote')
+  })
+
+  it('rejects a removed action at the schema, before any handler runs', async () => {
+    // `list`/`search` are not merely unknown to the handler — the host validates the
+    // enum first, so the call never reaches the bridge and nothing can be enumerated
+    // by accident. (The enum itself is asserted in the schema case above.)
+    const path = makeMemoryDb()
+    const built = buildTool(path)
+    cleanups.push(built.close)
+    for (const action of ['list', 'search']) {
+      await expect(built.tool.execute({ action }, fakeExec('D:/work/project')))
+        .rejects.toThrow(/must be one of/)
+    }
+  })
+})

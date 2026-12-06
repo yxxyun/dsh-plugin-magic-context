@@ -665,7 +665,11 @@ export function defineCtxMemoryTool(deps: MemoryToolDeps): unknown {
     async execute(args, exec) {
       const startedAt = Date.now()
       const sessionId = sessionIdOf(exec)
-      const action = typeof args.action === 'string' ? args.action : 'list'
+      // No default: `list` was removed with the rest of the bulk actions, and a
+      // default naming an action that no longer exists produces `Unknown action
+      // "list"` — a message that points at a word the tool used to accept. An
+      // omitted action gets its own refusal below instead.
+      const action = typeof args.action === 'string' ? args.action.trim() : ''
       // Effective scope: the session's project unless the model names another
       // one via `project`. An unresolvable spec is a structured refusal — the
       // model then knows the write/read did NOT happen under some guessed scope.
@@ -688,6 +692,13 @@ export function defineCtxMemoryTool(deps: MemoryToolDeps): unknown {
           ok: typeof payload.ok === 'boolean' ? payload.ok : payload.reason === undefined,
         }, sessionId)
         return payload
+      }
+      // An omitted/blank action is its own refusal, not `Unknown action ""`: the
+      // schema lists the seven accepted values and the message names them.
+      if (action === '') {
+        return finish({
+          outcome: 'action is required: one of get, write, update, archive, merge, review_global, promote.',
+        })
       }
       if (explicitProject !== undefined) {
         let resolved: string | undefined

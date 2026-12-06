@@ -10,6 +10,24 @@
 
 ## [Unreleased]
 
+**`ctx_memory` 收敛后的三处文案与一处默认值。** 跟进 `d53fbd1`（BREAKING：删除 `list` /
+`search`，检索改走 `ctx_search`）与 `f6d78b8`（`get` 按 id 读回可见记忆）。
+
+### Fixed
+
+- **desk section 不再教模型去调已删除的能力**。`buildDeskSection()` 里两处仍写着
+  「stay fully retrievable via `ctx_memory` search」与「`ctx_memory` (action: search)
+  searches the archive」。这段每次会话注入，而 `action` 的 schema 枚举已不含 `search`，
+  模型照着做会直接被宿主校验拒绝。改为 `ctx_search`（`sources: ["memory"]`），并补一句
+  `ctx_memory (action: get)` 按 id 读回、没有文本检索。
+- **`ctx_memory` 不再有默认 action**。原来是 `: 'list'`，而 `list` 分支已随该提交删除 —
+  — 不传 action 的调用会得到 `Unknown action "list"`，一个指向「曾经合法」的词的消息。
+  现在省略即拒绝，并列出七个可接受值。
+- README 的工具表与 `search-hint.ts` 的注释同步（前者写 `Reads: list / search / get`，
+  后者称向量检索仍挂在 `ctx_memory` 上，都与事实相反）。
+
+## 调度
+
 **调度：到期任务的取用改为按任务轮转，短周期任务不再饿死长周期任务。** 依据 2026-12-04
 00:43–01:49 的实测（`curate` 到期 21 分钟没被轮到，`index-commits` 12 行从 00:43 到期直到
 01:47 才跑）。
