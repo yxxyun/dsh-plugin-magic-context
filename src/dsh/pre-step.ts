@@ -526,7 +526,8 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
               : { maxId: stores.baselineState(sessionId)?.profileWatermark },
           })
         // A2 (MC getVisibleMemoryIds): the ids the injected block renders NOW
-        // are what ctx_memory search suppresses as already-visible. Replaced
+        // are what the memory search lane (`ctx_search` sources:["memory"])
+        // suppresses as already-visible. Replaced
         // per pass, process-memory only, fail-open when absent.
         if (memories !== undefined) {
           visibleMemoryIdsBySession.delete(sessionId)

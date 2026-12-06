@@ -308,6 +308,20 @@ earlier "add promote-primers next" reading).
 
 ## D. Intentional deviations — do not "fix" on upgrade
 
+- **`ctx_memory` carries upstream's action set exactly**: `write`, `update`, `archive`,
+  `merge`, `get` (`tools/ctx-memory/types.ts` CTX_MEMORY_ACTIONS), plus this adapter's two
+  domain-approval extensions `review_global` and `promote` (upstream promotes through the
+  dreamer's recurrence gate instead of an agent-visible card). `list` is dreamer-only
+  upstream and is **not** offered here; text retrieval lives on `ctx_search` with
+  `sources: ["memory"]`. Both were once exposed on `ctx_memory` as `list`/`search`, which
+  gave one capability two entry points and let the agent bulk-enumerate what upstream
+  deliberately keeps out of its reach.
+- `get` follows upstream's visibility pair verbatim: **own rows are readable in every
+  status**, foreign rows must satisfy the canonical predicate
+  (`shareable = 1` ∧ `category ∈ shareCategories` ∧ `active`/`permanent` ∧ unexpired ∧
+  `scope ∈ project|ecosystem|universe`) "even when the caller requests a specific id"
+  (`memory-bridge.ts` `getVisibleMemory`, mirroring
+  `workspace_union_memory_visibility_filter_for_column`).
 - `recordRetrieval` does **not** write `updated_at` (MC does), keeping the m[0]
   digest `id:updatedAt` stable.
 - Above v94 the write path degrades to read-only; `seen_count` uses `COALESCE`;

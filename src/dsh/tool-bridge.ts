@@ -475,36 +475,6 @@ export interface MemoryToolDeps {
     readonly importance: number | null
   } | undefined
   /**
-   * Recall callback. The second argument is the tool's run context: a host that
-   * scopes recall by `config.memory.project ?? session cwd` needs it, because
-   * the request alone carries no session information. `request.identity` is the
-   * identity this tool already resolved, so a host can also scope by that and
-   * never inspect the context at all.
-   */
-  readonly recall?: (
-    request: MemoryToolRecallRequest,
-    exec?: MemoryToolRunContext,
-  ) => {
-    readonly lines: readonly string[]
-    readonly digest: string
-    /**
-     * Ids of the memory rows this recall returned, when the host can report
-     * them. `ctx_memory` then bumps `retrieval_count` for exactly those rows
-     * (contract §9.1, Magic Context `search.ts:2258-2276`): explicit
-     * agent-driven retrieval counts, automatic m[0]/m[1] surfacing does not.
-     * Absent = no telemetry, which is always safe: the count is not correctness.
-     */
-    readonly ids?: readonly number[]
-    /**
-     * Why nothing could be recalled (fenced / unavailable store), when the host
-     * knows. Reported only when the recall produced no lines, so a working store
-     * never grows a reason; without it a fenced store would silently answer
-     * `{ empty: true }` and the agent could not tell an empty pool from a
-     * read-only downgrade.
-     */
-    readonly reason?: string
-  } | undefined
-  /**
    * Absent when memory writes are disabled: the tool then stays read-only.
    * Writes replicate Magic Context's storage contract instead of forking it,
    * and a module-managed project is never written directly.
@@ -616,11 +586,18 @@ export function defineCtxMemoryTool(deps: MemoryToolDeps): unknown {
     description:
       'Read and maintain the project memory store (shared with the other coding agents on this machine): '
         + 'durable facts, constraints, configuration values and naming rules. '
-        + 'Actions: list (enumerate the memories your injected block already renders, hottest first), '
-        + 'search (hybrid keyword+semantic retrieval over the WHOLE pool, optionally bounded by from/to '
-        + 'dates — this is the only action that looks past the injected block), '
-        + 'get (by id), write (new memory), update (rewrite one), '
+        + 'Your active memories are already in <project-memory> as `#id: fact` lines; keep exactly one fact '
+        + 'per memory, phrased to make sense on its own. '
+        // Upstream's action set, verbatim (`tools/ctx-memory/types.ts` CTX_MEMORY_ACTIONS):
+        // write/update/archive/merge/get. Retrieval is NOT here — upstream puts it on
+        // `ctx_search` (`sources: ["memory"]`), and `list` is dreamer-only. This adapter used
+        // to expose both, which gave one capability two entry points and let the agent
+        // bulk-enumerate what upstream deliberately keeps out of its reach.
+        + 'Actions: get (by id — every status, including archived), write (new memory), '
+        + 'update (rewrite one), '
         + 'archive (retire one, optionally superseded by another), merge (fold duplicates into one), '
+        // Two adapter extensions, named as such: neither exists upstream, because upstream
+        // promotes through its dreamer's recurrence gate rather than an agent-visible card.
         + 'review_global (present pending global-domain candidates — the work and global audiences — to the user as '
         + 'approval cards, one at a time; an approved candidate is published into the shared domain), '
         + 'promote (memory_id + optional domain machine|org — machine is the GLOBAL domain every project on '
@@ -628,16 +605,14 @@ export function defineCtxMemoryTool(deps: MemoryToolDeps): unknown {
         + 'into that domain and IMMEDIATELY raise its approval card — approved publishes, rejected retires it for '
         + 'good; the human-judged lane with no recurrence gate, so a single fresh write can be shared '
         + 'right away). '
+        + 'To FIND a memory by text use ctx_search with sources: ["memory"]; there is no search action here. '
         + 'Writes are scoped to this project and deduplicated by normalized content. '
         + 'Every action accepts an optional project (an absolute path or git root): use it when the '
         + 'memory belongs to ANOTHER project than the one this session was opened in — reading a '
         + "project's memories or writing facts about it while you work on it from a different session.",
     parameters: {
-      action: { type: 'string', enum: ['list', 'search', 'get', 'write', 'update', 'archive', 'merge', 'review_global', 'promote'] },
-      query: { type: 'string' },
-      limit: { type: 'integer' },
-      from: { type: 'string' },
-      to: { type: 'string' },
+      action: { type: 'string', enum: ['get', 'write', 'update', 'archive', 'merge', 'review_global', 'promote'] },
+      /** `get` target. Upstream's `get` is the id-shaped read the injected block's ids imply. */
       id: { type: 'integer' },
       ids: { type: 'array', items: { type: 'integer' } },
       category: { type: 'string' },
@@ -702,19 +677,13 @@ export function defineCtxMemoryTool(deps: MemoryToolDeps): unknown {
         const summary = payload.outcome
           ?? (payload.memory !== undefined
             ? `memory ${(payload.memory as { id: number }).id}`
-            : payload.search !== undefined
-              ? `search: ${String(payload.hits ?? 0)} result(s)`
-              : `${String((payload.lines as string[] | undefined)?.length ?? 0)} line(s)`)
+            : `${String((payload.lines as string[] | undefined)?.length ?? 0)} line(s)`)
         deps.journal?.info('tool-call', `ctx_memory ${action}: ${String(summary)}`, {
           tool: 'ctx_memory',
           action,
           identity,
           ...explicitProject === undefined ? {} : { explicitProject },
-          query: args.query,
           id: args.id,
-          // The panel's read row shows the hit count (`detail.hits`); without it
-          // a search record could only say "search".
-          ...typeof payload.hits === 'number' ? { hits: payload.hits } : {},
           ms: Date.now() - startedAt,
           ok: typeof payload.ok === 'boolean' ? payload.ok : payload.reason === undefined,
         }, sessionId)
@@ -767,104 +736,19 @@ export function defineCtxMemoryTool(deps: MemoryToolDeps): unknown {
         return finish(result)
       }
 
-      if (action === 'list' || (action === 'get' && args.id === undefined)) {
-        const recall = deps.recall
-        if (recall === undefined) {
-          return finish({ reason: 'memory recall is not wired in this host' })
-        }
-        // The run context goes to the host alongside the request: a host whose
-        // recall callback scopes by `config.memory.project ?? session cwd` has
-        // no other way to see the session (index.ts), and `identity` is the
-        // identity this tool already resolved for the same purpose. The two
-        // model-supplied field is narrowed here: `args` is the validated
-        // argument record, and a `limit` of the wrong type must not reach the
-        // host's recall as a non-number.
-        //
-        // `list` takes no query. Upstream keeps `list` internal to the dreamer
-        // (ctx-memory.ts:106-110 `DREAMER_ONLY_ACTIONS`) and never offers a
-        // filtered enumeration on the model-facing tool; text lookup is
-        // `search`. This adapter used to forward `query` into a substring
-        // filter that ran AFTER the injected-block budget had already truncated
-        // the pool (memory-bridge.ts:1040-1045), so it could only ever re-find
-        // rows the block already showed — a searched-for memory outside the
-        // budget was reported as absent. Refusing is the honest shape.
-        const query = typeof args.query === 'string' ? args.query.trim() : ''
-        if (query.length > 0) {
-          return finish({
-            outcome: `list does not take a query. Use search with query="${query}" — it covers the whole `
-              + 'project pool, while list only enumerates what the injected block already renders.',
-            ok: false,
-          })
-        }
-        const limit = typeof args.limit === 'number' ? args.limit : undefined
-        const result = recall({
-          ...limit === undefined ? {} : { limit },
-          ...identity === undefined ? {} : { identity },
-        }, exec as MemoryToolRunContext)
-        if (result === undefined) return finish({ empty: true })
-        // A store the host could not read at all (fenced schema, unreadable file)
-        // must say so: `{ empty: true }` would read as "your project has no
-        // memories", which is a different fact.
-        if (result.lines.length === 0 && result.reason !== undefined) {
-          return finish({ reason: result.reason })
-        }
-        // Retrieval telemetry (contract §9.1): the agent explicitly searched here,
-        // so the rows it received are counted. Telemetry is never correctness, so
-        // a fenced / authority-blocked / failing store is swallowed and the agent
-        // still gets its lines. An automatic injection path must NOT reach here.
-        const recalledIds = result.ids
-        if (recalledIds !== undefined && recalledIds.length > 0 && identity !== undefined) {
-          try {
-            deps.writer?.recordRetrieval({ identity, ids: [...recalledIds] })
-          } catch {
-            // never fail a read because a counter could not be bumped
-          }
-        }
-        return finish({ lines: [...result.lines], digest: result.digest })
-      }
-
-      if (action === 'search') {
-        const query = typeof args.query === 'string' ? args.query.trim() : ''
-        if (query.length === 0) return finish({ outcome: 'search needs a query.' })
-        if (deps.search === undefined) {
-          return finish({ reason: 'memory search is not wired in this host' })
-        }
-        if (identity === undefined) {
-          return finish({ reason: 'no project identity could be resolved for this session' })
-        }
-        // A3: `from`/`to` accept an ISO date (YYYY-MM-DD, local midnight /
-        // end-of-day) or epoch milliseconds; invalid values are ignored.
-        const parseBound = (raw: unknown, endOfDay: boolean): number | undefined => {
-          if (typeof raw === 'number' && Number.isFinite(raw)) return raw
-          if (typeof raw !== 'string') return undefined
-          const ms = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : raw)
-          if (Number.isNaN(ms)) return undefined
-          return endOfDay ? ms + 24 * 3600 * 1000 - 1 : ms
-        }
-        const from = parseBound(args.from, false)
-        const to = parseBound(args.to, true)
-        const visibleMemoryIds = deps.visibleMemoryIdsOf?.(exec)
-        const outcome = await deps.search({
-          query,
-          ...args.limit === undefined ? {} : { limit: args.limit as number },
-          identity,
-          ...visibleMemoryIds === undefined ? {} : { visibleMemoryIds },
-          ...from === undefined ? {} : { from },
-          ...to === undefined ? {} : { to },
+      // `get` is the id-shaped read (upstream: "fetch by id ... readable in every
+      // status"). Without an id there is nothing to read, and the two things this
+      // adapter used to do instead — enumerate the block (`list`) and search by text
+      // (`search`) — are gone: upstream keeps `list` dreamer-only and puts text
+      // retrieval on `ctx_search` with `sources: ["memory"]`.
+      if (action === 'get' && args.id === undefined) {
+        return finish({
+          outcome: 'get needs an id (an integer from your <project-memory> lines). To find a memory '
+            + 'by text use ctx_search with sources: ["memory"].'
+          ,
+          ok: false,
         })
-        if (!outcome.ok) return finish({ reason: outcome.reason })
-        // Retrieval telemetry (contract §9.1): an explicit search counts, in
-        // MC only through ctx_search — the same rule, same call shape.
-        if (outcome.hits.length > 0) {
-          try {
-            deps.writer?.recordRetrieval({ identity, ids: outcome.hits.map(hit => hit.id) })
-          } catch {
-            // never fail a read because a counter could not be bumped
-          }
-        }
-        return finish({ search: outcome.text, hits: outcome.hits.length })
       }
-
       // Every remaining action writes (or reads one row by id) and needs the
       // writer plus a resolved identity.
       const writer = deps.writer
@@ -997,8 +881,17 @@ export interface SearchToolDeps {
   readonly defineTool: ToolBridgeDeps['defineTool']
   readonly journal?: Journal
   readonly stores: AdapterStores
-  /** Memory lane (the `ctx_memory search` closure), absent when memory is off. */
+  /** Memory lane (the memory-search closure), absent when memory is off. */
   readonly search?: MemoryToolDeps['search']
+  /**
+   * Retrieval telemetry for the memory lane (`retrieval_count`).
+   *
+   * Contract §9.1 counts explicit agent-driven searches only. This lane is now the only
+   * place that can count them — `ctx_memory` has no `search` action (upstream puts
+   * retrieval on `ctx_search`) — and automatic injection never reaches the tool, so the
+   * counter cannot be inflated by surfacing.
+   */
+  readonly writer?: MemoryToolDeps['writer']
   /** The session's project identity for the memory lane. */
   readonly resolveIdentity?: MemoryToolDeps['resolveIdentity']
   /** Memory ids the injected block already renders (suppressed from hits). */
@@ -1172,8 +1065,20 @@ export function defineCtxSearchTool(deps: SearchToolDeps): unknown {
           })
           if (outcome.ok) {
             // The memory lane already renders MC's hit format; reuse it rather
-            // than reformat and drift from the `ctx_memory search` output.
+            // than reformat and drift from the search output.
             if (outcome.hits.length > 0) blocks.push(outcome.text)
+            // Contract §9.1: an explicit agent-driven search counts. This is now the ONLY
+            // place it can happen — `ctx_memory` has no `search` action (upstream puts
+            // retrieval here), and the automatic m[0]/m[1] injection never reaches this
+            // lane, so the counter cannot be inflated by surfacing. Telemetry is not
+            // correctness: a throwing writer must not fail the read.
+            if (outcome.hits.length > 0) {
+              try {
+                deps.writer?.recordRetrieval({ identity, ids: outcome.hits.map(hit => hit.id) })
+              } catch {
+                /* scoring/telemetry stats are advisory */
+              }
+            }
           } else {
             notes.push(`memory: ${outcome.reason}`)
           }

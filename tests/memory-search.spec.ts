@@ -35,7 +35,7 @@ import {
   type MemorySearchSpace,
 } from '../src/core/memory-search.ts'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { defineCtxMemoryTool } from '../src/dsh/tool-bridge.ts'
+import { defineCtxSearchTool } from '../src/dsh/tool-bridge.ts'
 import { makeMemoryDb } from './helpers/memory-db'
 
 const OWN = 'git:1111111111111111111111111111111111111111'
@@ -390,16 +390,22 @@ describe('fail-open degradation', () => {
   })
 })
 
-describe('§9.1 at the ctx_memory boundary', () => {
-  const RUN_CTX = { callId: 'c1', name: 'ctx_memory', agent: { session: { id: 'ses-1', header: { cwd: 'D:/work' } } } }
+describe('§9.1 at the ctx_search memory boundary', () => {
+  // Upstream puts memory retrieval on `ctx_search` (`sources: ["memory"]`), not on
+  // `ctx_memory` — whose action set is write/update/archive/merge/get, with `list`
+  // dreamer-only (`tools/ctx-memory/types.ts`). This block used to drive `ctx_memory
+  // search`; the counting rule it pins (explicit retrieval counts, automatic injection
+  // does not) lives on the same closure, so it is driven here instead.
+  const RUN_CTX = { callId: 'c1', name: 'ctx_search', agent: { session: { id: 'ses-1', header: { cwd: 'D:/work' } } } }
 
   function build(options: {
-    readonly recordRetrieval?: (ids: number[]) => void
     readonly writer?: unknown
     readonly search?: unknown
   }): BuiltTool {
-    return defineCtxMemoryTool({
+    return defineCtxSearchTool({
       defineTool,
+      // `stores` supplies the note lane; memory-only queries never touch it.
+      stores: { listNotes: () => [] } as never,
       resolveIdentity: () => OWN,
       ...options.writer === undefined ? {} : { writer: options.writer },
       ...options.search === undefined ? {} : { search: options.search },
@@ -420,8 +426,8 @@ describe('§9.1 at the ctx_memory boundary', () => {
         hits: [{ id: 7 }, { id: 9 }],
       }),
     })
-    const result = await tool.execute({ action: 'search', query: 'q' }, RUN_CTX) as { search?: string }
-    expect(result.search).toContain('Found 2 results')
+    const result = await tool.execute({ query: 'q', sources: ['memory'] }, RUN_CTX) as { lines?: string[] }
+    expect(result.lines?.join('\n')).toContain('Found 2 results')
     expect(counted).toEqual([[7, 9]])
   })
 
@@ -429,22 +435,27 @@ describe('§9.1 at the ctx_memory boundary', () => {
     const tool = build({
       search: async () => ({ ok: false as const, reason: 'search store unavailable: x' }),
     })
-    const result = await tool.execute({ action: 'search', query: 'q' }, RUN_CTX) as { reason?: string }
-    expect(result.reason).toBe('search store unavailable: x')
+    const result = await tool.execute({ query: 'q', sources: ['memory'] }, RUN_CTX) as { lines?: string[] }
+    // A failing lane is reported beside the (empty) result rather than swallowing it.
+    expect(result.lines?.join('\n')).toContain('memory: search store unavailable: x')
 
     const noWriter = build({
       search: async () => ({ ok: true as const, text: 'Found 0 results for "q"', hits: [] }),
     })
-    const ok = await noWriter.execute({ action: 'search', query: 'q' }, RUN_CTX) as { search?: string }
-    expect(ok.search).toContain('Found 0 results')
+    const ok = await noWriter.execute({ query: 'q', sources: ['memory'] }, RUN_CTX) as { lines?: string[] }
+    // No hits means no block is pushed (the lane only contributes when it found
+    // something), so the answer reports the empty result across the requested source.
+    expect(ok.lines?.join('\n')).toContain('No results for "q" across memory')
   })
 
-  it('requires a query and surfaces a missing search wiring', async () => {
+  it('refuses an empty query and says so when the memory lane is unwired', async () => {
     const tool = build({})
-    const noQuery = await tool.execute({ action: 'search' }, RUN_CTX) as { outcome?: string }
-    expect(noQuery.outcome).toContain('query')
-    const unwired = await tool.execute({ action: 'search', query: 'q' }, RUN_CTX) as { reason?: string }
-    expect(unwired.reason).toContain('not wired')
+    const noQuery = await tool.execute({ query: '   ', sources: ['memory'] }, RUN_CTX) as { reason?: string }
+    expect(noQuery.reason).toContain('needs a query')
+    // No `search` dep: the lane is skipped entirely, so the answer says there were no
+    // results across the requested sources rather than pretending the corpus is empty.
+    const unwired = await tool.execute({ query: 'q', sources: ['memory'] }, RUN_CTX) as { lines?: string[] }
+    expect(unwired.lines?.join('\n')).toContain('No results for "q" across memory')
   })
 })
 

@@ -119,14 +119,13 @@ function fakeExec(cwd: string): MemoryToolRunContext {
 }
 
 /** Build `ctx_memory` on the real host constructor plus an isolated store. */
-function buildTool(path: string, recall: (request: { query?: string; limit?: number; identity?: string }, exec?: MemoryToolRunContext) => { lines: readonly string[]; digest: string } | undefined): { tool: BuiltTool; close: () => void } {
+function buildTool(path: string): { tool: BuiltTool; close: () => void } {
   const writer = openMemoryWriter({ dbPath: path, logger: silentLogger })
   const bridge = openMemoryBridge({ dbPath: path, logger: silentLogger })
   const tool = defineCtxMemoryTool({
     defineTool,
     writer,
     resolveIdentity: () => IDENTITY,
-    recall,
   }) as BuiltTool
   return {
     tool,
@@ -147,9 +146,19 @@ describe('ctx_memory under the real host defineTool', () => {
     expect(built.tool.name).toBe('ctx_memory')
     expect(built.tool.parameters.type).toBe('object')
     expect(Object.keys(built.tool.parameters.properties)).toEqual(expect.arrayContaining([
-      'action', 'query', 'id', 'ids', 'category', 'content', 'target_id', 'superseded_by',
+      'action', 'id', 'ids', 'category', 'content', 'target_id', 'superseded_by',
     ]))
-    expect(built.tool.parameters.properties.action).toMatchObject({ enum: ['list', 'search', 'get', 'write', 'update', 'archive', 'merge', 'review_global', 'promote'] })
+    // Upstream's primary-agent set (`tools/ctx-memory/types.ts` CTX_MEMORY_ACTIONS:
+    // write/update/archive/merge/get) plus this adapter's two domain-approval extensions.
+    // `list` and `search` are deliberately absent — upstream keeps `list` dreamer-only and
+    // puts text retrieval on `ctx_search` with `sources: ["memory"]`, so this tool must not
+    // offer a second entry point for it.
+    expect(built.tool.parameters.properties.action).toMatchObject({
+      enum: ['get', 'write', 'update', 'archive', 'merge', 'review_global', 'promote'],
+    })
+    expect(built.tool.parameters.properties.query).toBeUndefined()
+    expect(built.tool.parameters.properties.from).toBeUndefined()
+    expect(built.tool.parameters.properties.to).toBeUndefined()
     expect(typeof built.tool.execute).toBe('function')
     expect(typeof built.tool.output.render).toBe('function')
   })
@@ -174,119 +183,9 @@ describe('ctx_memory under the real host defineTool', () => {
     expect(thrown).toBeInstanceOf(ReferenceError)
     expect((thrown as Error).message).toBe('exec is not defined')
   })
-
-  it('hands the host recall callback the run context and the resolved identity', async () => {
+  it('runs write → dedup → update → archive → merge → get through the real constructor', async () => {
     const path = makeMemoryDb()
-    const seen: Array<{ request: { identity?: string }; exec?: MemoryToolRunContext }> = []
-    const built = buildTool(path, (request, exec) => {
-      seen.push({ request, exec })
-      return { lines: ['- [CONSTRAINTS] recall saw the session'], digest: 'digest-1' }
-    })
-    cleanups.push(built.close)
-
-    const result = await built.tool.execute({ action: 'list' }, fakeExec('D:/work/project'))
-    expect(seen).toHaveLength(1)
-    expect(seen[0]!.request.identity).toBe(IDENTITY)
-    expect(seen[0]!.exec?.agent?.session.header?.cwd).toBe('D:/work/project')
-    expect(built.tool.output.render({ action: 'list' }, result)).toEqual([
-      { type: 'text', text: 'Project memories (1 shown):\n- [CONSTRAINTS] recall saw the session' },
-    ])
-  })
-
-  it('refuses a query on list and points at search (upstream keeps list unfiltered)', async () => {
-    const path = makeMemoryDb()
-    let recalled = 0
-    const built = buildTool(path, () => {
-      recalled += 1
-      return { lines: ['- [CONSTRAINTS] something'], digest: 'digest' }
-    })
-    cleanups.push(built.close)
-
-    const refused = await built.tool.execute(
-      { action: 'list', query: 'ssh_upload' },
-      fakeExec('D:/work/project'),
-    ) as { outcome?: string; ok?: boolean }
-    // The host recall must never see a filtered list: the old code forwarded the
-    // query into a substring filter that ran after the injected-block budget had
-    // already truncated the pool, so a memory outside the budget was reported
-    // absent. Nothing is recalled for a refused call.
-    expect(recalled).toBe(0)
-    expect(refused.ok).toBe(false)
-    expect(refused.outcome).toContain('list does not take a query')
-    expect(refused.outcome).toContain('search with query="ssh_upload"')
-    expect(built.tool.output.render({ action: 'list' }, refused as never)).toEqual([
-      { type: 'text', text: refused.outcome as string },
-    ])
-
-    // A plain list still reaches the host unchanged.
-    await built.tool.execute({ action: 'list' }, fakeExec('D:/work/project'))
-    expect(recalled).toBe(1)
-    // Whitespace is not a query.
-    await built.tool.execute({ action: 'list', query: '   ' }, fakeExec('D:/work/project'))
-    expect(recalled).toBe(2)
-  })
-
-  it('passes a missing run context through as undefined and never throws on it', async () => {
-    const path = makeMemoryDb()
-    const seen: Array<MemoryToolRunContext | undefined> = []
-    const built = buildTool(path, (request, exec) => {
-      seen.push(exec)
-      // The guarded read the fixed index.ts uses. `??` is left-associative:
-      // `identity ?? configProject ?? exec === undefined ? x : y` parses as
-      // `((identity ?? configProject ?? exec) === undefined) ? x : y`, so the
-      // exec guard must be parenthesised (`exec === undefined ? undefined : …`).
-      const cwd = exec === undefined ? undefined : exec.agent?.session.header.cwd
-      const project = request.identity ?? cwd
-      return project === undefined
-        ? undefined
-        : { lines: [`- [NAMING] scoped to ${project}`], digest: 'digest-scoped' }
-    })
-    cleanups.push(built.close)
-    const scoped = `Project memories (1 shown):\n- [NAMING] scoped to ${IDENTITY}`
-
-    const withContext = await built.tool.execute({ action: 'list' }, fakeExec('D:/work/project'))
-    expect(built.tool.output.render({ action: 'list' }, withContext))
-      .toEqual([{ type: 'text', text: scoped }])
-
-    // No run context at all: the tool must pass `undefined` through and must
-    // not throw. `sessionIdOf` used to dereference `exec.agent` unguarded, and
-    // this tool still answers because `request.identity` carries the scope.
-    const withoutContext = await built.tool.execute({ action: 'list' }, undefined)
-    expect(seen).toEqual([fakeExec('D:/work/project'), undefined])
-    expect(built.tool.output.render({ action: 'list' }, withoutContext))
-      .toEqual([{ type: 'text', text: scoped }])
-
-    // Default config with no identity either (no `memory.project`, no session
-    // cwd): the callback decides and nothing throws on the way there.
-    const bare = defineCtxMemoryTool({
-      defineTool,
-      resolveIdentity: () => undefined,
-      recall: (request, exec) => {
-        const cwd = exec === undefined ? undefined : exec.agent?.session.header.cwd
-        const project = request.identity ?? cwd
-        return project === undefined
-          ? undefined
-          : { lines: [`- [NAMING] scoped to ${project}`], digest: 'digest-bare' }
-      },
-    }) as BuiltTool
-    expect(await bare.execute({ action: 'list' }, undefined)).toEqual({ empty: true })
-  })
-
-  it('runs write → dedup → update → archive → merge → get/list through the real constructor', async () => {
-    const path = makeMemoryDb()
-    const bridge = openMemoryBridge({ dbPath: path, logger: silentLogger })
-    cleanups.push(() => bridge.close())
-    const built = buildTool(path, (request, exec) => {
-      const project = request.identity ?? exec?.agent?.session.header?.cwd
-      if (project === undefined) return undefined
-      return bridge.recall({
-        project,
-        budgetTokens: 8_000,
-        limit: request.limit ?? 20,
-        now: Date.now(),
-        ...request.query === undefined ? {} : { query: request.query },
-      })
-    })
+    const built = buildTool(path)
     cleanups.push(built.close)
     const exec = fakeExec('D:/work/project')
 
@@ -307,11 +206,10 @@ describe('ctx_memory under the real host defineTool', () => {
     expect(count(path, 'SELECT COUNT(*) AS c FROM memories')).toBe(1)
     expect(count(path, 'SELECT seen_count AS c FROM memories WHERE id = ?', id)).toBe(2)
 
-    // get + list read the row back through the same tool
+    // `get` reads the row back through the same tool. (`list` is gone: upstream keeps it
+    // dreamer-only, and `ctx_search` covers text lookup.)
     const got = await built.tool.execute({ action: 'get', id }, exec) as { memory?: { content: string } }
     expect(got.memory?.content).toBe('the example-service port is 5432')
-    const listed = await built.tool.execute({ action: 'list' }, exec) as { lines?: string[] }
-    expect(listed.lines?.join('\n')).toContain('the example-service port is 5432')
 
     // update
     const updated = await built.tool.execute(
@@ -430,25 +328,35 @@ async function bootPlugin(options: {
   }
 }
 
-describe('ctx_memory through the real plugin boot (no memory.project configured)', () => {
+describe('ctx_memory through the real plugin boot (tools.mode dynamic-import)', () => {
   /**
-   * The live failure: `tools.mode=dynamic-import`, `memory.project` unset, the
-   * agent calls `ctx_memory` → the tool result is `Error: exec is not defined`.
+   * The live failure this block was built for: `tools.mode=dynamic-import`, the agent
+   * calls `ctx_memory` → the tool result is `Error: exec is not defined`, because a
+   * Recall closure read a free `exec`. That closure is gone (see the ReferenceError test
+   * above, which still pins the arithmetic trap), so what remains to pin here is that the
+   * tool answers a real turn end to end through the shipped boot.
+   *
+   * The driven action is `get`, not `list`: `list` is gone (upstream keeps it dreamer-only
+   * and puts text retrieval on `ctx_search`). `project` is set explicitly because this
+   * fixture's session has no working directory that resolves to an identity — with none,
+   * the honest answer is "no project identity could be resolved", which proves nothing
+   * about the read path.
    */
-  it('answers list through the real agent loop instead of failing the tool call', async () => {
+  it('answers a get through the real agent loop instead of failing the tool call', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'mc-toolbridge-e2e-'))
     cleanups.push(() => rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }))
     const dbPath = makeMemoryDb()
     const booted = await bootPlugin({
       dataDir,
       dbPath,
-      script: [toolCallResponse('call-1', 'ctx_memory', { action: 'list' }), textResponse('ok')],
+      project: IDENTITY,
+      script: [toolCallResponse('call-1', 'ctx_memory', { action: 'get', id: 1 }), textResponse('ok')],
     })
     await booted.sendAndSettle('what do you remember?')
 
     const reply = booted.requestsText()
     expect(reply).not.toContain('exec is not defined')
-    expect(reply).toMatch(/No matching project memories\.|Project memories \(\d+ shown\):/)
+    expect(reply).toContain('No memory 1 in this project.')
   }, 20_000)
 })
 
@@ -485,7 +393,9 @@ describe('isolated snapshot round-trip through the real loop', () => {
         textResponse('noted'),
         toolCallResponse('call-w4', 'ctx_memory', { action: 'write', category: 'NAMING', content: 'the replica is db.replica.internal' }),
         textResponse('noted'),
-        toolCallResponse('call-l1', 'ctx_memory', { action: 'list' }),
+        // `get` on the id the previous step just wrote: `list` is gone (upstream keeps it
+        // dreamer-only), and this is the surface that reads a memory back.
+        toolCallResponse('call-l1', 'ctx_memory', { action: 'get', id: 3 }),
         textResponse('noted'),
       ],
     })
@@ -548,7 +458,13 @@ describe('ctx_memory explicit project scoping', () => {
   interface JournalCall { readonly summary: string; readonly data: Record<string, unknown> }
   function buildScopedTool(path: string, options: {
     readonly resolveIdentityOf?: (spec: string) => string | undefined
-    readonly recall?: (request: { query?: string; limit?: number; identity?: string }) => { lines: readonly string[]; digest: string } | undefined
+    /** The visibility-aware id read; `get` is the action these tests drive. */
+    readonly readMemory?: (identity: string, id: number) => {
+      readonly id: number
+      readonly category: string
+      readonly content: string
+      readonly importance: number | null
+    } | undefined
   }): { tool: BuiltTool; journal: JournalCall[]; close: () => void } {
     const writer = openMemoryWriter({ dbPath: path, logger: silentLogger })
     const journal: JournalCall[] = []
@@ -557,7 +473,7 @@ describe('ctx_memory explicit project scoping', () => {
       writer,
       resolveIdentity: () => IDENTITY,
       resolveIdentityOf: options.resolveIdentityOf,
-      ...options.recall === undefined ? {} : { recall: options.recall },
+      ...options.readMemory === undefined ? {} : { readMemory: options.readMemory },
       journal: {
         info: (kind: string, summary: string, data: Record<string, unknown>) => {
           if (kind === 'tool-call') journal.push({ summary, data })
@@ -571,7 +487,7 @@ describe('ctx_memory explicit project scoping', () => {
     }
   }
 
-  it('', async () => {
+  it('writes under the explicit project identity and journals it', async () => {
     const path = makeMemoryDb()
     const resolved: string[] = []
     const built = buildScopedTool(path, {
@@ -596,7 +512,7 @@ describe('ctx_memory explicit project scoping', () => {
     expect(built.journal[0]?.data.identity).toBe(OTHER_IDENTITY)
   })
 
-  it('', async () => {
+  it('refuses a write whose explicit project cannot be resolved', async () => {
     const path = makeMemoryDb()
     const built = buildScopedTool(path, {
       resolveIdentityOf: () => undefined,
@@ -613,7 +529,7 @@ describe('ctx_memory explicit project scoping', () => {
     expect(built.journal[0]?.data.ok).toBe(false)
   })
 
-  it('', async () => {
+  it('accepts an identity string directly as the explicit project', async () => {
     const path = makeMemoryDb()
     let calls = 0
     const built = buildScopedTool(path, {
@@ -633,27 +549,24 @@ describe('ctx_memory explicit project scoping', () => {
     expect(count(path, `SELECT COUNT(*) AS c FROM memories WHERE project_path = '${OTHER_IDENTITY}'`)).toBe(1)
   })
 
-  it('', async () => {
+  it('reads an id under the explicit project identity, not the session one', async () => {
     const path = makeMemoryDb()
     const built = buildScopedTool(path, {
       resolveIdentityOf: spec => (spec === 'E:/code/project2' ? OTHER_IDENTITY : undefined),
-      recall: request => {
-        if (request.identity === OTHER_IDENTITY) {
-          return { lines: [`- [ARCHITECTURE] from ${String(request.identity)}`], digest: 'digest-other' }
-        }
-        return { lines: ['- [ARCHITECTURE] from the session project'], digest: 'digest-own' }
-      },
+      // The read is told WHICH identity the tool resolved: that is what proves the
+      // explicit `project` argument reached the read path.
+      readMemory: (identity, id) => ({ id, category: 'ARCHITECTURE', content: `from ${identity}`, importance: 50 }),
     })
     cleanups.push(built.close)
 
     const result = await built.tool.execute(
-      { action: 'list', project: 'E:/code/project2' },
+      { action: 'get', id: 7, project: 'E:/code/project2' },
       fakeExec('D:/work/project1'),
-    ) as { lines?: string[] }
-    expect(result.lines).toEqual([`- [ARCHITECTURE] from ${OTHER_IDENTITY}`])
+    ) as { memory?: { content: string } }
+    expect(result.memory?.content).toBe(`from ${OTHER_IDENTITY}`)
   })
 
-  it('', async () => {
+  it('reads under the session identity and never consults the explicit-project resolver', async () => {
     const path = makeMemoryDb()
     let calls = 0
     const built = buildScopedTool(path, {
@@ -661,12 +574,12 @@ describe('ctx_memory explicit project scoping', () => {
         calls += 1
         return undefined
       },
-      recall: () => ({ lines: ['- [NAMING] session scope'], digest: 'digest-own' }),
+      readMemory: () => ({ id: 7, category: 'NAMING', content: 'session scope', importance: 50 }),
     })
     cleanups.push(built.close)
 
-    const result = await built.tool.execute({ action: 'list' }, fakeExec('D:/work/project1')) as { lines?: string[] }
-    expect(result.lines).toEqual(['- [NAMING] session scope'])
+    const result = await built.tool.execute({ action: 'get', id: 7 }, fakeExec('D:/work/project1')) as { memory?: { content: string } }
+    expect(result.memory?.content).toBe('session scope')
     expect(calls).toBe(0)
     expect(built.journal[0]?.data.explicitProject).toBeUndefined()
   })

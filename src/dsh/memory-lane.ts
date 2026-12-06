@@ -920,8 +920,9 @@ export function openMemoryLane(
         readMemory: (identity, id) => bridge.getVisibleMemory(identity, id),
         ...reviewGlobal === undefined ? {} : { reviewGlobal },
         ...promoteGlobal === undefined ? {} : { promoteGlobal },
-        // A2: ctx_memory search suppresses rows this session's injected
-        // block already renders (MC getVisibleMemoryIds).
+        // A2: the memory search lane suppresses rows this session's injected block
+        // already renders (MC getVisibleMemoryIds). `ctx_memory` itself has no search
+        // action — upstream puts retrieval on `ctx_search` (`sources: ["memory"]`).
         visibleMemoryIdsOf: exec => {
           const sessionId = exec?.agent?.session?.id
           return sessionId === undefined ? undefined : visibleMemoryIdsBySession.get(sessionId)
@@ -941,47 +942,6 @@ export function openMemoryLane(
             return undefined
           }
         },
-        recall: (request, exec) => {
-          // The read path must resolve the SAME identity the writes use. The
-          // tool hands us the identity it already resolved (`request.identity`,
-          // set by tool-bridge); otherwise fall back to the configured project
-          // or this run's cwd, resolved through the same normalizer.
-          //
-          // This closure used to reference a free `exec` — and because `&&`
-          // binds tighter than `?:`, `config.memory?.project === undefined &&
-          // exec.agent...` evaluated the right-hand side in the DEFAULT
-          // configuration, throwing `ReferenceError: exec is not defined` on
-          // every ctx_memory call (measured live). Configuring memory.project
-          // short-circuited it, which is why the tests never saw it.
-          const spec = (request as { identity?: string }).identity
-            ?? config.memory?.project
-            ?? (exec === undefined ? undefined : exec.agent?.session.header?.cwd)
-          const project = spec === undefined ? undefined : resolveIdentitySpec(spec)
-          // A fenced/unreadable store must say so: `{ empty: true }` would read
-          // as "this project has no memories", which is a different fact.
-          if (!bridge.status.ok) {
-            return { lines: [], digest: 'unavailable', reason: String(bridge.status.detail) }
-          }
-          const recalled = bridge.recall({
-          ...project === undefined ? {} : { project },
-          domainProjects: config.memory?.domainProjects,
-          shareCategories: config.memory?.shareCategories,
-          budgetTokens: activePolicy().memoryBudgetTokens,
-          limit: request.limit ?? activePolicy().memoryLimit,
-          now: Date.now(),
-          ...request.query === undefined ? {} : { query: request.query },
-        })
-        if (recalled === undefined) return undefined
-        // Explicit-retrieval telemetry (contract §9.1): hand back the ids the
-        // agent actually received so the tool can bump `retrieval_count`.
-        // The automatic m[0]/m[1] injection does NOT pass through here, so it
-        // can never inflate the counter.
-        return {
-          lines: recalled.lines,
-          digest: recalled.digest,
-          ids: [...recalled.rows, ...recalled.newRows].map(row => row.id),
-        }
-      },
       }
     },
   }

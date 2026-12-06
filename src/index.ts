@@ -1151,6 +1151,9 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
       registrar.register(defineCtxSearchTool({
         ...deps,
         ...memoryRegistration?.search === undefined ? {} : { search: memoryRegistration.search },
+        // Retrieval telemetry for the memory lane (§9.1). The lane is the only counter now
+        // that `ctx_memory` has no search action.
+        ...memoryRegistration?.writer === undefined ? {} : { writer: memoryRegistration.writer },
         ...memoryRegistration?.resolveIdentity === undefined
           ? {}
           : { resolveIdentity: memoryRegistration.resolveIdentity },
