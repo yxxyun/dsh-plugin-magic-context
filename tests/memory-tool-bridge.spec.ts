@@ -597,9 +597,12 @@ describe('the removed bulk actions', () => {
     const path = makeMemoryDb()
     const built = buildTool(path)
     cleanups.push(built.close)
-    const result = await built.tool.execute({}, fakeExec('D:/work/project')) as { outcome?: string }
+    const result = await built.tool.execute({}, fakeExec('D:/work/project')) as { outcome?: string; ok?: boolean }
     expect(result.outcome).toContain('action is required')
     expect(result.outcome).toContain('get, write, update, archive, merge, review_global, promote')
+    // A refusal is not a completed call: `finish` derives `ok` from `reason`, and this
+    // payload carries none, so the flag has to be explicit or the journal lies.
+    expect(result.ok).toBe(false)
   })
 
   it('rejects a removed action at the schema, before any handler runs', async () => {

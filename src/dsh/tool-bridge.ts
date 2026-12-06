@@ -698,6 +698,10 @@ export function defineCtxMemoryTool(deps: MemoryToolDeps): unknown {
       if (action === '') {
         return finish({
           outcome: 'action is required: one of get, write, update, archive, merge, review_global, promote.',
+          // A refusal is not a success: `finish` derives `ok` from `reason`, and this
+          // payload carries neither, so without this the journal would record the refusal
+          // as a completed call.
+          ok: false,
         })
       }
       if (explicitProject !== undefined) {
@@ -755,8 +759,7 @@ export function defineCtxMemoryTool(deps: MemoryToolDeps): unknown {
       if (action === 'get' && args.id === undefined) {
         return finish({
           outcome: 'get needs an id (an integer from your <project-memory> lines). To find a memory '
-            + 'by text use ctx_search with sources: ["memory"].'
-          ,
+            + 'by text use ctx_search with sources: ["memory"].',
           ok: false,
         })
       }
