@@ -556,6 +556,19 @@ export function publishReadyCompartments(
  */
 export const BASELINE_RENDER_EPOCH = 7
 
+/**
+ * Why there is no delta write floor here any more.
+ *
+ * The floor existed only while m[1] shared the m[0] node (`deltaTarget.seq ===
+ * target.seq` whenever the surface holds one ordinary user message), so a delta
+ * change rewrote the node carrying the frozen prefix. MEASURED 2026-12-11 over 7
+ * days: 84 soft refreshes, 65 with the cache still live, 14,189,560 tokens of
+ * next-step input — for content worth a few thousand. Schema v22 gives m[1] its
+ * own appended notice, so a delta write touches only that node and the floor is
+ * no longer needed. The numbers stay here because they are the evidence for the
+ * split, not a knob to tune.
+ */
+
 /** Upstream `RECENT_TOOL_SKELETON_WINDOW` (apply-operations.ts:53). */
 const RECENT_TOOL_SKELETON_WINDOW = 20
 
@@ -803,9 +816,14 @@ function refreshBaseline(
   // checkpoint's own text ride inside m[0] forever: every later refresh
   // re-emitted the foreign summary and rewrote the node, and the GUI lost the
   // card it correlates by `source.kind === 'compact-checkpoint'` + compactionId.
+  const deltaAnchorSeq = previous?.deltaNodeSeq
   const target = nodes.find(node =>
     node.role === 'user'
     && node.sourceKind !== 'compact-checkpoint'
+    // Never the node that carries m[1]: it is a synthetic notice at the TAIL, and
+    // picking it here would put the frozen prefix back on the node the delta
+    // rewrites (the exact defect v22 exists to remove).
+    && (deltaAnchorSeq === undefined || node.seq !== deltaAnchorSeq)
     // A `[dropped §N§]` placeholder must not carry the baseline. Prepending the
     // block to it would stop the text matching PLACEHOLDER_PATTERN, so the node
     // would no longer read as a placeholder — and the drop lane, which keys on
@@ -832,28 +850,31 @@ function refreshBaseline(
     )
     return false
   }
-  // The m[1] anchor: the LAST ordinary user node, not the first.
+  // The m[1] anchor: a synthetic `magic-context` notice at the TAIL, found by the
+  // seq v22 remembers. Not "the last ordinary user node" — that was the previous
+  // design, and on this host it resolved to the SAME node as m[0] every time (the
+  // surface holds one ordinary user message), so a delta change rewrote the
+  // frozen prefix. Measured 2026-12-11 over 7 days: 84 soft refreshes, ZERO
+  // `delta refresh (m[1])`, 65 of them with the provider cache still live,
+  // 14,189,560 tokens of next-step input.
   //
-  // Everything after it is this turn's own material, which is rewritten every
-  // step anyway (a new tool result is a new node), so a delta edit there costs
-  // nothing that was not already being paid. On the FIRST node it would bust the
-  // frozen prefix for a delta change — which is the defect this split removes.
-  const deltaTarget = m1Block.length === 0
+  // A notice is appendable here (`magicContextSource` sets `form: 'notice'`, so
+  // the host renders it as a notice, not a user bubble), which is what upstream
+  // gets from its separate synthetic message (`transform.rs:16974-16999`).
+  const deltaAnchor = deltaAnchorSeq === undefined
     ? undefined
-    : [...nodes].reverse().find(node =>
-      node.role === 'user'
-      && node.sourceKind !== 'compact-checkpoint'
-      && !node.isPlaceholder)
+    : nodes.find(node => node.seq === deltaAnchorSeq)
 
   const m0Stale = baselineBlockOf(target.text, 'm0') !== m0Block
   const m1Stale = m1Block.length === 0
     // A delta block that should no longer exist (its rows were folded into m[0]
-    // by the HARD that just ran) still has to be removed from the anchor.
+    // by the HARD that just ran) still has to be removed from the anchor — and
+    // from the m[0] node if an older build left it there.
     ? baselineBlockOf(target.text, 'm1') !== undefined
-      || (deltaTarget !== undefined && baselineBlockOf(deltaTarget.text, 'm1') !== undefined)
-    : deltaTarget === undefined
-      ? false
-      : baselineBlockOf(deltaTarget.text, 'm1') !== m1Block
+      || (deltaAnchor !== undefined && baselineBlockOf(deltaAnchor.text, 'm1') !== undefined)
+    : deltaAnchor === undefined
+      ? true
+      : baselineBlockOf(deltaAnchor.text, 'm1') !== m1Block
 
   if (!m0Stale && !m1Stale) {
     // Byte-identical: no durable mutation, no priced bust (MC's defer pass).
@@ -871,10 +892,6 @@ function refreshBaseline(
     return false
   }
 
-  // One node carries both blocks when the m[1] anchor IS the m[0] anchor (a
-  // session with a single user turn). That case is unavoidable and no worse than
-  // before; every longer session gets the split.
-  const sameNode = deltaTarget === undefined || deltaTarget.seq === target.seq
   const writeNode = (node: SurfaceNode, blocks: readonly string[], label: string): number =>
     replaceSurfaceRange(
       input.session,
@@ -885,24 +902,46 @@ function refreshBaseline(
       syntheticNodeId('mc-baseline'),
       magicContextSource(label),
     )
-  const landedSeq = sameNode
-    ? writeNode(target, [m0Block, m1Block],
+  // m[1] on its own notice node. `deltaAnchor` is the remembered seq; when there
+  // is none (a fresh session, or an install upgrading from the one-anchor shape)
+  // the notice is APPENDED at the tail — the one place a change costs nothing,
+  // which is exactly where upstream puts its m1 message.
+  let deltaLandedSeq: number | undefined
+  if (m1Stale) {
+    deltaLandedSeq = deltaAnchor !== undefined
+      ? writeNode(deltaAnchor, [m1Block], 'Magic Context · delta refresh (m[1])')
+      : (() => {
+        const seq = input.session.append('user/message', {
+          id: syntheticNodeId('mc-delta'),
+          role: 'user',
+          content: [{ type: 'text' as const, text: m1Block }],
+          source: magicContextSource('Magic Context · delta (m[1])'),
+        // `surfaceOp: 'append'` is what puts the node ON the surface — without it
+        // `Session.append` records a durable event the wire never sees, and the
+        // delta would be written nowhere the model can read (measured: phase2
+        // could not find the published compartment in the next request).
+        } as never, { surfaceOp: 'append' } as never)
+        return seq.seq
+      })()
+  } else {
+    deltaLandedSeq = deltaAnchorSeq
+  }
+  const landedSeq = m0Stale
+    ? writeNode(target, [m0Block],
       `Magic Context · baseline ${hard ? 'HARD rebuild' : 'soft refresh'} `
-        + `(m[0] ${String(sets.baseline.length)} · m[1] ${String(sets.delta.length)} · ${String(memories?.lines.length ?? 0)} memories)`)
-    : (() => {
-      // Write the tail FIRST: replacing the head shifts nothing (a 1:1 replace
-      // keeps the seq), but doing the cheaper region first means a failure there
-      // cannot leave the frozen prefix rewritten with no delta behind it.
-      if (m1Stale) writeNode(deltaTarget!, [m1Block], 'Magic Context · delta refresh (m[1])')
-      return m0Stale
-        ? writeNode(target, [m0Block],
-          `Magic Context · baseline ${hard ? 'HARD rebuild' : 'soft refresh'} `
-            + `(m[0] ${String(sets.baseline.length)} · ${String(memories?.lines.length ?? 0)} memories)`)
-        : target.seq
-    })()
+        + `(m[0] ${String(sets.baseline.length)} · ${String(memories?.lines.length ?? 0)} memories)`)
+    : target.seq
   input.stores.saveBaselineState({
     ...state,
     nodeSeq: landedSeq,
+    // A HARD fold empties m[1] but does NOT remove its node: the notice stays on
+    // the surface, so the next delta must REPLACE it rather than append a second
+    // one. Dropping the anchor here (measured 2026-12-11: a HARD left
+    // `delta_node_seq` NULL while the node was still live) would leak one orphan
+    // notice per HARD.
+    ...(deltaLandedSeq ?? previous?.deltaNodeSeq) === undefined
+      ? {}
+      : { deltaNodeSeq: (deltaLandedSeq ?? previous?.deltaNodeSeq)! },
     ...input.route === undefined ? {} : { provider: input.route.provider, model: input.route.model },
     ...memories === undefined ? {} : { memoriesDigest: memories.digest },
     renderEpoch: BASELINE_RENDER_EPOCH,
@@ -911,7 +950,14 @@ function refreshBaseline(
   })
   input.journal?.info(
     'baseline',
-    `baseline ${hard ? 'HARD rebuild' : 'soft refresh'} (epoch ${String(state.epoch)})`,
+    // Name WHICH region moved. The journal used to say "soft refresh" whether the
+    // pass rewrote the frozen prefix or only the delta, so an audit could not tell
+    // the two apart — and after v22 they cost enormously different amounts.
+    hard
+      ? `baseline HARD rebuild (epoch ${String(state.epoch)})`
+      : m0Stale
+        ? `baseline soft refresh (epoch ${String(state.epoch)})`
+        : `baseline delta refresh (m[1] only, epoch ${String(state.epoch)})`,
     {
       mode: hard ? 'hard' : 'soft',
       epoch: state.epoch,
@@ -926,6 +972,10 @@ function refreshBaseline(
       // this one is a convenience for ad-hoc queries.
       estSurfaceTokens: surfaceTokens(input.session),
       nodeSeq: landedSeq,
+      // Which node each region landed on. Without this the journal cannot show
+      // that m[1] has its own node — the one fact the v22 split exists to make
+      // true, and the one an audit has to be able to read back.
+      deltaNodeSeq: deltaLandedSeq ?? previous?.deltaNodeSeq ?? null,
       compartments: { baseline: sets.baseline.length, delta: sets.delta.length },
       memories: { rows: memories?.lines.length ?? 0, digest: memories?.digest.slice(0, 12) },
       profile: {
@@ -944,7 +994,6 @@ function refreshBaseline(
       // after the split that is m[0] plus the delta, not one of them.
       bytes: m0Block.length + m1Block.length,
       estTokens: estimateTokens(m0Block) + estimateTokens(m1Block),
-      ...(sameNode ? { sameAnchor: true } : {}),
       ...memoriesChanged ? { reason: 'memory-digest-changed' } : {},
       ...profileChanged ? { reason: 'profile-digest-changed' } : {},
       ...routeChanged ? { reason: 'route-changed' } : {},

@@ -252,6 +252,12 @@ describe('magic-context dsh adapter (phase 2: historian, baseline, memories, eng
         expect(state?.epoch).toBeGreaterThanOrEqual(1)
         expect(state?.nodeSeq).toBeDefined()
         expect(state?.memoriesDigest).toBeDefined()
+        // m[1] rides its own appended notice (schema v22), never the node that
+        // carries m[0] — that is the whole point of the split, and on this host
+        // it is only observable here (fake sessions can be given two user turns;
+        // a real surface has one).
+        expect(state?.deltaNodeSeq, 'the delta did not get its own node').toBeDefined()
+        expect(state?.deltaNodeSeq).not.toBe(state?.nodeSeq)
         // The validation-period journal must carry the whole story of this run.
         const kinds = new Set(afterPublish.listJournal({ limit: 300 }).map(entry => entry.kind))
         for (const kind of ['boot', 'session-first-seen', 'pass', 'historian', 'compartment-published', 'baseline', 'memory-recall']) {

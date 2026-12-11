@@ -82,7 +82,7 @@ describe('schema v8 migration', () => {
     const dir = tempDir()
     const store = openStore(dir)
     // Moves with every migration; v21 added `curate_refusals` + `model_failure_streak`.
-    expect(SCHEMA_VERSION).toBe(21)
+    expect(SCHEMA_VERSION).toBe(22)
     store.allocateTag('s1', { kind: 'user-message', messageId: 'm1' }, NOW)
     store.saveBaselineState({
       sessionId: 's1',

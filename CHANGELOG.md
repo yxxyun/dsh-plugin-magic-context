@@ -10,6 +10,34 @@
 
 ## [Unreleased]
 
+**m[1] 终于有了自己的节点（schema v22），soft refresh 不再重写缓存前缀。**
+
+`m[0]`/`m[1]` 的「两个锚点」在这台机器上从未成立：`deltaTarget` 找最后一个普通 user
+节点，而 surface 只有一个，`deltaTarget.seq === target.seq`，于是每次 delta 变化都重写携带
+冻结前缀的那个节点。生产库 7 天（2026-12-04..11）的证据：`HARD rebuild` 100 行、
+`soft refresh` 84 行、**`delta refresh (m[1])` 0 行**；其中 65 次 soft refresh 发生在
+provider 缓存仍然活着时（距上次响应 < 5 分钟，下一步 input > 50k），下一步 input 合计
+**14,189,560 tok**，而同样条件下的 HARD 只有 3 次、613,334 tok。
+
+### Fixed
+
+- **m[1] 改为尾部追加的 notice 节点**。`baseline_state.delta_node_seq`（v22 新列）记住
+  它的 seq；`magicContextSource` 的 `form: 'notice'` 让宿主渲染成折叠的通知行而不是用户
+  气泡，同时仍是 model-visible 的 user-role 消息。delta 变化只替换这一条，`m[0]` 一个字节
+  都不动。上游正是两条独立的合成消息（`transform.rs:16974-16999`）。
+- **append 必须带 `surfaceOp: 'append'`**。不带时 `Session.append` 只记录事件、不上
+  surface，模型看不到 —— phase2 的集成测试正是这样抓到它的：发布后的 compartment 没有
+  出现在下一个请求里。
+- **`pending_drops` 改为删除**。`markDropLanded` / `retireDrop` 原先只写
+  `landed_event_seq`，没有任何 DELETE，表在 2026-12-11 长到 3,345 行（最早 11-09），而
+  真正落地过的 tag 只有 84 个。上游在提交事务里直接
+  `DELETE FROM pending_agent_drops`（`mc-store/src/lib.rs:11106`）。新增
+  `prunePendingDrops(before)` 挂在 prune-journal 上清理旧残留：首次执行删掉 2,989 行。
+  `queueDrop` 的 upsert 随之简化 —— 行不存在就是纯 INSERT。
+- **`dream-tool-host` 的「按位置匹配」按结果分级**：宿主回显了全部 call id 时记 info，
+  只有部分回显才记 warn。实测 7 天 2,245 条全是 `echoed N of N`，把真正该看的 1,744 条
+  warn 埋掉了。
+
 **`ctx_memory` 收敛后的三处文案与一处默认值。** 跟进 `d53fbd1`（BREAKING：删除 `list` /
 `search`，检索改走 `ctx_search`）与 `f6d78b8`（`get` 按 id 读回可见记忆）。
 

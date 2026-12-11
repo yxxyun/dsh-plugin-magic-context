@@ -349,6 +349,12 @@ export interface HousekeepingHandlerDeps {
   }
   /** `prune-journal`: the store call that does the DELETE. */
   readonly pruneJournal?: (cutoff: number) => number
+  /**
+   * `prune-journal`: drain the pending-drop queue. Rows landed or retired by the
+   * old append-only code are removed unconditionally; unlanded rows older than
+   * the cutoff go too, because a finished session can never land them.
+   */
+  readonly prunePendingDrops?: (cutoff: number) => number
   /** `prune-journal`: retention window in days, live-read from config. */
   readonly journalRetentionDays?: () => number
 }
@@ -1575,18 +1581,33 @@ export function buildPruneJournalHandler(deps: DreamHandlerDeps): DreamTaskHandl
         summary: `journal prune failed: ${error instanceof Error ? error.message : String(error)}`,
       }
     }
+    // The drop queue rides the same retention window, because it is the same kind
+    // of table: rows keyed by session that nothing reads once the session is
+    // over. Measured 2026-12-11 it held 3,345 rows, oldest 2026-11-09, against
+    // ~84 tags that had ever landed — the append-only `landed_event_seq` scheme
+    // left every consumed row behind. A failure here must not fail the journal
+    // prune (the two tables are independent), so it is caught on its own.
+    let dropsRemoved = 0
+    if (seam.prunePendingDrops !== undefined) {
+      try {
+        dropsRemoved = seam.prunePendingDrops(cutoff)
+      } catch {
+        dropsRemoved = 0
+      }
+    }
+    const total = removed + dropsRemoved
     return {
       status: 'ok',
-      itemsProcessed: removed,
-      itemsChanged: removed,
+      itemsProcessed: total,
+      itemsChanged: total,
       tokensUsed: 0,
-      summary: removed === 0
+      summary: total === 0
         ? `nothing past ${String(days)}d retention`
-        : `pruned ${String(removed)} journal rows older than ${String(days)}d`,
+        : `pruned ${String(total)} row(s) older than ${String(days)}d`
+          + ` (journal ${String(removed)}, drop queue ${String(dropsRemoved)})`,
     }
   }
 }
-
 /** `index-commits`: read this project's git history into the search index. */
 export function buildIndexCommitsHandler(deps: DreamHandlerDeps): DreamTaskHandler {
   return async (context): Promise<DreamTaskResult> => {

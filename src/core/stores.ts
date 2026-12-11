@@ -23,7 +23,7 @@ import { openCompartmentLease, type CompartmentLease, type LeaseDatabase } from 
 import { openDreamLease, type DreamLease, type DreamLeaseOptions } from './dream-lease.ts'
 import type { TagRecord, TagTarget, UsageRecord } from './types.ts'
 
-export const SCHEMA_VERSION = 21
+export const SCHEMA_VERSION = 22
 
 /** The m[0]/m[1] baseline identity for one session. */
 export interface BaselineState {
@@ -93,6 +93,12 @@ export interface BaselineState {
    * and therefore kept injecting stale `<user-profile>` text indefinitely.
    */
   readonly profileM0Digest?: string
+  /**
+   * Schema v22: the surface node carrying m[1] (the delta) once it landed. It is
+   * a synthetic `magic-context` notice at the tail — never the node that carries
+   * m[0] — so a delta change cannot rewrite the frozen prefix.
+   */
+  readonly deltaNodeSeq?: number
   readonly updatedAt: number
 }
 
@@ -457,6 +463,12 @@ export interface AdapterStores {
    * re-tag of a pruned target simply allocates the next fresh number.
    */
   pruneTags(before: number): number
+  /**
+   * Drop queue retention: delete rows already landed/retired by the old
+   * append-only code, plus unlanded rows older than `before` (a finished
+   * session's queue can never land). Returns rows removed.
+   */
+  prunePendingDrops(before: number): number
   /** S(t) sidecar: record one search hit or recall injection (upsert + bump). */
   recordMemoryEvent(projectIdentity: string, memoryId: number, kind: 'hit' | 'injection', now: number): void
   /** S(t) sidecar rows for one identity, narrowed to `memoryIds` when given. */
@@ -1287,6 +1299,30 @@ const MIGRATIONS: readonly Migration[] = [
       `)
     },
   },
+  {
+    // v22: the m[1] anchor's own node.
+    //
+    // The split into two anchors was implemented but never engaged on this host:
+    // `deltaTarget` was the last ordinary USER node, and the surface exposes one,
+    // so `deltaTarget.seq === target.seq` and every soft pass rewrote the node
+    // carrying the frozen prefix. Measured 2026-12-11 (7 days): 84 `soft refresh`
+    // rows, ZERO `delta refresh (m[1])`, 65 of them with the provider cache still
+    // live — 14,189,560 tokens of next-step input.
+    //
+    // The delta now rides a synthetic `magic-context` NOTICE appended at the tail
+    // (`seams.ts: magicContextSource` sets `form: 'notice'`, so the host renders
+    // it as a notice rather than a user bubble). Its seq has to survive restarts,
+    // hence the column; 0/NULL means "no delta node yet".
+    version: 22,
+    up: (db) => {
+      // Same guard as v16/v17/v18: the schema tests rewind and replay the whole
+      // chain, and a `baseline_state` rebuilt by an earlier version may already
+      // carry the column.
+      const columns = db.prepare('PRAGMA table_info(baseline_state)').all() as Array<{ name: string }>
+      if (columns.some(column => column.name === 'delta_node_seq')) return
+      db.exec('ALTER TABLE baseline_state ADD COLUMN delta_node_seq INTEGER')
+    },
+  },
 ]
 
 /**
@@ -1626,18 +1662,40 @@ export function openStores(dataDir: string): AdapterStores {
     ).all(sessionId) as Array<{ tag_number: number }>).map(row => row.tag_number)
 
   const markDropLanded = (sessionId: string, tagNumber: number, landedEventSeq: number): void => {
-    db.prepare(
-      'UPDATE pending_drops SET landed_event_seq = ? WHERE session_id = ? AND tag_number = ?',
-    ).run(landedEventSeq, sessionId, tagNumber)
+    // DELETE, not a flag: upstream consumes a landed drop inside the commit
+    // transaction (`DELETE FROM pending_agent_drops WHERE session_id = ?1 AND id = ?2`,
+    // mc-store/src/lib.rs:11106), and this queue is a work queue, not a log.
+    //
+    // Measured 2026-12-11: keeping the row with `landed_event_seq` set left 3,345
+    // rows in the table, oldest 2026-11-09, while only ~84 tags had ever landed —
+    // nothing deletes them, so the table grew for the life of the install. The
+    // `landed_event_seq` column survives only for the one-shot prune below, which
+    // clears the rows the old code left behind.
+    void landedEventSeq
+    db.prepare('DELETE FROM pending_drops WHERE session_id = ? AND tag_number = ?')
+      .run(sessionId, tagNumber)
   }
 
   /** Sentinel for {@link retireDrop}: "left the queue without landing". */
   const DROP_RETIRED = -1
 
   const retireDrop = (sessionId: string, tagNumber: number): void => {
-    db.prepare(
-      'UPDATE pending_drops SET landed_event_seq = ? WHERE session_id = ? AND tag_number = ? AND landed_event_seq IS NULL',
-    ).run(DROP_RETIRED, sessionId, tagNumber)
+    // Same reason as {@link markDropLanded}: a tag that left the queue is gone,
+    // and a row that stays would be re-examined by every later pending-drop scan.
+    db.prepare('DELETE FROM pending_drops WHERE session_id = ? AND tag_number = ?')
+      .run(sessionId, tagNumber)
+  }
+
+  /**
+   * Clear the rows the append-only queue accumulated: anything already landed or
+   * retired under the old behaviour, plus unlanded rows older than `before`
+   * (their session is over; nothing will ever land them).
+   */
+  const prunePendingDrops = (before: number): number => {
+    const result = db.prepare(
+      'DELETE FROM pending_drops WHERE landed_event_seq IS NOT NULL OR queued_at < ?',
+    ).run(before)
+    return Number(result.changes)
   }
 
   interface CompartmentRow {
@@ -1786,6 +1844,7 @@ export function openStores(dataDir: string): AdapterStores {
     memories_digest: string | null; max_memory_id: number | null
     max_memory_mutation_id: number | null; project_epoch_fingerprint: string | null
     profile_watermark: number | null; profile_m0_digest: string | null
+    delta_node_seq: number | null
     render_epoch: number | null
     max_compartment_id: number | null
     system_hash: string | null
@@ -1810,6 +1869,7 @@ export function openStores(dataDir: string): AdapterStores {
       ...row.project_epoch_fingerprint === null ? {} : { projectEpochFingerprint: row.project_epoch_fingerprint },
       ...row.profile_watermark === null ? {} : { profileWatermark: row.profile_watermark },
       ...row.profile_m0_digest === null ? {} : { profileM0Digest: row.profile_m0_digest },
+      ...row.delta_node_seq === null || row.delta_node_seq === 0 ? {} : { deltaNodeSeq: row.delta_node_seq },
       ...row.render_epoch === null || row.render_epoch === 0 ? {} : { renderEpoch: row.render_epoch },
       ...row.max_compartment_id === null || row.max_compartment_id === 0
         ? {}
@@ -1822,15 +1882,16 @@ export function openStores(dataDir: string): AdapterStores {
   const saveBaselineState = (state: BaselineState): void => {
     db.prepare(
       'INSERT INTO baseline_state(session_id, epoch, node_seq, provider, model, frozen_at, memories_digest, '
-        + 'max_memory_id, max_memory_mutation_id, project_epoch_fingerprint, profile_watermark, profile_m0_digest, render_epoch, max_compartment_id, system_hash, updated_at) '
-        + 'VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) '
+        + 'max_memory_id, max_memory_mutation_id, project_epoch_fingerprint, profile_watermark, profile_m0_digest, delta_node_seq, render_epoch, max_compartment_id, system_hash, updated_at) '
+        + 'VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) '
         + 'ON CONFLICT(session_id) DO UPDATE SET epoch = excluded.epoch, node_seq = excluded.node_seq, '
         + 'provider = excluded.provider, model = excluded.model, frozen_at = excluded.frozen_at, '
         + 'memories_digest = excluded.memories_digest, max_memory_id = excluded.max_memory_id, '
         + 'max_memory_mutation_id = excluded.max_memory_mutation_id, '
         + 'project_epoch_fingerprint = excluded.project_epoch_fingerprint, '
         + 'profile_watermark = excluded.profile_watermark, '
-        + 'profile_m0_digest = excluded.profile_m0_digest, render_epoch = excluded.render_epoch, '
+        + 'profile_m0_digest = excluded.profile_m0_digest, delta_node_seq = excluded.delta_node_seq, '
+        + 'render_epoch = excluded.render_epoch, '
         + 'max_compartment_id = excluded.max_compartment_id, system_hash = excluded.system_hash, '
         + 'updated_at = excluded.updated_at',
     ).run(
@@ -1846,6 +1907,7 @@ export function openStores(dataDir: string): AdapterStores {
       state.projectEpochFingerprint ?? null,
       state.profileWatermark ?? null,
       state.profileM0Digest ?? null,
+      state.deltaNodeSeq ?? null,
       state.renderEpoch ?? 0,
       state.maxCompartmentId ?? 0,
       state.systemHash ?? null,
@@ -2927,6 +2989,7 @@ export function openStores(dataDir: string): AdapterStores {
       const result = db.prepare('DELETE FROM tags WHERE created_at < ?').run(before)
       return Number(result.changes)
     },
+    prunePendingDrops,
     recordMemoryEvent: (projectIdentity, memoryId, kind, now) => {
       // Two statements on purpose: the upsert seeds the row, the bump applies
       // the one counter the event names. ≤ ~46 events per pass (memoryLimit +

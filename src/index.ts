@@ -174,6 +174,21 @@ interface Registrar {
   register(definition: unknown): unknown
 }
 
+/**
+ * Which level a dream-tool-host report deserves.
+ *
+ * A host that echoes every call id is behaving: the positional fallback is unused
+ * and the report is an ordinary diagnostic. Only a PARTIAL echo is the condition
+ * the message exists to surface (a host that does not echo ids makes every tool
+ * look like it produced no result, and the model is told its calls failed —
+ * measured 2026-11-29 20:30). It used to be `warn` unconditionally, which produced
+ * 2,245 warn rows in 7 days, every one of them `echoed N of N`, drowning the
+ * 1,744 that were real.
+ */
+export function dreamToolHostLevel(echoed: number, sent: number): 'info' | 'warn' {
+  return echoed >= sent ? 'info' : 'warn'
+}
+
 export async function apply(ctx: Context, config: MagicContextDshConfig = {}): Promise<void> {
   if (config.enabled === false) {
     ctx.logger.info('magic-context dsh adapter: disabled by config')
@@ -563,13 +578,20 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
           // calls failed — the exact shape measured 2026-11-29 20:30, where both calls
           // came back `isError` with 30 and 34 characters, the lengths of
           // `tool 'read' returned no result` and `tool 'glob' returned no result`.
+          //
+          // Level by outcome: a host that echoes EVERY id is behaving; the positional
+          // fallback is then unused and the report is an ordinary diagnostic. It used to
+          // be `warn` unconditionally, and measured 2026-12-11 that produced 2,245 warn
+          // rows in 7 days — all of them `echoed N of N`, drowning the 1,744 that were
+          // real. A partial echo keeps `warn`, because that is the case the message exists
+          // to surface.
           report => {
-            journal?.warn(
-              'dream-tool-host',
-              `tool host echoed ${String(report.received.length - report.unmatched)} of `
-                + `${String(report.sent.length)} call id(s); matched the rest by position`,
-              report,
-            )
+            const echoed = report.received.length - report.unmatched
+            const text = `tool host echoed ${String(echoed)} of `
+              + `${String(report.sent.length)} call id(s); matched the rest by position`
+            const level = dreamToolHostLevel(echoed, report.sent.length)
+            if (level === 'info') journal?.info('dream-tool-host', text, report)
+            else journal?.warn('dream-tool-host', text, report)
           },
         )
       },
@@ -658,6 +680,7 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
       // the live journal wrapper: the wrapper owns the config getters, and the
       // DELETE is the same `stores.pruneJournal` either way.
       pruneJournal: (cutoff: number) => stores.pruneJournal(cutoff),
+      prunePendingDrops: (cutoff: number) => stores.prunePendingDrops(cutoff),
       journalRetentionDays: () => liveNumber(config.journal?.retentionDays, 30),
     },
   })

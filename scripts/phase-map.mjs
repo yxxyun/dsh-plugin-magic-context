@@ -273,6 +273,8 @@ const PHASE_BASE = [
   // so every drop recorded 0 tokens), and the dashboard reports tags landed
   // rather than batch rows. Baseline: it pins shipped behaviour.
   'tests/drop-estimate.spec.ts',
+  'tests/drop-queue-retention.spec.ts',
+  'tests/dream-tool-host-level.spec.ts',
   'tests/compaction-engine.spec.ts',
   'tests/compaction-conflict.spec.ts',
   'tests/compartments.spec.ts',

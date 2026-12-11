@@ -109,6 +109,17 @@ function userTexts(session: Parameters<typeof runManagementPass>[0]['session']):
   return [...session.surface.nodes].map(seq => bySeq.get(seq) ?? '')
 }
 
+/** Text of one specific node, whatever shape its event data has. */
+function nodeTextOf(session: Parameters<typeof runManagementPass>[0]['session'], seq: number): string {
+  const event = session.snapshotEvents().find(row => row.seq === seq)
+  const data = event?.data as {
+    content?: Array<{ type?: string; text?: string }>
+    message?: { content?: Array<{ type?: string; text?: string }> }
+  } | undefined
+  const parts = data?.message?.content ?? data?.content ?? []
+  return parts.filter(part => part.type === 'text').map(part => part.text ?? '').join('\n')
+}
+
 function seedBaseline(stores: AdapterStores, maxCompartmentId = 0): void {
   stores.saveBaselineState({
     sessionId: SESSION,
@@ -129,6 +140,8 @@ function pass(args: {
   /** Rendered lines for the additive lane — a delta with no compartment, so no
    *  publish runs and the case measures the baseline layout alone. */
   newLines?: readonly string[]
+  /** A different memories digest forces a HARD fold. */
+  memoriesDigestOverride?: string
 }) {
   return runManagementPass({
     session: args.session,
@@ -143,7 +156,7 @@ function pass(args: {
     now: () => args.now,
     lastResponseAt: args.now - 1_000,
     memories: {
-      digest: DIGEST,
+      digest: args.memoriesDigestOverride ?? DIGEST,
       lines: ['- [CONSTRAINTS] never commit secrets'],
       ...args.newLines === undefined ? {} : { newLines: args.newLines },
     },
@@ -162,7 +175,7 @@ function addCompartment(stores: AdapterStores, session: Parameters<typeof runMan
 }
 
 describe('m[0] and m[1] on separate anchors', () => {
-  it('puts the frozen prefix on the first user node and the delta on the last', () => {
+  it('puts the frozen prefix on the first user node and the delta on its own tail notice', () => {
     const stores = openStore()
     const entries: Recorded[] = []
     const session = surfaceSession(3)
@@ -170,14 +183,20 @@ describe('m[0] and m[1] on separate anchors', () => {
       seedBaseline(stores)
       pass({ stores, session, entries, now: T0 + 1_000, newLines: ['- [CONSTRAINTS] ONE delta line'] })
       const texts = userTexts(session)
-      // m[0] on the first turn, delta on the last.
+      // m[0] on the first turn; no user turn carries the delta any more.
       expect(texts[0]).toContain('<magic-context>')
       expect(texts[0]).not.toContain('<magic-context-delta>')
-      expect(texts[2]).toContain('<magic-context-delta>')
-      expect(texts[2]).toContain('ONE delta line')
-      // The middle turn carries neither.
-      expect(texts[1]).not.toContain('<magic-context>')
-      expect(texts[1]).not.toContain('<magic-context-delta>')
+      // No *turn* carries the delta; only the appended notice does.
+      const deltaSeqCandidate = session.surface.nodes[session.surface.nodes.length - 1]
+      for (const seq of session.surface.nodes) {
+        if (seq === deltaSeqCandidate) continue
+        expect(nodeTextOf(session, seq)).not.toContain('<magic-context-delta>')
+      }
+      // The delta is APPENDED as its own node at the tail (v22), which is the
+      // only place a rewrite costs nothing.
+      const deltaNodes = session.surface.nodes.filter(seq => nodeTextOf(session, seq).includes('<magic-context-delta>'))
+      expect(deltaNodes).toHaveLength(1)
+      expect(deltaNodes[0]).toBe(session.surface.nodes[session.surface.nodes.length - 1])
     } finally {
       stores.close()
     }
@@ -191,6 +210,8 @@ describe('m[0] and m[1] on separate anchors', () => {
       seedBaseline(stores)
       pass({ stores, session, entries, now: T0 + 1_000, newLines: ['- [CONSTRAINTS] ONE delta line'] })
       const headBefore = userTexts(session)[0]
+      const deltaSeqBefore = stores.baselineState(SESSION)?.deltaNodeSeq
+      expect(deltaSeqBefore).toBeDefined()
 
       // The additive lane grows: the delta changes, m[0] cannot.
       pass({ stores, session, entries, now: T0 + 2_000, newLines: ['- [CONSTRAINTS] ONE delta line', '- [NAMING] TWO delta line'] })
@@ -198,7 +219,11 @@ describe('m[0] and m[1] on separate anchors', () => {
       // The defect in one assertion: a delta-only change must not touch the node
       // that carries the frozen prefix.
       expect(texts[0]).toBe(headBefore)
-      expect(texts[2]).toContain('TWO delta line')
+      // It rewrote the SAME delta node (a replace, not a second append).
+      const deltaSeqAfter = stores.baselineState(SESSION)?.deltaNodeSeq
+      expect(deltaSeqAfter).toBeDefined()
+      const deltaText = session.snapshotEvents().find(row => row.seq === deltaSeqAfter)
+      expect(JSON.stringify(deltaText?.data)).toContain('TWO delta line')
       // And it really did rewrite the tail (otherwise this case proves nothing).
       expect(stores.baselineState(SESSION)?.epoch).toBe(1)
     } finally {
@@ -206,20 +231,69 @@ describe('m[0] and m[1] on separate anchors', () => {
     }
   })
 
-  it('carries both blocks on one node when the surface has a single turn', () => {
+  it('names the region that moved, so a delta-only write is distinguishable', () => {
+    const stores = openStore()
+    const entries: Recorded[] = []
+    const session = surfaceSession(3)
+    try {
+      seedBaseline(stores)
+      // First pass is HARD (no previous state).
+      pass({ stores, session, entries, now: T0 + 1_000, newLines: ['- [CONSTRAINTS] ONE delta line'] })
+      // Second pass only moves the delta: m[0] is byte-identical.
+      pass({ stores, session, entries, now: T0 + 2_000, newLines: ['- [CONSTRAINTS] ONE delta line', '- [NAMING] TWO delta line'] })
+      const summaries = entries.filter(entry => entry.kind === 'baseline').map(entry => entry.summary)
+      expect(summaries.some(text => text.includes('delta refresh (m[1] only')), summaries.join(' | ')).toBe(true)
+    } finally {
+      stores.close()
+    }
+  })
+
+  it('keeps the delta anchor across a HARD fold instead of orphaning the notice', () => {
+    const stores = openStore()
+    const entries: Recorded[] = []
+    const session = surfaceSession(2)
+    try {
+      seedBaseline(stores)
+      pass({ stores, session, entries, now: T0 + 1_000, newLines: ['- [CONSTRAINTS] ONE delta line'] })
+      const deltaSeq = stores.baselineState(SESSION)?.deltaNodeSeq
+      expect(deltaSeq).toBeDefined()
+
+      // A HARD rebuild (the memories digest moved) empties m[1]. The notice node
+      // itself stays on the surface, so its anchor must survive: dropping it here
+      // would make the next delta append a SECOND notice beside the old one.
+      // (A replace mints a new seq, so the anchor CHANGES — what must not happen
+      // is the anchor vanishing.)
+      pass({
+        stores,
+        session,
+        entries,
+        now: T0 + 2_000,
+        memoriesDigestOverride: 'digest-2',
+      })
+      const afterHard = stores.baselineState(SESSION)?.deltaNodeSeq
+      expect(afterHard).toBeDefined()
+      const notices = session.surface.nodes.filter(seq => nodeTextOf(session, seq).includes('<magic-context-delta>'))
+      expect(notices.length).toBeLessThanOrEqual(1)
+    } finally {
+      stores.close()
+    }
+  })
+
+  it('still splits on a single-turn surface, because the delta is appended', () => {
     const stores = openStore()
     const entries: Recorded[] = []
     const session = surfaceSession(1)
     try {
       seedBaseline(stores)
       pass({ stores, session, entries, now: T0 + 1_000, newLines: ['- [CONSTRAINTS] ONE delta line'] })
+      // The single-turn surface used to force both blocks onto one node; v22
+      // appends the delta instead, so m[0] stays byte-stable even there.
       const text = userTexts(session)[0] ?? ''
       expect(text).toContain('<magic-context>')
-      expect(text).toContain('<magic-context-delta>')
-      // Said out loud in the journal, so an audit never mistakes this for the
-      // split failing to happen.
-      const row = entries.find(entry => entry.kind === 'baseline')
-      expect((row?.data as { sameAnchor?: boolean } | undefined)?.sameAnchor).toBe(true)
+      expect(text).not.toContain('<magic-context-delta>')
+      const deltaNodes = session.surface.nodes.filter(seq => nodeTextOf(session, seq).includes('<magic-context-delta>'))
+      expect(deltaNodes).toHaveLength(1)
+      expect(stores.baselineState(SESSION)?.deltaNodeSeq).toBe(deltaNodes[0])
     } finally {
       stores.close()
     }
