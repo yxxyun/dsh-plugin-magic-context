@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Magic context",
+    "description": "Reclaim context without losing it: the oldest tool results and turns are tagged, then dropped from the wire while staying readable through ctx_expand; an out-of-band historian folds what is left into compartments; project memories live in the plugin's own corpus and are reached with ctx_memory and ctx_search. The Magic Context pill under the composer and the Magic Context panel in the sidebar show what was reclaimed; settings live under Settings → Plugins → Magic context. Turning the plugin off leaves the harness's own compaction in charge."
+  }
+}

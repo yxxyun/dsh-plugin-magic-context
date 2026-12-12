@@ -10,7 +10,8 @@
  *    and never touches a result whose tool_use is still live.
  */
 import { describe, expect, it } from 'vitest'
-import { Session, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { Session } from '@deepseek-ai/dsh-session-store'
+import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import { ToolCallId, createAssistantMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { DEFAULT_POLICY, decidePass } from '../src/core/policy.ts'
 import type { Compartment } from '../src/core/compartments.ts'
@@ -21,6 +22,7 @@ import {
   enumerateSurfaceNodes,
   wireStrandedResults,
 } from '../src/dsh/seams.ts'
+import { newSession } from './helpers/session-fixture'
 
 interface Recorded {
   level: string
@@ -133,7 +135,7 @@ describe('the decision forces the execute band on a live wire defect', () => {
   })
 
   it('the scanner: a live pair counts zero, shadowing the use strands the result', () => {
-    const session = Session.create(SessionId('mc-wire-repair'))
+    const session = newSession('mc-wire-repair')
     appendUser(session, 'turn')                                                 // seq 0
     const assistant = appendAssistant(session, 1, 1, ['call_a'])                // seq 1
     appendResult(session, 1, 1, 'call_a', 'output')                             // seq 2
@@ -148,7 +150,7 @@ describe('the decision forces the execute band on a live wire defect', () => {
 
 describe('the repair lane sweeps stranded results and never touches live pairs', () => {
   it('正例: an orphan left by an old broken publish is swept, and the wire heals', () => {
-    const session = Session.create(SessionId('mc-wire-repair'))
+    const session = newSession('mc-wire-repair')
     appendUser(session, 'kept head')                                             // seq 0
     const assistant = appendAssistant(session, 1, 1, ['call_a'])                 // seq 1
     appendResult(session, 1, 1, 'call_a', 'output a')                            // seq 2
@@ -165,7 +167,7 @@ describe('the repair lane sweeps stranded results and never touches live pairs',
   })
 
   it('反例: a result whose tool_use is live must not be swept', () => {
-    const session = Session.create(SessionId('mc-wire-repair'))
+    const session = newSession('mc-wire-repair')
     appendUser(session, 'turn')                                                  // seq 0
     appendAssistant(session, 1, 1, ['call_a'])                                   // seq 1
     appendResult(session, 1, 1, 'call_a', 'precious output')                     // seq 2
@@ -181,7 +183,7 @@ describe('the repair lane sweeps stranded results and never touches live pairs',
   })
 
   it('正例: a pathological surface is capped per pass, and the remainder is reported', () => {
-    const session = Session.create(SessionId('mc-wire-repair'))
+    const session = newSession('mc-wire-repair')
     appendUser(session, 'head')                                                  // seq 0
     for (let index = 0; index < 20; index += 1) {
       const assistant = appendAssistant(session, 1, index + 1, [`call_${String(index)}`]) // odd seq
@@ -199,7 +201,7 @@ describe('the repair lane sweeps stranded results and never touches live pairs',
   })
 
   it('正例: repair and publish coexist in one pass — the compartment range closes AND the orphan goes', () => {
-    const session = Session.create(SessionId('mc-wire-repair'))
+    const session = newSession('mc-wire-repair')
     appendUser(session, 'covered body')                                          // seq 0
     const assistant = appendAssistant(session, 1, 1, ['call_a'])                 // seq 1
     appendResult(session, 1, 1, 'call_a', 'output a')                            // seq 2

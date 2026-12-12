@@ -41,7 +41,9 @@ import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime, { createUserMessage } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
 import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
@@ -56,6 +58,7 @@ import {
   type MemoryToolRunContext,
 } from '../src/dsh/tool-bridge.ts'
 import { makeMemoryDb as makeBareMemoryDb } from './helpers/memory-db'
+import * as nativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 
 const IDENTITY = 'git:1111111111111111111111111111111111111111'
 const OTHER_IDENTITY = 'git:2222222222222222222222222222222222222222'
@@ -266,11 +269,13 @@ async function bootPlugin(options: {
   const ctx = new Context()
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
+  await ctx.plugin(nativeToolRegistry)
   await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop)
   await ctx.plugin(mcDshPlugin, {
     dataDir: options.dataDir,
     historian: { provider: 'mock-historian', model: 'mock' },

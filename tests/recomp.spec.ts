@@ -5,7 +5,9 @@
  */
 import { Context } from '@deepseek-ai/cordis'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -22,6 +24,7 @@ import {
   snapRangeToCompartments,
 } from '../src/dsh/recomp.ts'
 import { scriptLlm } from './helpers/llm-fake'
+import { announceSession } from './helpers/session-fixture'
 
 const tempDirs: string[] = []
 afterEach(() => {
@@ -345,6 +348,7 @@ describe('registerCtxRecompCommand', () => {
     // a log line — so the only proof that the command exists is the real service.
     const ctx = new Context()
     await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(CommandRuntime)
     const dataDir = tempDir('mc-recomp-mount-')
     const stores = openStores(dataDir)
@@ -356,7 +360,7 @@ describe('registerCtxRecompCommand', () => {
         llm: {} as never,
         route: { provider: 'test', model: 'test' },
       })
-      const session = ctx.sessions.create(SessionId('recomp-mount'))
+      const session = await announceSession(ctx, 'recomp-mount')
       const agent = { id: session.id, session }
       expect(ctx.commands.find(agent, 'ctx-recomp')?.description).toContain('re-digest')
       expect(ctx.commands.list(agent).map(entry => entry.name)).toContain('ctx-recomp')

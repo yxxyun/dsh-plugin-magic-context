@@ -26,7 +26,8 @@ import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
-import SessionStore from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
@@ -35,6 +36,7 @@ import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import BasicCompactionEngine from '@deepseek-ai/dsh-compaction-basic'
 import mcDshPlugin, { openStores } from '../src/index.ts'
+import * as nativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 
 const OURS = 'MagicContextCompactionEngine'
 const THEIRS = 'BasicCompactionEngine'
@@ -85,12 +87,14 @@ async function boot(options: {
   contexts.push(ctx)
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(TokenMeter)
   await ctx.plugin(ToolRuntime)
+  await ctx.plugin(nativeToolRegistry)
   await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop)
   const attempt = async (mount: () => Promise<unknown>): Promise<MountOutcome> => {
     try {
       await mount()
@@ -151,12 +155,14 @@ it('reverse order: the adapter mounts first and compaction-basic cannot mount at
   contexts.push(ctx)
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(TokenMeter)
   await ctx.plugin(ToolRuntime)
+  await ctx.plugin(nativeToolRegistry)
   await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop)
   await ctx.plugin(mcDshPlugin, {
     dataDir,
     registerCompactionEngine: true,

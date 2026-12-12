@@ -30,9 +30,9 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
-import SessionStore from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
@@ -402,6 +402,9 @@ describe('explicit-retrieval telemetry (task-9 ②)', () => {
 })
 
 /** Boot the real plugin on an isolated dataDir, exactly as a profile would. */
+/** The names each booted context's plugin registered, in order. */
+const registeredBy = new WeakMap<Context, string[]>()
+
 async function bootPlugin(options: {
   dataDir: string
   /** Omitted = the profile config has no `memory` key at all. */
@@ -412,11 +415,25 @@ async function bootPlugin(options: {
   const ctx = new Context()
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
-  await ctx.plugin(ToolRuntime)
+  // DSH 0.3.0 removed `ctx.tools.schemas()` and made `get`/`getAll` read a
+  // selected ROOT REGISTRY (empty ⇒ TOOL_REGISTRY_UNAVAILABLE), so a test cannot
+  // enumerate a plugin's registrations through the service any more. This file
+  // only needs "what did the plugin register", which the plugin itself states by
+  // calling `register` — the interface it declares. Providing that one method is
+  // narrower than standing up the service, its native root and an Agent.
+  const names: string[] = []
+  registeredBy.set(ctx, names)
+  ctx.provide('tools', {
+    register(definition: { name: string }) {
+      names.push(definition.name)
+      return () => {}
+    },
+  })
   await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop)
   await ctx.plugin(mcDshPlugin, {
     dataDir: options.dataDir,
     registerCompactionEngine: false,
@@ -434,7 +451,7 @@ async function bootPlugin(options: {
 }
 
 function toolNames(ctx: Context): string[] {
-  return (ctx.tools as unknown as { schemas(): Array<{ name: string }> }).schemas().map(schema => schema.name)
+  return registeredBy.get(ctx) ?? []
 }
 
 function meta(dataDir: string, key: string): string | undefined {

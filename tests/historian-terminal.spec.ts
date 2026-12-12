@@ -30,9 +30,11 @@ import LlmRuntime, {
   type LlmResolvedModelInfo,
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime, { defineContentToolFixture } from '@deepseek-ai/dsh-tools'
+import ToolRuntime from '@deepseek-ai/dsh-tools'
 import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
@@ -52,6 +54,8 @@ import { spanRequestMessages, type SurfaceNode } from '../src/dsh/seams.ts'
 import type { Journal, JournalKind, JournalLevel } from '../src/core/journal.ts'
 import { DEFAULT_POLICY } from '../src/core/policy.ts'
 import { answerLlm, hangingLlm, scriptLlm } from './helpers/llm-fake'
+import { registerEchoTool } from './helpers/echo-tool'
+import * as nativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 
 const SESSION = 'mc-historian-terminal-session'
 
@@ -602,11 +606,13 @@ describe('historian terminal events (real agent loop)', () => {
     ], 12)
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
+  await ctx.plugin(nativeToolRegistry)
     await ctx.plugin(AgentRegistry)
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop)
     await ctx.plugin(mcDshPlugin, {
       dataDir,
       historian: { provider: 'rejecting', model: 'rejecting' },
@@ -622,14 +628,7 @@ describe('historian terminal events (real agent loop)', () => {
     })
     ctx.llm.registerAdapter(['mock'], adapter)
     ctx.llm.registerAdapter(['rejecting'], new RejectingAdapter([]))
-    ctx.tools.register(defineContentToolFixture({
-      name: 'echo',
-      description: 'echo fixture',
-      parameters: { text: { type: 'string', required: true } },
-      async execute(args) {
-        return [{ type: 'text', text: `echo:${args.text}` }]
-      },
-    }))
+    await registerEchoTool(ctx)
     const agent = await ctx.agentLoop.create(SessionId(`mc-historian-loop-${String(Date.now())}`), { provider: 'mock', model: 'mock' })
     const reader = openStores(dataDir)
     try {

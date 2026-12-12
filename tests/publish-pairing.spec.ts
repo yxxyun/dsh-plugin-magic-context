@@ -12,7 +12,8 @@
  *   carrying its tool-call id — the wire-pairing invariant.
  */
 import { describe, expect, it } from 'vitest'
-import { Session, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { Session } from '@deepseek-ai/dsh-session-store'
+import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import { ToolCallId, createAssistantMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { DEFAULT_POLICY } from '../src/core/policy.ts'
 import type { Compartment } from '../src/core/compartments.ts'
@@ -24,6 +25,7 @@ import {
   enumerateSurfaceNodes,
   replaceToolResultContent,
 } from '../src/dsh/seams.ts'
+import { newSession } from './helpers/session-fixture'
 
 interface Recorded {
   level: string
@@ -140,7 +142,7 @@ function strandedResults(session: Session): ReadonlyArray<{ seq: number; callId:
 
 describe('publish ranges close over tool pairs', () => {
   it('the drop-then-publish incident: results re-sequenced to the tail are consumed, not stranded', () => {
-    const session = Session.create(SessionId('mc-publish-pairing'))
+    const session = newSession('mc-publish-pairing')
     appendUser(session, 'turn one')                                              // seq 0
     const assistant = appendAssistant(session, 1, 2, ['call_a', 'call_b'])       // seq 1
     const resultA = appendResult(session, 1, 2, 'call_a', 'output a')            // seq 2
@@ -174,7 +176,7 @@ describe('publish ranges close over tool pairs', () => {
   })
 
   it('a compartment drafted before the chunking fix (ending on a tool-requesting assistant) still lands safely', () => {
-    const session = Session.create(SessionId('mc-publish-pairing'))
+    const session = newSession('mc-publish-pairing')
     appendUser(session, 'early turn')                                             // seq 0
     const assistant = appendAssistant(session, 1, 1, ['call_x'])                  // seq 1
     appendResult(session, 1, 1, 'call_x', 'output x')                             // seq 2 (uncovered)
@@ -190,7 +192,7 @@ describe('publish ranges close over tool pairs', () => {
   })
 
   it('a result stranded by an earlier broken publish is swept by the next compartment', () => {
-    const session = Session.create(SessionId('mc-publish-pairing'))
+    const session = newSession('mc-publish-pairing')
     appendUser(session, 'kept head')                                              // seq 0
     appendUser(session, 'covered body')                                           // seq 1
     const assistant = appendAssistant(session, 2, 1, ['call_y'])                  // seq 2
@@ -211,7 +213,7 @@ describe('publish ranges close over tool pairs', () => {
   })
 
   it('a closure that would swallow the m[0] baseline node still defers', () => {
-    const session = Session.create(SessionId('mc-publish-pairing'))
+    const session = newSession('mc-publish-pairing')
     appendUser(session, 'turn one')                                               // seq 0
     const assistant = appendAssistant(session, 1, 2, ['call_a'])                  // seq 1
     const resultA = appendResult(session, 1, 2, 'call_a', 'output a')             // seq 2
@@ -244,7 +246,7 @@ describe('publish ranges close over tool pairs', () => {
     // and the SAME poisoned draft threw on every pass (69 errors / 2 sessions)
     // while every draft behind it starved. Pin the containment: one refusal =
     // one rejected draft (claims stay covered), the loop moves on.
-    const session = Session.create(SessionId('mc-publish-replace-fail'))
+    const session = newSession('mc-publish-replace-fail')
     appendUser(session, 'turn one')                                          // seq 0
     const a1 = appendAssistant(session, 1, 2, ['c1'])                        // seq 1
     const r1 = appendResult(session, 1, 2, 'c1', 'output 1')                 // seq 2

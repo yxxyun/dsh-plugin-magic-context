@@ -20,7 +20,9 @@
  */
 import { Context } from '@deepseek-ai/cordis'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -31,6 +33,7 @@ import { pickManualSpan, writeManualCheckpoint } from '../src/dsh/manual-compact
 import type { Session, SurfaceNode } from '../src/dsh/seams.ts'
 import { WRAPUP_USAGE, parseWrapupKeep, registerCtxWrapupCommand } from '../src/dsh/wrapup.ts'
 import { scriptLlm } from './helpers/llm-fake'
+import { announceSession } from './helpers/session-fixture'
 
 const tempDirs: string[] = []
 afterEach(() => {
@@ -303,6 +306,7 @@ describe('registerCtxWrapupCommand', () => {
   it('is accepted by the real command service and visible to an agent', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(CommandRuntime)
     const stores = tempStores('mc-wrapup-mount-')
     try {
@@ -313,7 +317,7 @@ describe('registerCtxWrapupCommand', () => {
         llm: {} as never,
         route: { provider: 'test', model: 'test' },
       })
-      const session = ctx.sessions.create(SessionId('wrapup-mount'))
+      const session = await announceSession(ctx, 'wrapup-mount')
       const agent = { id: session.id, session }
       expect(ctx.commands.find(agent, 'ctx-wrapup')?.description).toContain('checkpoint')
       expect(ctx.commands.list(agent).map(entry => entry.name)).toContain('ctx-wrapup')

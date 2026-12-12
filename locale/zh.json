@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Magic context",
+    "description": "在回收上下文的同时保留它：最早的工具结果与轮次先被打上标记，再从请求里移除，但仍可通过 ctx_expand 读回；独立运行的 historian 把剩下的内容折叠成 compartment；项目记忆存放在插件自己的语料库里，用 ctx_memory 与 ctx_search 访问。输入框下方的 Magic Context 胶囊与右侧栏的 Magic Context 面板展示回收结果；设置在「设置 → 插件 → Magic context」。关掉插件后由调节器自带的压缩接管。"
+  }
+}
