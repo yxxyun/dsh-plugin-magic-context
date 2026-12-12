@@ -1741,7 +1741,9 @@ export const Config = z.object({
    * Either spelling opts out; the patch-level `memory.enabled:false` still wins
    * for profiles configured before this switch existed.
    */
-  memoryEnabled: z.boolean().default(true),
+  memoryEnabled: z.boolean()
+    .default(true)
+    .description('Master switch for the memory lane. Changing it needs a restart: the lane opens its stores once at mount.'),
   /**
    * Machine domain (cross-project sharing) for the memory lane.
    *
@@ -1753,7 +1755,8 @@ export const Config = z.object({
    * Volatile: the mount projection and the per-pass sync both read it through
    * a live getter, so a settings-form edit applies on the next pass.
    */
-  machineDomainEnabled: z.boolean().volatile(),
+  machineDomainEnabled: z.boolean().volatile()
+    .description('Share memories across projects on this machine. Applies on the next pass.'),
   /**
    * Volatile USE switch for the memory lane — the one the settings form can
    * actually save. The Host refuses writes to non-volatile fields
@@ -1764,16 +1767,21 @@ export const Config = z.object({
    * this one gates recall/injection per pass, so flipping it applies on the
    * next pass with no remount. See src/dsh/live-flags.ts.
    */
-  memoryLive: z.boolean().default(true).volatile(),
-  historianEnabled: z.boolean().default(true).volatile(),
-  registerCompactionEngine: z.boolean().default(false).volatile(),
+  memoryLive: z.boolean().default(true).volatile()
+    .description('Use switch for the memory lane that the settings form can save. Off keeps the stores open but stops injecting and writing.'),
+  historianEnabled: z.boolean().default(true).volatile()
+    .description('Run the out-of-band historian that folds old turns into compartments. Applies on the next pass.'),
+  registerCompactionEngine: z.boolean().default(false).volatile()
+    .description('Let Magic Context own ctx.compaction instead of the harness engine. Off leaves compaction-basic in charge; switching needs a restart.'),
   /** One notice entry in the session stream per action-bearing pass (see session-notice.ts). */
-  sessionNotices: z.boolean().default(true).volatile(),
+  sessionNotices: z.boolean().default(true).volatile()
+    .description('Write one notice entry into the session stream for each pass that reclaimed or promoted something.'),
   /**
    * Auto-search hint: one "you may recall something related" entry per user turn,
    * built from the user's own words (see search-hint.ts).
    */
-  searchHint: z.boolean().default(true).volatile(),
+  searchHint: z.boolean().default(true).volatile()
+    .description('Add one "you may recall something related" hint per user turn, built from the user\'s own words.'),
 
   /**
    * Maintenance tick (the adapter's slice of MC's dreamer): TTL expiry always
@@ -1781,12 +1789,16 @@ export const Config = z.object({
    * needs an explicit route because a tick has no session to inherit one from.
    */
   maintenance: z.object({
-    enabled: z.boolean().default(true).volatile(),
-    intervalMs: z.number().min(60_000).default(1_800_000).volatile(),
+    enabled: z.boolean().default(true).volatile()
+      .description('Turn this lane on.'),
+    intervalMs: z.number().min(60_000).default(1_800_000).volatile()
+      .description('How often the maintenance tick runs, in milliseconds (minimum 60000).'),
     /** Empty provider/model = verify off (schemastery objects cannot be optional). */
-    verifyProvider: z.string().default('').volatile(),
-    verifyModel: z.string().default('').volatile(),
-  }),
+    verifyProvider: z.string().default('').volatile()
+      .description('Provider used to verify memories. Empty disables LLM verification: a tick has no session to inherit a route from.'),
+    verifyModel: z.string().default('').volatile()
+      .description('Model used to verify memories. Both provider and model must be set to pin the route.'),
+  }).description('Maintenance tick: TTL expiry plus optional LLM verification of stored memories.'),
 
   /**
    * Generation route: the out-of-band historian and `/compact` summaries.
@@ -1799,9 +1811,11 @@ export const Config = z.object({
    * materialised empty object switches nothing on.
    */
   historian: z.object({
-    provider: z.string().default('').volatile(),
-    model: z.string().default('').volatile(),
-  }),
+    provider: z.string().default('').volatile()
+      .description("Provider for historian and /compact summaries. Leave empty to follow the session's own model."),
+    model: z.string().default('').volatile()
+      .description("Model for historian and /compact summaries. Leave empty to follow the session's own model."),
+  }).description('Generation route for the historian and /compact summaries. Both halves empty means "follow the session\'s routed model".'),
 
   /**
    * Background-task tunables (the dreamer lane).
@@ -1822,17 +1836,25 @@ export const Config = z.object({
    */
   dream: z.object({
     /** Age at which an importance score is re-ranked (default 14 days). */
-    classifyStaleAfterMs: z.number().min(3_600_000).max(31_536_000_000).default(1_209_600_000).volatile(),
-    classifyBatchSize: z.number().min(1).max(200).default(16).volatile(),
-    verifyBatchSize: z.number().min(1).max(100).default(16).volatile(),
+    classifyStaleAfterMs: z.number().min(3_600_000).max(31_536_000_000).default(1_209_600_000).volatile()
+      .description("Age at which a memory's importance is re-ranked, in milliseconds (default 14 days)."),
+    classifyBatchSize: z.number().min(1).max(200).default(16).volatile()
+      .description('Memories per importance-classification call.'),
+    verifyBatchSize: z.number().min(1).max(100).default(16).volatile()
+      .description('Memories per verification call.'),
     /** False is the ONLY value that lets curate write; true or absent = dry run. */
-    curateDryRun: z.boolean().default(true).volatile(),
-    curateSimilarityFloor: z.number().min(0).max(1).default(0.92).volatile(),
-    curateMaxPairs: z.number().min(1).max(50).default(6).volatile(),
-    retrospectiveWindowMs: z.number().min(3_600_000).max(31_536_000_000).default(604_800_000).volatile(),
+    curateDryRun: z.boolean().default(true).volatile()
+      .description('Dry run for curation. Only false lets curation write; true or unset changes nothing.'),
+    curateSimilarityFloor: z.number().min(0).max(1).default(0.92).volatile()
+      .description('Similarity at or above which two memories count as merge candidates (0-1).'),
+    curateMaxPairs: z.number().min(1).max(50).default(6).volatile()
+      .description('Merge pairs proposed per curation run.'),
+    retrospectiveWindowMs: z.number().min(3_600_000).max(31_536_000_000).default(604_800_000).volatile()
+      .description('How far back a retrospective looks, in milliseconds (default 7 days).'),
     /** Candidates per user-memory review call. Small on purpose: a large batch
      *  makes the model think until it exhausts its output budget. */
-    profileReviewBatch: z.number().min(1).max(60).default(12).volatile(),
+    profileReviewBatch: z.number().min(1).max(60).default(12).volatile()
+      .description('Candidates per user-memory review call. Small on purpose: a large batch makes the model think until it exhausts its output budget.'),
     /**
      * Distinct sessions one promotion must rest on.
      *
@@ -1841,7 +1863,8 @@ export const Config = z.object({
      * promotion, every day, forever. 1 is the single-operator default; raise it
      * only if this machine runs several independent sessions per day.
      */
-    profileReviewMinSessions: z.number().min(1).max(5).default(1).volatile(),
+    profileReviewMinSessions: z.number().min(1).max(5).default(1).volatile()
+      .description('Distinct sessions a promotion must rest on. 1 suits a single operator; raise it only if this machine runs several independent sessions per day.'),
     /**
      * Extra trees `verify` may search for cited files, e.g. `C:/data/code`.
      *
@@ -1850,16 +1873,21 @@ export const Config = z.object({
      * the index's file ceiling (~20k source files) — a root that truncates makes
      * real files read as missing.
      */
-    verifyExtraRoots: z.array(z.string()).default([]).volatile(),
-  }),
+    verifyExtraRoots: z.array(z.string()).default([]).volatile()
+      .description('Extra directories verification may search for cited files. Point them at parent directories of your checkouts, not at each project.'),
+  }).description('Background-task tunables (the dreamer lane). Every field is optional in meaning, so an empty block changes nothing.'),
 
   journal: z.object({
-    enabled: z.boolean().default(true).volatile(),
-    level: z.string().default('info').volatile(),
+    enabled: z.boolean().default(true).volatile()
+      .description('Turn this lane on.'),
+    level: z.string().default('info').volatile()
+      .description('Journal verbosity: debug, info, warn or error.'),
     /** min(1): a stray 0/negative would prune the whole table at open. */
-    retentionDays: z.number().min(1).default(30).volatile(),
-    mirror: z.boolean().default(true).volatile(),
-  }),
+    retentionDays: z.number().min(1).default(30).volatile()
+      .description('Days of journal history to keep. Minimum 1: a zero would prune the whole table at open.'),
+    mirror: z.boolean().default(true).volatile()
+      .description('Also write journal entries into the session stream so they show up next to the conversation.'),
+  }).description("The adapter's own journal: what each pass did, readable in the Magic Context panel."),
 
   /**
    * §N§ tag registry retention: one registry row per tagged target, pruned
@@ -1867,18 +1895,21 @@ export const Config = z.object({
    * per-session counters are never touched, so tag numbers stay monotonic.
    */
   tags: z.object({
-    retentionDays: z.number().min(1).default(30).volatile(),
-  }),
+    retentionDays: z.number().min(1).default(30).volatile()
+      .description('Days of journal history to keep. Minimum 1: a zero would prune the whole table at open.'),
+  }).description('Retention of the §N§ tag registry behind the expand/drop pair.'),
 
   policy: z.object({
     /** Usage percent (0-100) at which the execute band opens. */
-    executeThreshold: z.number().min(0).max(100).default(65).volatile(),
+    executeThreshold: z.number().min(0).max(100).default(65).volatile()
+      .description('Usage percentage (0-100) at which a reclaim pass becomes eligible to run.'),
     /**
      * Absolute-tokens variant of `executeThreshold` (MC
      * `execute_threshold_tokens`): > 0 overrides the percentage for the current
      * window, clamped to 90% of it. 0 = disabled.
      */
-    executeThresholdTokens: z.number().min(0).default(0).volatile(),
+    executeThresholdTokens: z.number().min(0).default(0).volatile()
+      .description('Absolute token count with the same meaning as the execute threshold. Above 0 it overrides the percentage, clamped to 90% of the window; 0 disables it.'),
     /**
      * Usage percent (0-100) at which reclaim becomes unconditional.
      *
@@ -1894,23 +1925,30 @@ export const Config = z.object({
      * any existing profile still carrying a lower value and keep the plugin from
      * loading at all.
      */
-    forceThreshold: z.number().min(0).max(100).default(85).volatile(),
+    forceThreshold: z.number().min(0).max(100).default(85).volatile()
+      .description('Percentage at which reclaim becomes unconditional. A floor, not a free setting: the band in force is max(85, execute threshold + 2), so a lower value here has no effect.'),
     /**
      * Window assumed for scheduling when the routed model discloses none.
      * Without it a route that publishes no window defers 'no-window' forever,
      * which silently disables the execute band.
      */
-    assumedContextWindow: z.number().min(1).default(256_000).volatile(),
-    ttlMs: z.number().default(300_000).volatile(),
+    assumedContextWindow: z.number().min(1).default(256_000).volatile()
+      .description('Window assumed for scheduling when the routed model reports none. Without it a route that publishes no window never reaches the execute band.'),
+    ttlMs: z.number().default(300_000).volatile()
+      .description('Idle time before the baseline is treated as expired, in milliseconds.'),
     /**
      * Idle expiry rebuilds m[0] (the pre-v0.49.44 shape), not just opens the
      * band. On in DSH on purpose: the provider cache is already dead at that
      * moment, and DSH has no manual flush command — see `PressurePolicy.ttlRebuild`.
      */
-    ttlRebuild: z.boolean().default(true).volatile(),
-    protectedToolResults: z.number().default(8).volatile(),
-    historianProtectedNodes: z.number().default(8).volatile(),
-    historianMinNodes: z.number().default(3).volatile(),
+    ttlRebuild: z.boolean().default(true).volatile()
+      .description('On idle expiry, rebuild the baseline instead of only re-opening the band. On by default: the provider cache is already dead at that moment.'),
+    protectedToolResults: z.number().default(8).volatile()
+      .description('Newest tool results kept verbatim, in call order.'),
+    historianProtectedNodes: z.number().default(8).volatile()
+      .description('Newest conversation nodes the historian never digests.'),
+    historianMinNodes: z.number().default(3).volatile()
+      .description('Smallest span worth one historian run.'),
     /**
      * Hard cap on the tokens one historian run may digest (0 = uncapped).
      *
@@ -1919,20 +1957,25 @@ export const Config = z.object({
      * oversized run into several ordinary ones, which is what a slow local model
      * needs. Volatile — a change lands on the next pass.
      */
-    historianMaxSpanTokens: z.number().min(0).default(0).volatile(),
+    historianMaxSpanTokens: z.number().min(0).default(0).volatile()
+      .description('Token cap for a single historian run (0 = uncapped). Leave at 0 unless the route is slow: a backlog then decides the run size.'),
     /**
      * Tool results at or under this many BYTES, within the newest 20 tool calls,
      * are left alone: a few hundred bytes of reclaim is not worth losing a
      * step's actual output. 0 disables the protection.
      */
-    dropSmallResultFloor: z.number().min(0).default(1_024).volatile(),
+    dropSmallResultFloor: z.number().min(0).default(1_024).volatile()
+      .description('Tool results at or under this many bytes, within the newest 20 calls, are left alone. 0 disables the protection.'),
     /** Wall-clock budget for one historian run; a spent budget journals `failed`.
      *  120s: large backlogs (600+ pending nodes) measured ~60s+ per digest. */
-    historianTimeoutMs: z.number().default(120_000).volatile(),
+    historianTimeoutMs: z.number().default(120_000).volatile()
+      .description('Wall-clock budget for one historian run, in milliseconds. A spent budget is journalled as failed.'),
     /** Generation cap for the historian; the historian raises anything below 8192. */
-    historianMaxTokens: z.number().default(8_192).volatile(),
+    historianMaxTokens: z.number().default(8_192).volatile()
+      .description('Generation cap for the historian. Anything below 8192 is raised to 8192.'),
     /** Ceiling the historian may escalate to after a token-cap truncation (retry doubling). */
-    historianMaxTokensCeiling: z.number().default(32_768).volatile(),
+    historianMaxTokensCeiling: z.number().default(32_768).volatile()
+      .description('Ceiling the historian may escalate to after a token-cap truncation.'),
     /**
      * Window the historian assumes when the routed model discloses none, used
      * only for its trigger-budget math (how many tokens one run should target).
@@ -1943,17 +1986,23 @@ export const Config = z.object({
      * so it could not be set from the options page at all and a profile value
      * was silently ignored — the one field in this block that was YAML-only.
      */
-    historianAssumedWindow: z.number().min(1).default(128_000).volatile(),
-    historianMinBudgetTokens: z.number().default(5_000).volatile(),
-    baselineTokens: z.number().default(2_000).volatile(),
-    memoryBudgetTokens: z.number().default(8_000).volatile(),
-    memoryLimit: z.number().default(40).volatile(),
+    historianAssumedWindow: z.number().min(1).default(128_000).volatile()
+      .description('Window the historian assumes for its trigger-budget math when the routed model reports none. Distinct from the pressure denominator.'),
+    historianMinBudgetTokens: z.number().default(5_000).volatile()
+      .description('Smallest digest budget the historian will target.'),
+    baselineTokens: z.number().default(2_000).volatile()
+      .description('Token budget for the m[0] baseline block.'),
+    memoryBudgetTokens: z.number().default(8_000).volatile()
+      .description('Token budget for the injected memory block.'),
+    memoryLimit: z.number().default(40).volatile()
+      .description('Memories the injected block may carry.'),
     /**
      * Overflow-path wait on an in-flight historian before the drop lane
      * (0 = never wait — the shipped default; flip after observation).
      */
-    forceWaitReadyMs: z.number().min(0).default(0).volatile(),
-  }),
+    forceWaitReadyMs: z.number().min(0).default(0).volatile()
+      .description('How long the overflow path waits for an in-flight historian before dropping, in milliseconds. 0 never waits.'),
+  }).description('Pressure policy: when a reclaim pass runs, how much it protects, and what the historian may spend.'),
 })
 
 /**
