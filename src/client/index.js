@@ -1356,6 +1356,8 @@ window.__ModuleLoader__.load({
         'records.beats': '节拍: {beats}',
         // Slot labels (ledger rows the shell projects).
         'title': 'Magic Context',
+        'section.tab.config': '配置',
+        'section.tab.dashboard': '仪表板',
         'label.telemetry': 'Magic Context 遥测',
         // The settings tab that hosts the dashboard page (nav label + frame title).
         'label.dashboard': 'Magic Context 仪表板',
@@ -1452,6 +1454,8 @@ window.__ModuleLoader__.load({
         'records.foot': 'Hover a row for detail · /ctx-status for the full ledger',
         'records.beats': 'Beats: {beats}',
         'title': 'Magic Context',
+        'section.tab.config': 'Settings',
+        'section.tab.dashboard': 'Dashboard',
         'label.telemetry': 'Magic Context telemetry',
         'label.dashboard': 'Magic Context dashboard',
         'label.dashboardNav': 'Magic Context',
@@ -2663,27 +2667,73 @@ window.__ModuleLoader__.load({
       ctx.inject(['configForms'], (settingsCtx) => {
         const scope = settingsCtx.configForms.get(CFG_NS)
         const Card = makeCard(scope, catalog)
+        /**
+         * The one page this plugin owns in Settings: a tab bar over the config form
+         * and the dashboard.
+         *
+         * They were two `settings.section` entries — same label, two gears apart in
+         * the nav — which reads as two plugins. The dashboard is not a second
+         * product: it reports on the very settings the other tab edits, so it gets
+         * a tab, not a seat.
+         */
+        const Section = (props) => {
+          const [tab, setTab] = useState('config')
+          const tabButton = (id) => el('button', {
+            type: 'button',
+            key: 'tab-' + id,
+            onClick: () => setTab(id),
+            'aria-selected': tab === id,
+            style: {
+              padding: '5px 12px',
+              border: '0',
+              borderBottom: tab === id
+                ? '2px solid var(--dsh-accent, #4a8cff)'
+                : '2px solid transparent',
+              background: 'transparent',
+              color: tab === id ? 'inherit' : 'var(--dsh-text-tertiary, #8a8f98)',
+              fontWeight: tab === id ? 600 : 400,
+              fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 1px)',
+              cursor: 'pointer',
+              font: 'inherit',
+            },
+          }, t(id === 'config' ? 'section.tab.config' : 'section.tab.dashboard'))
+          return el('div', {
+            'data-dsh-mc-section': '',
+            style: { display: 'flex', flexDirection: 'column', minHeight: 0, height: '100%' },
+          },
+            el('div', {
+              style: {
+                display: 'flex',
+                gap: 4,
+                borderBottom: '1px solid var(--dsh-border-subtle, rgba(128,128,128,.22))',
+                marginBottom: 10,
+                flex: '0 0 auto',
+              },
+            }, [tabButton('config'), tabButton('dashboard')]),
+            el('div', { style: { minHeight: 0, flex: '1 1 auto', display: 'flex', flexDirection: 'column' } },
+              tab === 'dashboard'
+                ? el(DashboardPage, { key: 'dashboard', t })
+                : el(Card, { key: 'config', ...props === undefined ? {} : props }),
+            ),
+          )
+        }
         settingsCtx.effect(() => settingsCtx.configForms.whileServed([CFG_NS], () => {
-          // Three seats, one card, and the FIRST one is the point:
+          // Two seats, one component each:
           //
-          //  * `settings.section` — the plugin's own page in Settings, listed by
-          //    label beside 常规 / 模型 / 子智能体. This is how a third-party
-          //    plugin exposes its own settings surface (`billion-context`
-          //    registers exactly this pair: `settings.section` with id/order/
-          //    label, plus `plugins.bundle.config` keyed by package name).
-          //  * `plugins.bundle.config` — the same form on the installed bundle's
+          //  * `settings.section` — the plugin's page in Settings, listed by label
+          //    beside 常规 / 模型 / 子智能体. It hosts BOTH tabs; the dashboard is
+          //    deliberately not a second entry.
+          //  * `plugins.bundle.config` — the config form on the installed bundle's
           //    own page (the host matches it by `openPkg.name`, so the key is the
-          //    package name).
-          //
-          // Neither seat is the built-in plugin list: that list renders
-          // `plugins.row.config`, whose semantics are a loader row's page.
+          //    package name). The dashboard stays out of that one: the Plugins page
+          //    is about configuring, not diagnosing.
           const offSection = ctx.slots.inject('settings.section', () => ctx.slots.register({
             name: 'settings.section',
             id: CFG_NS,
             order: 100,
             label: () => t('title'),
             locale: LOCALE_NS,
-          }, Card))
+          }, Section))
           const offBundle = ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
             name: 'plugins.bundle.config',
             key: PKG_NAME,
@@ -2697,41 +2747,19 @@ window.__ModuleLoader__.load({
         }), 'magic-context: settings card')
       })
 
-      // ---- The dashboard as a settings section ------------------------------
-      // The page itself is served by the Host half at `/mc-dashboard` (a route
-      // this plugin owns; see src/dsh/dashboard.ts). It is a `settings.section`
-      // rather than a sidebar row + main panel: the sidebar is for places the
-      // user works, and a read-only diagnostic page does not belong in that list
-      // beside Plugins / Schedule / SSH. Settings is where an operator already
-      // goes to look at this plugin, and the config form is one tab away.
-      //
-      // `slots.inject` runs the callback only after the settings shell declares
-      // the seat, so a shell without it leaves no tab instead of failing boot.
-      ctx.effect(() => {
-        const offSection = ctx.slots.inject('settings.section', () => ctx.slots.register({
-          name: 'settings.section',
-          id: 'magic-context.dashboard',
-          order: DASHBOARD_ORDER,
-          // Short on purpose: the settings nav is a narrow column, and the page's
-          // own header already carries the long title.
-          label: () => t('label.dashboardNav'),
-          locale: LOCALE_NS,
-        }, DashboardPage))
-        // The shell keeps its default glyph when nothing is registered here, so
-        // this is decoration, not structure — and its registration id must equal
-        // the section id or it silently never renders.
-        const offIcon = ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
-          name: 'settings.section.icon',
-          id: 'magic-context.dashboard',
-          order: DASHBOARD_ORDER,
-          label: () => t('label.dashboardNav'),
-          locale: LOCALE_NS,
-        }, DashboardPanelIcon))
-        return () => {
-          offSection()
-          offIcon()
-        }
-      }, 'magic-context: dashboard section')
+      // ---- The glyph for the one section this plugin owns --------------------
+      // The dashboard page itself lives INSIDE that section as a tab (see
+      // `Section` in the settings block); this only paints the nav glyph. The
+      // registration id must equal the section id (`CFG_NS`) or it silently never
+      // renders, and the shell falls back to its default gear when nothing is
+      // registered — so this is decoration, not structure.
+      ctx.effect(() => ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
+        name: 'settings.section.icon',
+        id: CFG_NS,
+        order: DASHBOARD_ORDER,
+        label: () => t('label.dashboardNav'),
+        locale: LOCALE_NS,
+      }, DashboardPanelIcon)), 'magic-context: settings glyph')
     }
 
 
