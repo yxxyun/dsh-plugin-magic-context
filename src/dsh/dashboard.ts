@@ -771,7 +771,7 @@ const PAGE = `<!doctype html>
   nav button[aria-current="page"] { color: var(--fg); border-color: var(--line); background: var(--panel); }
   nav button:hover { color: var(--fg); }
   main { padding: 18px 20px 60px; max-width: 1180px; }
-  section { display: none; }
+  section { display: none; overflow-x: auto; }
   section.active { display: block; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; margin-bottom: 18px; }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 11px 13px; }
@@ -781,7 +781,7 @@ const PAGE = `<!doctype html>
        margin: 22px 0 8px; font-weight: 600; }
   table { width: 100%; border-collapse: collapse; background: var(--panel);
           border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
   th { font-size: 11px; text-transform: uppercase; letter-spacing: .4px; color: var(--dim); font-weight: 600; }
   tr:last-child td { border-bottom: none; }
   td.num { font-variant-numeric: tabular-nums; text-align: right; }
@@ -882,7 +882,7 @@ tbody tr.group strong { font-weight: 600; }
     </p>
     <table>
       <thead><tr>
-        <th>距上一次请求</th><th class="num">未命中 tokens</th><th class="num">占比</th><th class="num">请求数</th>
+        <th>距上一次请求</th><th class="num">未命中 tokens</th><th class="num">占全部未命中</th><th class="num">区间 tokens 合计</th>
       </tr></thead>
       <tbody id="cache-buckets"></tbody>
     </table>
@@ -1015,10 +1015,14 @@ tbody tr.group strong { font-weight: 600; }
         + (typeof now.tokens === 'number' ? num(now.tokens) + ' / ' + kfmt(now.window) + ' tok · ' + ago(now.at) + ' 前' : 'provider 未上报窗口')
         + '</div></div>' +
       card('缓存命中', cacheValue, cacheHint) +
-      card('前缀', servedView.known === false ? '未知'
+      // "未知" read like a failure. known:false is the adapter saying the last
+      // request had no comparable baseline (first request after a restart, or a
+      // surface whose predecessor is gone) — a state, not an error.
+      card('前缀', servedView.known === false ? '未比较'
         : servedView.known === true ? (servedView.prefixIntact ? '完整' : '被改写')
           : '—',
-        servedView.known === true && servedView.at ? ago(servedView.at) + ' 前检查' : '') +
+        servedView.known === false ? '上次请求没有可比的基线'
+          : servedView.known === true && servedView.at ? ago(servedView.at) + ' 前检查' : '') +
       card('待落地回收', num(t.pendingDrops)))
 
     // The cache figure and the pending-drop count moved up to the "now" strip,
@@ -1026,7 +1030,6 @@ tbody tr.group strong { font-weight: 600; }
     // saying the same thing one line apart.
     write('ov-cards',
       card('压缩快照', num(t.compartments), '已落地 ' + num(t.landedCompartments)) +
-      card('待落地回收', num(t.pendingDrops)) +
       card('笔记', num(t.notes)) +
       card('项目', num(t.projects)) +
       card('记忆', num(t.memories), '生效 ' + num(t.activeMemories) + ' · 待验证 ' + num(t.unverifiedMemories)))
@@ -1173,20 +1176,23 @@ tbody tr.group strong { font-weight: 600; }
     var w = data.window24h || {}
     var reported = w.reported === true
     var served = data.served || {}
-    var last = data.hardRebuild || {}
+    // The card and the table must agree. data.hardRebuild comes from a 200-row
+    // scan, rebuilds from 600, so in a busy session the card said "—" above a
+    // table with rows in it. The table is the wider read; it wins.
     var rebuilds = data.hardRebuilds || []
     var passes = data.recentPasses || []
+    var last = rebuilds.length > 0 ? rebuilds[0] : (data.hardRebuild || {})
 
     var hit = reported && typeof w.hitRate === 'number' ? Math.round(w.hitRate * 100) + '%' : '—'
-    var servedText = served.known !== true ? '未知'
+    var servedText = served.known !== true ? '未比较'
       : served.prefixIntact === true ? '完整'
         : served.previousWasFirst === true ? '首次请求'
           : '被改写'
     write('cache-cards',
       card('24h 命中率', hit, reported ? num(w.requests) + ' 次请求' : 'provider 未上报缓存用量') +
       card('未命中 tokens', reported ? num(w.missTokens) : '—',
-        reported ? '整段 ' + num(w.totalMiss || 0) + ' · 部分 ' + num(w.partialMiss || 0) : '') +
-      card('前缀', servedText, served.known === true && served.at ? ago(served.at) + ' 前检查' : '') +
+        reported ? '整段 ' + num(w.totalMissRequests || 0) + ' 次 · 部分 ' + num(w.partialMissRequests || 0) + ' 次' : '') +
+      card('前缀', servedText, served.known === true && served.at ? ago(served.at) + ' 前检查' : '上次请求没有可比的基线') +
       card('最近硬重建', last.at ? ago(last.at) + ' 前' : '—',
         (last.reasons || (last.reason ? [last.reason] : [])).join(' + ') || ''))
 
