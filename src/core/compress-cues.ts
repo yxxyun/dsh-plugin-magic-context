@@ -420,7 +420,13 @@ export async function runCompressCuesTick(deps: CompressCuesDeps): Promise<Compr
       })
     .slice(0, deps.batchSize ?? DEFAULT_BATCH)
   if (due.length === 0) {
-    deps.journal?.info('dream-compress-cues', 'compress-cues: every cue is current', { pool: pool.length })
+    // NO journal line here. This used to write "every cue is current" once per call,
+    // and `buildCompressCuesHandler` calls this function once per project identity —
+    // measured 2026-12-13: ~210 identities per hourly run, so ~5 100 identical rows a
+    // day and 36 615 rows in total, 27.8% of the whole journal, every one of them
+    // saying nothing happened. The run is already traced twice without it: the tick
+    // runner writes `dream: compress-cues for <identity> → ok`, and the outcome's
+    // `pool`/`scanned` land in that row's data payload.
     return { ...base, pool: pool.length, handledIds: [] }
   }
 
