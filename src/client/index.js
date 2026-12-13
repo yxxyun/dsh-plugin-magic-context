@@ -439,6 +439,30 @@ window.__ModuleLoader__.load({
      * catalog (or no `remote.session` namespace) leaves the card on plain text
      * inputs. Shape: `{ status, groups: [{ id, models: [{ id, name }] }], error }`.
      */
+    /**
+     * Which callable reads the model directory, on THIS shell.
+     *
+     * DSH renamed the RPC: `remote.session.modelCatalog()` became
+     * `remote.models.catalog()` in 0.3 (`docs/upgrade-guide/v0.2.3-alpha.3/
+     * models-remote`). Reading only the old name is silent — the guard returns,
+     * the catalog never leaves `idle`, and the picker degrades to plain text
+     * with no explanation, which is exactly how this broke on 0.3.0-rc.1.
+     *
+     * @returns the bound callable, or undefined when the shell exposes neither.
+     */
+    function resolveModelCatalogCall(remote) {
+      if (remote === undefined || remote === null) return undefined
+      const models = remote.models
+      if (models !== undefined && models !== null && typeof models.catalog === 'function') {
+        return () => models.catalog()
+      }
+      const session = remote.session
+      if (session !== undefined && session !== null && typeof session.modelCatalog === 'function') {
+        return () => session.modelCatalog()
+      }
+      return undefined
+    }
+
     function createModelCatalog() {
       const listeners = new Set()
       let state = { status: 'idle', groups: [], error: null }
@@ -462,16 +486,28 @@ window.__ModuleLoader__.load({
       }
 
       const load = () => {
-        if (remoteCtx === undefined
-          || remoteCtx.remote === undefined
-          || remoteCtx.remote.session === undefined
-          || typeof remoteCtx.remote.session.modelCatalog !== 'function') {
+        const call = resolveModelCatalogCall(remoteCtx === undefined ? undefined : remoteCtx.remote)
+        if (call === undefined) {
+          // A silent return here is what made the picker turn into empty text
+          // boxes after a host upgrade: the card had nothing to show and no
+          // reason to show it. Record the state so the card can say it out loud.
+          if (state.status !== 'unsupported') set({ status: 'unsupported', groups: [], error: null })
           return Promise.resolve()
         }
         if (inflight !== undefined) return inflight
         if (state.status === 'ready') return Promise.resolve()
         set({ status: 'loading', groups: state.groups, error: null })
-        inflight = Promise.resolve(remoteCtx.remote.session.modelCatalog()).then(
+        let invoked
+        try {
+          invoked = call()
+        } catch (error) {
+          // A shell can expose the method and still refuse the call (no
+          // connection yet, RPC unmounted). Throwing here used to escape into
+          // `attach` and from there into `apply`; a failed read is a state.
+          set({ status: 'error', groups: [], error: error instanceof Error ? error.message : String(error) })
+          return Promise.resolve()
+        }
+        inflight = Promise.resolve(invoked).then(
           (response) => {
             if (response === null || typeof response !== 'object' || response.ok !== true) {
               const detail = response !== null && typeof response === 'object' && response.error !== undefined
@@ -533,21 +569,33 @@ window.__ModuleLoader__.load({
         /** Bind the client context that can reach `remote.session`. */
         attach(context) {
           remoteCtx = context
-          if (context.remote === undefined
-            || typeof context.remote.$on !== 'function'
-            || context.remote.session === undefined) {
-            return
-          }
-          context.effect(() => {
-            const disposers = [
-              context.remote.$on('llm/models-updated', () => refresh()),
-              context.on('connection/reset', () => refresh()),
-            ]
-            return () => {
-              for (const dispose of disposers) dispose()
+          // No `remote.session` requirement: 0.3 moved the catalog to
+          // `remote.models`, and requiring the old namespace here would skip the
+          // subscription (and the first load) on every current shell.
+          if (context === undefined || context.remote === undefined) return
+          try {
+            if (typeof context.remote.$on === 'function') {
+              context.effect(() => {
+                const disposers = [
+                  context.remote.$on('llm/models-updated', () => refresh()),
+                ]
+                if (typeof context.on === 'function') {
+                  disposers.push(context.on('connection/reset', () => refresh()))
+                }
+                return () => {
+                  for (const dispose of disposers) {
+                    if (typeof dispose === 'function') dispose()
+                  }
+                }
+              }, 'magic-context: model catalog')
             }
-          }, 'magic-context: model catalog')
-          load()
+            load()
+          } catch (error) {
+            // Subscribing is an optimisation, not a requirement: the first read
+            // still has to happen, and a shell that cannot subscribe must not
+            // lose the picker over it.
+            set({ status: 'error', groups: state.groups, error: error instanceof Error ? error.message : String(error) })
+          }
         },
         getSnapshot: () => state,
         ensureFresh,
@@ -793,12 +841,21 @@ window.__ModuleLoader__.load({
               el('span', { key: 'hint', style: { fontSize: 11, opacity: 0.6 } }, spec.hint),
             ])
           }
+          // The manual fallback stays, but it now says why it is a text box:
+          // an unexplained empty row next to "provider" reads as a broken form
+          // rather than as a directory that could not be read.
+          const why = catalogState.status === 'error'
+            ? '模型目录读取失败（' + (catalogState.error === null ? '未知原因' : catalogState.error) + '），可手填'
+            : catalogState.status === 'unsupported'
+              ? '当前宿主没有模型目录接口，可手填'
+              : '正在读取模型目录…'
+          const hint = spec.hint === undefined || spec.hint === '' ? why : spec.hint + ' · ' + why
           if (usePrimitives && SettingsValueField !== undefined) {
             return el(SettingsValueField, {
               key: id,
               id,
               label: spec.label,
-              hint: spec.hint,
+              hint,
               numeric: false,
               text: state.text,
               overridden: state.overridden,
@@ -822,7 +879,7 @@ window.__ModuleLoader__.load({
               disabled: !shell.writable,
               onChange: (event) => stageRoute(spec, event.target.value),
             }),
-            el('span', { key: 'hint', style: { display: 'block', fontSize: 11, opacity: 0.6 } }, spec.hint),
+            el('span', { key: 'hint', style: { display: 'block', fontSize: 11, opacity: 0.6 } }, hint),
           ])
         }
 
@@ -2657,13 +2714,11 @@ window.__ModuleLoader__.load({
         }
       }, 'magic-context: telemetry badge')
 
-      // The model catalog is optional: without `remote.session` (or its
-      // `modelCatalog` RPC) the card stays on plain text for the verify pin.
-      const catalog = createModelCatalog()
-      ctx.inject(['remote', 'remote.session'], (remoteCtx) => {
-        catalog.attach(remoteCtx)
-      })
 
+      // Declared before the seats that close over it: `makeCard(scope, catalog)`
+      // reads it at construction time, so a later `const` would be a TDZ throw
+      // that takes the whole settings page down.
+      const catalog = createModelCatalog()
       ctx.inject(['configForms'], (settingsCtx) => {
         const scope = settingsCtx.configForms.get(CFG_NS)
         const Card = makeCard(scope, catalog)
@@ -2746,6 +2801,23 @@ window.__ModuleLoader__.load({
           }
         }), 'magic-context: settings card')
       })
+      // The model catalog is optional and must never be able to unregister the
+      // page: it is wired LAST and every step is guarded. It used to run before
+      // the settings seats, so a throw here (a moved RPC, a shell without the
+      // namespace) took the whole section with it while the pill — registered
+      // earlier — survived. That is what "no Magic Context in Settings, pill
+      // still there" looked like.
+      try {
+        ctx.inject(['remote'], (remoteCtx) => {
+          try {
+            catalog.attach(remoteCtx)
+          } catch (error) {
+            console.warn('[magic-context] model catalog attach failed', error)
+          }
+        })
+      } catch (error) {
+        console.warn('[magic-context] model catalog unavailable', error)
+      }
 
       // ---- The glyph for the one section this plugin owns --------------------
       // The dashboard page itself lives INSIDE that section as a tab (see
@@ -2775,6 +2847,10 @@ window.__ModuleLoader__.load({
       apply,
       __diagnostics: {
         recordOf, recordsOf, recordCounts, noiseLine, dictionaryKeys, dictionaryTranslator, dictionaries: DICTIONARIES,
+        // Which RPC path reads the model directory. Pinned because the name
+        // moved between host versions and reading only one is silent: the
+        // picker turns into plain text boxes with no error (0.3.0-rc.1).
+        resolveModelCatalogCall,
         // The category table the panel renders from. Exposed so node-side checks
         // use THIS table instead of a hand-copied mirror — the mirror had
         // already drifted (`maintain` was missing) and the records-check script

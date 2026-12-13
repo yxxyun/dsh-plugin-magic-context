@@ -54,6 +54,7 @@ const api = factory((name) => {
       subscribe: (listener: () => void) => () => void
       load: () => Promise<void>
     }
+    resolveModelCatalogCall: (remote: unknown) => (() => Promise<unknown>) | undefined
     routePairOps: (
       providerText: string,
       modelText: string,
@@ -63,7 +64,28 @@ const api = factory((name) => {
   }
 }
 
-const { compactTok, fmtInt, spanOf, trimSummary, countRecentErrors, errorRecentMs } = api.__diagnostics
+const { compactTok, fmtInt, spanOf, trimSummary, countRecentErrors, errorRecentMs, resolveModelCatalogCall } = api.__diagnostics
+
+describe('resolveModelCatalogCall — the catalog RPC moved between host versions', () => {
+  it('prefers the 0.3 namespace and falls back to the pre-0.3 one', async () => {
+    // 0.3 renamed `session.modelCatalog` to `models.catalog`; a client that only
+    // knows the old name stays silent (the guard returns, nothing loads) and the
+    // route picker turns into empty text boxes. Both paths must resolve.
+    const modern = resolveModelCatalogCall({ models: { catalog: async () => 'new' } })
+    expect(modern).toBeTypeOf('function')
+    expect(await modern?.()).toBe('new')
+
+    const legacy = resolveModelCatalogCall({ session: { modelCatalog: async () => 'old' } })
+    expect(legacy).toBeTypeOf('function')
+    expect(await legacy?.()).toBe('old')
+  })
+
+  it('reports nothing when the shell exposes neither', () => {
+    expect(resolveModelCatalogCall(undefined)).toBeUndefined()
+    expect(resolveModelCatalogCall({})).toBeUndefined()
+    expect(resolveModelCatalogCall({ models: {}, session: {} })).toBeUndefined()
+  })
+})
 
 describe('compactTok — the one token-scale formatter', () => {
   it('keeps small counts bare, k-scale with one decimal, M-scale likewise', () => {

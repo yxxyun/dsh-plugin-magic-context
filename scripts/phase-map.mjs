@@ -29,6 +29,10 @@ const PHASE_BASE = [
   'tests/memory-pool-digest.spec.ts',
   'tests/baseline-two-anchors.spec.ts',
   'tests/client-pure.spec.ts',
+  // The registration invariant: an optional capability (the model catalog)
+  // may fail, but it may never unregister the settings page. The failure it
+  // pins is an ABSENCE — no error anywhere, just a missing nav entry.
+  'tests/client-registration.spec.ts',
   // The tool loop: the transport that lets a dream task read a file before it
   // decides. Pins the wire shape (assistant tool-call + tool result), the step
   // ceiling, and that a silent tool gap becomes an error result rather than a
