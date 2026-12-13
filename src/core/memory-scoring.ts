@@ -3,7 +3,7 @@
  * dsh-magic-context `memory.js` and reshaped to this adapter's contracts.
  *
  *   S = clamp(0, 100, I · (1 + α·ln(1 + k)) · exp(−(ln2/τ_eff)·Δt))
- *   τ_eff = τ / (1 + β·k)
+ *   τ_eff = τ · (1 + β·k)
  *
  * I is the shared store's importance (1–100). Hits k SLOW the decay and boost
  * the score (LRU-style: used memories do not rot); τ is the category
@@ -85,7 +85,8 @@ export function scoreMemory(memory: ScoredMemoryInput, config: MemoryScoringConf
   const halfLifeDays = halfLifeFor(config, memory.category)
   let decay = 1
   if (halfLifeDays !== null && memory.lastHitAt !== undefined) {
-    const tauEff = halfLifeDays / (1 + config.beta * hits)
+    // Hits SLOW decay by lengthening the effective half-life: τ_eff = τ · (1 + β·k).
+    const tauEff = halfLifeDays * (1 + config.beta * hits)
     const dtDays = Math.max(0, (now - memory.lastHitAt) / 86_400_000)
     decay = Math.exp(-(Math.LN2 / tauEff) * dtDays)
   }

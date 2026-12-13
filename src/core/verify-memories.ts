@@ -31,6 +31,7 @@
  * so a confused model cannot touch state it was never shown.
  */
 
+import { isAbsolute, relative, resolve } from 'node:path'
 import type { Journal } from './journal.ts'
 import { LlmDeadlineError, withDeadline } from './llm-deadline.ts'
 import { runToolLoop, userMessage, type ToolLoopLlm, type ToolLoopOutcome, type ToolLoopTools } from './tool-loop.ts'
@@ -361,16 +362,18 @@ interface Verdict {
  * nothing is dropped, and a genuinely malformed object still fails.
  */
 export function repairBadJsonEscapes(text: string): string {
-  const valid = '"\\/bfnrtu'
+  const valid = '"\\/bfnrt'
   let out = ''
   let inString = false
   let escaped = false
-  for (const char of text) {
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i] as string
     if (inString) {
       if (escaped) {
-        // The character after a backslash: if it cannot start an escape, the
-        // backslash was literal text the model meant to keep.
-        if (!valid.includes(char)) out += '\\'
+        // `\u` is only valid in JSON when followed by 4 hex digits; otherwise
+        // (e.g. Windows path `C:\users\...`) it is literal text and must be doubled.
+        const validUnicode = char === 'u' && /^[0-9a-fA-F]{4}/.test(text.slice(i + 1, i + 5))
+        if (!valid.includes(char) && !validUnicode) out += '\\'
         out += char
         escaped = false
         continue
@@ -388,6 +391,30 @@ export function repairBadJsonEscapes(text: string): string {
     out += char
   }
   return out
+}
+
+/**
+ * Normalize verification file paths to repo-relative POSIX paths (matching
+ * upstream `normalizeVerificationFiles`). Converts backslashes to `/`,
+ * relativizes absolute paths inside `projectRoot`, and drops absolute paths
+ * outside `projectRoot` so `verify-gate`'s POSIX relative git lookups work.
+ */
+function normalizeVerdictFiles(files: readonly string[], projectRoot?: string): string[] {
+  const out: string[] = []
+  const resolvedRoot = projectRoot === undefined || projectRoot.length === 0 ? undefined : resolve(projectRoot)
+  for (const raw of files) {
+    const trimmed = raw.trim()
+    if (trimmed.length === 0) continue
+    if (isAbsolute(trimmed) || /^[a-zA-Z]:[\\/]/.test(trimmed)) {
+      if (resolvedRoot === undefined) continue
+      const rel = relative(resolvedRoot, resolve(trimmed))
+      if (rel.length === 0 || rel.startsWith('..') || isAbsolute(rel)) continue
+      out.push(rel.replace(/\\/g, '/'))
+    } else {
+      out.push(trimmed.replace(/\\/g, '/').replace(/^\.\//, ''))
+    }
+  }
+  return [...new Set(out)]
 }
 
 /**
@@ -1040,13 +1067,16 @@ export async function runVerifyTick(deps: VerifyDeps): Promise<VerifyOutcome> {
       // and the memory is re-verified forever without ever being corrected.
       // Upstream requires it for exactly this reason (verify-prompt.ts:51).
       if (verdict.files !== undefined) {
-        writer.recordMemoryMapping({
-          identity,
-          memoryId: row.id,
-          files: verdict.files,
-          now,
-          origin: 'host',
-        })
+        const normalizedFiles = normalizeVerdictFiles(verdict.files, deps.projectRoot)
+        if (normalizedFiles.length > 0) {
+          writer.recordMemoryMapping({
+            identity,
+            memoryId: row.id,
+            files: normalizedFiles,
+            now,
+            origin: 'host',
+          })
+        }
       }
     } else if (verdict.verdict === 'stale' && verdict.content !== undefined) {
       const result = writer.updateMemory({ identity, id: row.id, content: verdict.content })
@@ -1098,6 +1128,12 @@ export async function runVerifyTick(deps: VerifyDeps): Promise<VerifyOutcome> {
     }
   }
   const verified = verifiedIds.length > 0 ? writer.markVerified(identity, verifiedIds, now) : 0
+  // Stamp `memory_verifications.verified_at` alongside `memories.verified_at`
+  // (upstream `recordMemoryVerifications`): previously `recordMemoryVerification`
+  // had zero callers and all 5,305 rows stayed at `verified_at = 0`.
+  for (const memoryId of verifiedIds) {
+    writer.recordMemoryVerification?.({ identity, memoryId, now })
+  }
   // Ids the model was given and said nothing about.
   //
   // Upstream requires one verdict per input id (verify-prompt.ts:50); a model that

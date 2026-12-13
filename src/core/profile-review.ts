@@ -474,7 +474,16 @@ export async function runProfileReview(deps: ProfileReviewDeps): Promise<Profile
     return { ...empty, expired, reason: 'too-few-sessions', attempted: true }
   }
 
-  const prompt = PROFILE_REVIEW_INSTRUCTION + '\n\nCandidate observations:\n'
+  const existing = writer.listActiveProfiles().map(row => row.content)
+  // Upstream `review-user-memories.ts`: show existing stable profile rows so
+  // the reviewer avoids promoting semantic duplicates.
+  const existingSection = existing.length === 0
+    ? ''
+    : '\n\nCurrent stable user memories (do NOT promote duplicates of these; reject candidates already covered):\n'
+      + existing.map((line, i) => `${String(i + 1)}. ${line}`).join('\n')
+  const prompt = PROFILE_REVIEW_INSTRUCTION
+    + existingSection
+    + '\n\nCandidate observations:\n'
     + candidates.map(row => renderCandidate(row, now)).join('\n')
   const call = await collectText(deps.llm, deps.route, deps.sessionId, prompt, deps.reviewTimeoutMs ?? PROFILE_REVIEW_TIMEOUT_MS)
   if (!call.ok) {
@@ -497,7 +506,6 @@ export async function runProfileReview(deps: ProfileReviewDeps): Promise<Profile
     return { ...empty, expired, reason: 'invalid-output' }
   }
 
-  const existing = writer.listActiveProfiles().map(row => row.content)
   const plan = planProfileReview({ candidates, existing, verdict })
   const provenance = JSON.stringify({
     sessions: [...new Set(candidates.map(row => row.sessionId))],
@@ -545,10 +553,13 @@ export async function runProfileReview(deps: ProfileReviewDeps): Promise<Profile
       landed.push(...promotion.consume)
     }
   }
-  // Rejections are consumption by definition — the model said these never
-  // become profile rows — so they are dropped whether or not anything promoted.
+  // Rejections AND duplicate-matched candidates (consumed by `planProfileReview`
+  // because an existing profile row already covers them) are deleted — while
+  // single-session `heldBack` promotions stay untouched for future corroboration.
   const rejected = verdict.reject.filter(id => candidates.some(row => row.id === id))
-  const toDelete = [...new Set([...landed, ...rejected])]
+  const plannedPromotionConsume = new Set(plan.promotions.flatMap(promotion => promotion.consume))
+  const duplicateConsumed = plan.consumed.filter(id => !plannedPromotionConsume.has(id))
+  const toDelete = [...new Set([...landed, ...rejected, ...duplicateConsumed])]
   const consumed = toDelete.length === 0 ? 0 : writer.deleteCandidates(toDelete)
 
   // Advance the cursor past the last row this pass judged. A "keep" is not

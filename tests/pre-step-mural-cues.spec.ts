@@ -95,4 +95,20 @@ describe('muralCuesFor', () => {
     // A tick with nothing to render must not open a query.
     expect(called).toBe(0)
   })
+
+  it('uses overflowRows instead of duplicating already-injected rows when overflowRows is provided', () => {
+    const state = new Map([
+      [1, { cue: 'already-in-m0', hash: sha('content 1') }],
+      [2, { cue: 'overflow-fact', hash: sha('content 2') }],
+    ])
+    expect(muralCuesFor(writerOf(state), ID, {
+      rows: [{ id: 1, content: 'content 1' }],
+      overflowRows: [{ id: 2, content: 'content 2' }],
+    })).toEqual({ muralCues: ['#2: overflow-fact'] })
+    // Empty overflowRows means everything fit in <project-memory> -> no mural.
+    expect(muralCuesFor(writerOf(state), ID, {
+      rows: [{ id: 1, content: 'content 1' }],
+      overflowRows: [],
+    })).toEqual({})
+  })
 })

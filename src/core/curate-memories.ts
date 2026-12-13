@@ -31,6 +31,7 @@
  *    in the loop. Nothing here writes SQL directly.
  */
 
+import { repairBadJsonEscapes } from './verify-memories.ts'
 import type { Journal } from './journal.ts'
 import { LlmDeadlineError, withDeadline } from './llm-deadline.ts'
 import { memoryContentHash, type MemoryRecord, type MemoryWriter } from './memory-write.ts'
@@ -197,8 +198,8 @@ export function selectCurateCategoryTurn(
   }
   return undefined
 }
-const CURATE_MAX_TOKENS = 8192
-const CURATE_TIMEOUT_MS = 120_000
+const CURATE_MAX_TOKENS = 32_000
+const CURATE_TIMEOUT_MS = 240_000
 /** Rows pulled from the vector table per run. Comparing every pair is O(n²), so
  *  the window is bounded before that cost is paid. */
 const VECTOR_WINDOW = 400
@@ -272,6 +273,8 @@ export function selectCandidatePairs(
   maxPairs: number,
   /** Rows the gate has refused too often to keep offering (upstream: three times). */
   leaveAlone?: ReadonlySet<number>,
+  /** When true, cap per category instead of globally so category rotation cannot starve. */
+  perCategory = false,
 ): CandidatePair[] {
   const byCategory = new Map<string, CurateVectorRow[]>()
   for (const row of rows) {
@@ -304,14 +307,16 @@ export function selectCandidatePairs(
       || (left.a.id - right.a.id)
       || (left.b.id - right.b.id))
     const used = new Set<number>()
+    let bucketAdded = 0
     for (const pair of scored) {
       if (used.has(pair.a.id) || used.has(pair.b.id)) continue
       used.add(pair.a.id)
       used.add(pair.b.id)
       pairs.push(pair)
-      if (pairs.length >= maxPairs) break
+      bucketAdded += 1
+      if (perCategory ? bucketAdded >= maxPairs : pairs.length >= maxPairs) break
     }
-    if (pairs.length >= maxPairs) break
+    if (!perCategory && pairs.length >= maxPairs) break
   }
   return pairs
 }
@@ -332,7 +337,7 @@ export function parseDecisions(text: string): RawDecision[] {
   const slice = text.slice(start, end + 1)
   let parsed: unknown
   try {
-    parsed = JSON.parse(slice)
+    parsed = JSON.parse(repairBadJsonEscapes(slice))
   } catch {
     const arrayStart = slice.indexOf('[')
     if (arrayStart < 0) return []
@@ -358,7 +363,7 @@ export function parseDecisions(text: string): RawDecision[] {
         depth -= 1
         if (depth === 0 && objectStart >= 0) {
           try {
-            salvaged.push(JSON.parse(inner.slice(objectStart, i + 1)))
+            salvaged.push(JSON.parse(repairBadJsonEscapes(inner.slice(objectStart, i + 1))))
           } catch {
             /* drop an incomplete tail */
           }
@@ -495,7 +500,12 @@ export async function runCurateTick(deps: CurateDeps): Promise<CurateOutcome> {
   }
 
   const floor = deps.similarityFloor ?? DEFAULT_FLOOR
-  const pairs = selectCandidatePairs(rows, floor, deps.maxPairs ?? DEFAULT_MAX_PAIRS, deps.leaveAlone)
+  const maxPairs = deps.maxPairs ?? DEFAULT_MAX_PAIRS
+  // Collect candidates across ALL categories before rotating, then apply
+  // `maxPairs` to the selected category's turn — breaking globally at `maxPairs`
+  // before `selectCurateCategoryTurn` starved every category after the first
+  // whenever the first category had >= maxPairs pairs.
+  const pairs = selectCandidatePairs(rows, floor, maxPairs, deps.leaveAlone, true)
   if (pairs.length === 0) {
     deps.journal.info('dream-curate', 'curate: no pair is similar enough', {
       pool: rows.length,
@@ -510,7 +520,7 @@ export async function runCurateTick(deps: CurateDeps): Promise<CurateOutcome> {
   const turn = selectCurateCategoryTurn(pairs, deps.categoryCursor ?? 0)
   if (turn === undefined) return stop('no-candidates', { pool: rows.length, candidates: pairs.length })
   deps.onCategoryTurn?.(turn.category, turn.nextCursor)
-  const scopedPairs = turn.pairs
+  const scopedPairs = turn.pairs.slice(0, maxPairs)
 
   // Remembered skips: a pair the model already declined is not re-asked. Keyed
   // by content hash, so editing either side re-opens it.

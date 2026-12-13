@@ -510,6 +510,23 @@ describe('historian span edges are tool-pairing safe', () => {
     ]
     expect(selectHistorianRange({ nodes, covered: new Set(), protectedNodes: 0, minNodes: 1 })).toBeUndefined()
   })
+
+  it('skips a [compacted §C<n>§] placeholder that sits right after a leading tool-call-only pair', () => {
+    seq = 0
+    const nodes = [
+      node('system'),
+      node('assistant', { text: '', hasText: false, hasToolCalls: true }),
+      node('tool'),
+      { ...node('user', { text: '[compacted §C110§]', isPlaceholder: true }), seq: 75427 },
+      { ...node('user', { text: 'real user turn' }), seq: 73608 },
+      { ...node('assistant', { text: 'real assistant reply' }), seq: 73610 },
+    ]
+    const range = selectHistorianRange({ nodes, covered: new Set(), protectedNodes: 0, minNodes: 1 })
+    expect(range).toBeDefined()
+    expect(range!.nodes[0]!.seq).toBe(73608)
+    expect(range!.nodes.at(-1)!.seq).toBe(73610)
+    expect(range!.nodes[0]!.seq).toBeLessThanOrEqual(range!.nodes.at(-1)!.seq)
+  })
 })
 
 describe('historian terminal events (runHistorian, real stores)', () => {

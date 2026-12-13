@@ -104,7 +104,7 @@ export interface MemoryLane {
       readonly limit: number
       readonly from?: number
       readonly to?: number
-    }) => readonly GitCommitHit[])
+    }) => Promise<readonly GitCommitHit[]> | readonly GitCommitHit[])
     | undefined
   /**
    * Index a project's git history. Returns undefined when the corpus is
@@ -124,7 +124,7 @@ export interface MemoryLane {
       readonly projectPath: string
       readonly query: string
       readonly limit: number
-    }) => readonly import('../core/primer-search.ts').PrimerHit[])
+    }) => Promise<readonly import('../core/primer-search.ts').PrimerHit[]> | readonly import('../core/primer-search.ts').PrimerHit[])
     | undefined
   /**
    * Record one observed user question as primer evidence.
@@ -561,6 +561,11 @@ export function openMemoryLane(
       if (space === undefined) return []
       // FTS-only: no embedding request, so no model load on the turn path. The
       // stored-vector lane stays available to ctx_search, where the agent asked.
+      // Exclude memories already injected in `<project-memory>` for this session
+      // (matching upstream `auto-search-runner.ts:79-81`) so hints never suggest
+      // facts the model already sees.
+      const sessionId = (session as { id?: string }).id
+      const visible = sessionId === undefined ? undefined : visibleMemoryIdsBySession.get(sessionId)
       const outcome = await memorySearch.search({
         query,
         limit,
@@ -572,6 +577,7 @@ export function openMemoryLane(
         },
         queryEmbedding: null,
         queryModelId: null,
+        ...visible === undefined || visible.size === 0 ? {} : { visibleMemoryIds: visible },
       })
       if (!outcome.ok) return []
       // S(t) sidecar: this lane searches on every real user turn (711
@@ -673,13 +679,13 @@ export function openMemoryLane(
 
   const searchCommits = memoryWriter === undefined
     ? undefined
-    : (input: {
+    : async (input: {
       readonly projectPath: string
       readonly query: string
       readonly limit: number
       readonly from?: number
       readonly to?: number
-    }): readonly GitCommitHit[] => {
+    }): Promise<readonly GitCommitHit[]> => {
       const db = commitDb()
       if (db === undefined) return []
       // The vector lane is best-effort: a query without an embedding still gets
@@ -688,7 +694,7 @@ export function openMemoryLane(
       let queryEmbedding: Float32Array | null = null
       try {
         if (embedder !== undefined) {
-          const [vector] = embedder.embed([input.query]) as unknown as [Float32Array | undefined]
+          const [vector] = await embedder.embed([input.query])
           queryEmbedding = vector ?? null
         }
       } catch {
@@ -736,17 +742,17 @@ export function openMemoryLane(
 
   const searchPrimers = memoryWriter === undefined
     ? undefined
-    : (input: {
+    : async (input: {
       readonly projectPath: string
       readonly query: string
       readonly limit: number
-    }): readonly import('../core/primer-search.ts').PrimerHit[] => {
+    }): Promise<readonly import('../core/primer-search.ts').PrimerHit[]> => {
       const db = commitDb()
       if (db === undefined) return []
       let queryEmbedding: Float32Array | null = null
       try {
         if (embedder !== undefined) {
-          const [vector] = embedder.embed([input.query]) as unknown as [Float32Array | undefined]
+          const [vector] = await embedder.embed([input.query])
           queryEmbedding = vector ?? null
         }
       } catch {

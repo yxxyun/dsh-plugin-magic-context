@@ -28,6 +28,7 @@ import {
   CANONICAL_DREAM_TASKS,
   DEFAULT_DREAM_SCHEDULES,
   DREAM_TASK_CAPABILITIES,
+  isGlobalDreamTask,
   leaseKeyFor,
   type DreamTaskName,
 } from './dream-registry.ts'
@@ -325,6 +326,12 @@ export async function runDueDreamTasks(
         .filter(schedule => schedule.enabled !== false)
         .filter(schedule => options.force?.task === undefined || schedule.task === options.force.task)
   const outcomes: DreamRunOutcome[] = []
+  // Global tasks (`backfill-vectors`, `evaluate-smart-notes`, `review-user-memories`,
+  // `prune-journal`, `retrospective`) operate across the whole store rather than
+  // per-project. Deduplicate them within a scheduled tick so 15 seeded projects do
+  // not fan out into 15 identical runs per cron trigger: the first due row runs,
+  // and sibling rows for the same global task advance their `nextDueAt` silently.
+  const ranGlobalThisTick = new Set<DreamTaskName>()
 
   for (const schedule of due) {
     const task = schedule.task as DreamTaskName
@@ -334,6 +341,25 @@ export async function runDueDreamTasks(
       // the loop. Leave it alone; the next upsert replaces it if the code returns.
       log(`dream: skipping unknown task ${task}`, { projectPath })
       continue
+    }
+    if (options.force === undefined && isGlobalDreamTask(task)) {
+      if (ranGlobalThisTick.has(task)) {
+        const settledAt = now()
+        const nextDueAt = computeNextDue({
+          cron: schedule.cron,
+          now: settledAt,
+          ...schedule.nextDueAt === undefined ? {} : { consumedScheduledAt: schedule.nextDueAt },
+          status: 'ok',
+          consecutiveFailures: 0,
+        })
+        deps.stores.upsertDreamSchedule({
+          ...schedule,
+          ...nextDueAt === null ? {} : { nextDueAt },
+          updatedAt: settledAt,
+        })
+        continue
+      }
+      ranGlobalThisTick.add(task)
     }
 
     const handler = deps.handlers[task]

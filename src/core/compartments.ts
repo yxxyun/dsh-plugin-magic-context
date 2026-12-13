@@ -107,7 +107,7 @@ export function compactedPlaceholder(compartmentId: number): string {
  */
 export { estimateTokens } from './token-estimate.ts'
 import { estimateTokens as estimateTokensImpl } from './token-estimate.ts'
-import { tier } from './decay-curve.ts'
+import { computeBudgetPressure, renderedTier, tier } from './decay-curve.ts'
 /**
  * Pick the detail tier for one compartment from its importance and its
  * POSITIONAL age (0 = newest), never its wall-clock age.
@@ -515,24 +515,43 @@ export function renderBaseline(input: {
     // mattered. Decay within m[0] still ages correctly: the block is frozen at
     // a HARD fold, and the rows ahead of it stay put.
     const newest = ordered.length - 1
-    const rendered: string[] = []
-    let used = 0
-    for (const [index, compartment] of ordered.entries()) {
+    // Upstream `decay-render.ts`: compute budget pressure across the baseline
+    // set, honor Tier 5 archiving, and when still over budget demote/drop
+    // OLDEST compartments first so the newest history always survives.
+    const tiersOrder: readonly CompartmentTier[] = ['p1', 'p2', 'p3', 'p4']
+    const pressure = computeBudgetPressure(
+      ordered.map((c, index) => ({ index: newest - index + 1, importance: c.importance })),
+      input.budgetTokens,
+    )
+    const entries = ordered.map((compartment, index) => {
       const age = newest - index
-      const full = renderCompartment(compartment, age)
-      const fullCost = estimateTokensImpl(full)
-      if (used + fullCost <= input.budgetTokens) {
-        rendered.push(full)
-        used += fullCost
-        continue
+      const band = renderedTier(age + 1, compartment.importance, pressure)
+      if (band >= 5) {
+        return { compartment, age, tierIndex: null as number | null, text: '', cost: 0 }
       }
-      const compressed = renderCompartment(compartment, age, 'p4')
-      const compressedCost = estimateTokensImpl(compressed)
-      if (used + compressedCost <= input.budgetTokens) {
-        rendered.push(compressed)
-        used += compressedCost
+      const tierIndex = Math.min(tiersOrder.length - 1, Math.max(0, band - 1))
+      const text = renderCompartment(compartment, age, tiersOrder[tierIndex])
+      return { compartment, age, tierIndex: tierIndex as number | null, text, cost: estimateTokensImpl(text) }
+    })
+    let used = entries.reduce((sum, entry) => sum + entry.cost, 0)
+    // Demote oldest-first: p1 -> p2 -> p3 -> p4 -> archived (null) until within budget.
+    for (let i = 0; i < entries.length && used > input.budgetTokens; i += 1) {
+      const entry = entries[i]!
+      while (entry.tierIndex !== null && used > input.budgetTokens) {
+        used -= entry.cost
+        if (entry.tierIndex < tiersOrder.length - 1) {
+          entry.tierIndex += 1
+          entry.text = renderCompartment(entry.compartment, entry.age, tiersOrder[entry.tierIndex])
+          entry.cost = estimateTokensImpl(entry.text)
+          used += entry.cost
+        } else {
+          entry.tierIndex = null
+          entry.text = ''
+          entry.cost = 0
+        }
       }
     }
+    const rendered = entries.filter(entry => entry.tierIndex !== null).map(entry => entry.text)
     if (rendered.length > 0) sections.push(['<compartment-baseline>', ...rendered, '</compartment-baseline>'].join('\n'))
   }
   // Upstream m[0] order (`renderM0`, inject-compartments.ts:2408-2442):
@@ -1172,11 +1191,20 @@ export function parseHistorianEnvelope(text: string): CompartmentDraft {
   const sideText = first.inner.length === 0 ? text : text.split(first.inner).join('\n')
   const factsBlock = scanTagBlocks(sideText, 'facts')[0]
   const facts: Array<{ category: string; content: string }> = []
+  const isStrayMarkupLine = (line: string): boolean => {
+    const trimmed = line.trim()
+    if (/^<\/?[A-Za-z_][\w-]*\s*\/?>?$/.test(trimmed)) return true
+    const bare = trimmed.replace(/[<>/\s]/g, '')
+    return (FACT_CATEGORIES as readonly string[]).includes(bare)
+  }
   const pushFacts = (category: string, raw: string): void => {
     // No blanket tag stripping here: a fact line may QUOTE a tag
     // (`Real fact mentioning </compartment> as text.`, golden case 5) and
-    // stripping would silently eat the quote.
-    for (const line of linesOf(raw)) facts.push({ category, content: line })
+    // stripping would silently eat the quote. Drop only bare markup/category
+    // lines (e.g. a stray `</CONFIG_VALUES>` leaking inside `<ARCHITECTURE>`).
+    for (const line of linesOf(raw)) {
+      if (!isStrayMarkupLine(line)) facts.push({ category, content: line })
+    }
   }
   if (factsBlock !== undefined) {
     for (const name of FACT_CATEGORIES) {

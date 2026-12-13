@@ -6,7 +6,7 @@
 import { overheadFor } from '../core/token-estimate.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { effectiveForceThreshold } from '../core/escalation-bands.ts'
-import { decidePass, pressurePercent, pressureWindowTokens } from '../core/policy.ts'
+import { decidePass, pressurePercent, pressureWindowTokens, withTokenThreshold } from '../core/policy.ts'
 import type { PressurePolicy } from '../core/policy.ts'
 import type { AdapterStores } from '../core/stores.ts'
 import { enumerateSurfaceToolResults, requestContextOf } from './seams.ts'
@@ -54,8 +54,9 @@ export function registerCtxStatusCommand(ctx: Context, deps: StatusDeps): void {
       // The same denominator the pass decision uses, so the reported percent
       // and the decision printed below it can never disagree.
       const pressureWindow = pressureWindowTokens(contextWindow, policy)
+      const effectivePolicy = withTokenThreshold(policy, pressureWindow)
       const pressure = pressurePercent(latest, pressureWindow)
-      const decision = decidePass({ latest, pressure, now: Date.now(), policy })
+      const decision = decidePass({ latest, pressure, now: Date.now(), policy: effectivePolicy })
       const nodes = enumerateSurfaceToolResults(invocation.agent.session as never, callId =>
         deps.stores.getTag(sessionId, { kind: 'tool-result', callId }))
       const tagged = nodes.filter(node => node.tagNumber !== undefined)

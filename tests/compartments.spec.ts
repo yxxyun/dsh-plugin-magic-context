@@ -146,16 +146,49 @@ describe('baseline rendering', () => {
     expect(block).toContain('FRESH')
   })
 
-  it('compresses older baseline compartments to p4 when the budget is tight', () => {
+  it('demotes oldest baseline compartments step-by-step and preserves newest when budget is tight', () => {
     const block = renderBaseline({
       now: 1000,
-      baseline: [compartment({ compartmentId: 1, tiers: { p1: 'A'.repeat(400), p2: 'b', p3: 'c', p4: 'p4-only' } })],
+      baseline: [
+        compartment({ compartmentId: 1, createdAt: 100, tiers: { p1: 'A'.repeat(400), p2: 'B'.repeat(300), p3: 'C'.repeat(200), p4: 'p4-only' } }),
+      ],
       delta: [],
       memories: [],
       budgetTokens: 40,
     })
     expect(block).toContain('p4-only')
     expect(block).not.toContain('A'.repeat(400))
+
+    // Multi-compartment: newest compartment must survive while oldest gets demoted/dropped.
+    const multi = renderBaseline({
+      now: 2000,
+      baseline: [
+        compartment({ compartmentId: 1, createdAt: 100, tiers: { p1: 'OLD1 '.repeat(120), p2: 'OLD2 '.repeat(80), p3: 'OLD3 '.repeat(50), p4: 'old-gist' } }),
+        compartment({ compartmentId: 2, createdAt: 200, tiers: { p1: 'NEWEST_BODY', p2: 'new-p2', p3: 'new-p3', p4: 'new-p4' } }),
+      ],
+      delta: [],
+      memories: [],
+      budgetTokens: 30,
+    })
+    expect(multi).toContain('NEWEST_BODY')
+    expect(multi).not.toContain('OLD1')
+  })
+
+  it('drops stray closing category tags inside <facts> while preserving quoted tags in prose', () => {
+    const draft = parseHistorianOutput([
+      '<output><compartments><compartment importance="60">',
+      '<p1>p1</p1><p2>p2</p2><p3>p3</p3><p4>p4</p4>',
+      '</compartment></compartments>',
+      '<facts>',
+      '<ARCHITECTURE>',
+      'Real fact mentioning </compartment> as text.',
+      '</CONFIG_VALUES>',
+      '</ARCHITECTURE>',
+      '</facts></output>',
+    ].join('\n'))
+    expect(draft.facts).toEqual([
+      { category: 'ARCHITECTURE', content: 'Real fact mentioning </compartment> as text.' },
+    ])
   })
 
   it('returns an empty block when there is nothing to inject', () => {

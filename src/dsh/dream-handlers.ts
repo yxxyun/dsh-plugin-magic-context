@@ -473,9 +473,17 @@ export function buildClassifyHandler(deps: DreamHandlerDeps): DreamTaskHandler {
     // actually settled into rather than a snapshot from another era.
     const scoredRows = classify.writer === undefined
       ? undefined
-      : classify.writer.listMemories(context.projectPath, { now: context.now, limit: 200 })
-        .filter(row => typeof row.importance === 'number' && row.importance > 0)
-        .map(row => ({ id: row.id, content: row.content, importance: row.importance as number }))
+      : (() => {
+        const all = classify.writer.listMemories(context.projectPath, { now: context.now, limit: 200 })
+        // Prefer rows that were actually calibrated (`classifiedAt !== null`) so
+        // uncalibrated agent writes (e.g. 1-10 values) and default-50 historian
+        // rows do not pollute the calibration anchors.
+        const calibrated = all.filter(row => row.classifiedAt !== null && typeof row.importance === 'number' && row.importance > 0)
+        const source = calibrated.length > 0
+          ? calibrated
+          : all.filter(row => typeof row.importance === 'number' && row.importance > 0)
+        return source.map(row => ({ id: row.id, content: row.content, importance: row.importance as number }))
+      })()
     const outcome = await runClassifyTick({
       writer: classify.writer,
       identity: context.projectPath,
@@ -1128,7 +1136,10 @@ export function buildMapMemoriesHandler(deps: DreamHandlerDeps): DreamTaskHandle
       ...extraRoots ?? [],
     ]
     const index = searchRoots.length === 0 ? undefined : await openRepoFileIndexes(searchRoots)
-    const locate = buildLocateByReading(deps, context.projectPath, index)
+    // Pass the filesystem `root` (NOT hashed `context.projectPath` like
+    // `dir:af36666a8eb6`!), otherwise the locate prompt instructs the model to
+    // pass absolute paths starting with `dir:af36666a8eb6`.
+    const locate = root === undefined ? undefined : buildLocateByReading(deps, root, index)
     const outcome = await runMapMemoriesTick({
       writer: seam.memoryWriter,
       identity: context.projectPath,
@@ -1244,7 +1255,14 @@ export function buildCompressCuesHandler(deps: DreamHandlerDeps): DreamTaskHandl
     // anything (measured 2026-12-02: peers stayed at 0 cued while the own project — already
     // 58% cued — took the first slices). Ordering by uncued rows puts a project that has
     // never been cued ahead of one that is nearly done.
-    const cueIdentities = [context.projectPath, ...peerIdentities]
+    // Avoid O(N^2) fan-out: each scheduled project already runs `compress-cues`
+    // on its own cron slot. Expanding every run to all 15+ domain peers made
+    // 15 projects × 16 identities × 24h = ~5,760 full-corpus scans/day.
+    // Only include domain peers that have NO schedule row of their own (e.g.
+    // unscheduled passive identities).
+    const scheduledProjects = new Set(seam.stores?.listDreamProjects?.() ?? [])
+    const unscheduledPeers = peerIdentities.filter(peer => !scheduledProjects.has(peer))
+    const cueIdentities = [context.projectPath, ...unscheduledPeers]
     // The scope is the whole question here: recall renders domain peers, and two rounds
     // were spent on ordering while the lane was cueing one project out of three. Print the
     // resolved scope every run so the next investigation starts from it.
@@ -1258,13 +1276,13 @@ export function buildCompressCuesHandler(deps: DreamHandlerDeps): DreamTaskHandl
           ...row.retrievalCount === null ? {} : { retrievalCount: row.retrievalCount },
           // `MemoryRecord` carries permanence as a status, not a boolean.
           ...row.status === 'permanent' ? { permanent: true } : {},
-          // `seenCount` is its OWN column (`seen_count`), not `retrieval_count`.
-          // `memory-bridge.ts:765` reads it from the row, and `compareMemoryPriority` uses
-          // it as the tiebreak right after `utilityTier` — so substituting retrievalCount
-          // reorders every tier-0 row and the queue then cues a different set than recall
-          // renders. Measured 2026-12-02: the queue picked ids 219/221/222 from a project
-          // while the block rendered 550/554/555 from the same one.
           ...row.seenCount === null || row.seenCount === undefined ? {} : { seenCount: row.seenCount },
+          // `compareMemoryPriority` ranks primarily on `importance` DESC and
+          // `max(lastSeenAt, verifiedAt)` DESC — omitting these degraded the
+          // queue back to `id ASC`.
+          ...row.importance === null || row.importance === undefined ? {} : { importance: row.importance },
+          ...row.lastSeenAt === null || row.lastSeenAt === undefined ? {} : { lastSeenAt: row.lastSeenAt },
+          ...row.verifiedAt === null || row.verifiedAt === undefined ? {} : { verifiedAt: row.verifiedAt },
         },
       }))
       .sort((left, right) => compareMemoryPriority(left.rankable, right.rankable))
@@ -1318,13 +1336,23 @@ export function buildCompressCuesHandler(deps: DreamHandlerDeps): DreamTaskHandl
     }).sort((left, right) => right.uncued - left.uncued)
     cueIdentities.length = 0
     cueIdentities.push(...backlog.map(entry => entry.identity))
+    const totalUncued = backlog.reduce((sum, entry) => sum + entry.uncued, 0)
+    if (totalUncued === 0) {
+      return {
+        status: 'ok',
+        itemsProcessed: 0,
+        itemsChanged: 0,
+        tokensUsed: 0,
+        summary: 'every cue is current',
+      }
+    }
     seam.journal?.info(
       'dream-compress-cues',
       `compress-cues scope: ${String(cueIdentities.length)} identit(ies) by backlog — ${backlog.map(entry => `${entry.identity}(${String(entry.uncued)})`).join(', ')}`,
       {
         projectPath: context.projectPath,
         domainAnswers: peers.length,
-        peerIdentities,
+        peerIdentities: unscheduledPeers,
         hasStores: seam.stores !== undefined,
       },
     )

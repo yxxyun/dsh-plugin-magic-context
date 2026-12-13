@@ -33,7 +33,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { existsSync } from 'node:fs'
-import { isAbsolute, resolve } from 'node:path'
+import { isAbsolute, relative, resolve } from 'node:path'
 
 const exec = promisify(execFile)
 
@@ -252,8 +252,19 @@ export async function gateMemories(input: {
     const stale = memory.files.some(file => {
       const absolute = isAbsolute(file) ? file : resolve(gitRoot, file)
       if (!existsSync(absolute)) return true
-      if (uncommitted.has(file)) return true
-      const changedAt = changeTimes.get(file) ?? 0
+      // Normalize legacy Windows/absolute paths inside `gitRoot` to POSIX
+      // repo-relative keys so `uncommitted` and `changeTimes` lookups match.
+      const relKey = (() => {
+        if (isAbsolute(file) || /^[a-zA-Z]:[\\/]/.test(file)) {
+          const rel = relative(gitRoot, resolve(file))
+          if (rel.length > 0 && !rel.startsWith('..') && !isAbsolute(rel)) {
+            return rel.replace(/\\/g, '/')
+          }
+        }
+        return file.replace(/\\/g, '/').replace(/^\.\//, '')
+      })()
+      if (uncommitted.has(relKey)) return true
+      const changedAt = changeTimes.get(relKey) ?? 0
       return changedAt >= memory.verifiedAt - SECOND_SLACK_MS
     })
     if (stale) inScope.push(memory.id)

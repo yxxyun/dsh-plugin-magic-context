@@ -262,9 +262,17 @@ export async function runRetrospectiveTick(deps: RetrospectiveDeps): Promise<Ret
     return stop('empty-window')
   }
 
+  // Preserve each group's real SQL `row.count` instead of flattening every
+  // friction kind to `count = 1`.
+  const countByKey = new Map<string, number>()
+  for (const row of counts) {
+    const key = `${String(row.kind)}\0${String(row.level)}`
+    countByKey.set(key, (countByKey.get(key) ?? 0) + Number(row.count))
+  }
   const signals = collectFriction(
     counts.map(row => ({ kind: String(row.kind), level: String(row.level), summary: '', at: now })),
   ).map((signal) => {
+    const realCount = countByKey.get(`${signal.kind}\0${signal.level}`) ?? signal.count
     // Fill the samples from a narrow per-kind read. Bounded and ordered
     // newest-first, which is what a sample is for.
     const sampleRows = deps.stores!.listJournal({
@@ -275,10 +283,11 @@ export async function runRetrospectiveTick(deps: RetrospectiveDeps): Promise<Ret
     })
     return {
       ...signal,
+      count: realCount,
       lastAt: sampleRows[0]?.at ?? now,
       samples: sampleRows.map(row => row.summary),
     } satisfies FrictionSignal
-  })
+  }).sort((left, right) => right.count - left.count || right.lastAt - left.lastAt)
 
   if (signals.length === 0) {
     // Nothing cost anything. Reporting that IS the retrospective; paying a model

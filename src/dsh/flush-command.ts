@@ -23,7 +23,7 @@ interface CommandRegistrar {
     handler: (invocation: {
       agent: { session: Parameters<typeof landPendingDrops>[0]['session'] }
       rawInput: string
-    }) => Promise<{ kind: 'text' | 'error'; text: string }>
+    }) => Promise<{ kind: 'success' | 'error'; text: string }>
   }): void
 }
 
@@ -47,7 +47,7 @@ export function registerCtxFlushCommand(ctx: Context, deps: FlushDeps): void {
       const sessionId = invocation.agent.session.id
       const pending = deps.stores.listPendingDrops(sessionId)
       if (pending.length === 0) {
-        return { kind: 'text', text: 'No pending operations to flush.' }
+        return { kind: 'success', text: 'No pending operations to flush.' }
       }
       const result = landPendingDrops({
         session: invocation.agent.session,
@@ -65,9 +65,9 @@ export function registerCtxFlushCommand(ctx: Context, deps: FlushDeps): void {
       if (result.skippedSmall > 0) {
         parts.push(`${String(result.skippedSmall)} kept (small result, newest-call window)`)
       }
-      if (parts.length === 0) return { kind: 'text', text: 'No pending operations to flush.' }
+      if (parts.length === 0) return { kind: 'success', text: 'No pending operations to flush.' }
       return {
-        kind: 'text',
+        kind: 'success',
         text: `Flushed: ${parts.join(', ')}. Changes take effect on next message.`,
       }
     },

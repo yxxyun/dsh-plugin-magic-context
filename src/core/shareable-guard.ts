@@ -120,19 +120,28 @@ export interface ShareabilityVerdict {
 
 function firstMatch(patterns: readonly RegExp[], text: string): string | undefined {
   for (const pattern of patterns) {
-    // `lastIndex` is state on a /g regex; reset so a repeated call cannot skip
-    // a match (the shared instance is module-level).
+    // Reset `lastIndex` and iterate through ALL matches on `/g` patterns so a
+    // benign scalar earlier in the string (e.g. `token: 16384`) never masks a
+    // real secret (`password: ...`) later in the same memory.
     pattern.lastIndex = 0
-    const match = pattern.exec(text)
-    pattern.lastIndex = 0
-    if (match === null) continue
-    const fragment = match[0]
-    // An `key=value` hit whose value is a plain scalar is not a credential.
-    if (pattern.source.includes('[:=]') || pattern.source.includes('\\s*:')) {
-      const value = match[1]
-      if (value !== undefined && isNonSecretScalarValue(value)) continue
+    const isGlobal = pattern.global
+    try {
+      for (;;) {
+        const match = pattern.exec(text)
+        if (match === null) break
+        const fragment = match[0]
+        const isKv = pattern.source.includes('[:=]') || pattern.source.includes('\\s*:')
+        const value = match[1]
+        if (isKv && value !== undefined && isNonSecretScalarValue(value)) {
+          if (!isGlobal) break
+          if (match[0].length === 0) pattern.lastIndex += 1
+          continue
+        }
+        return fragment.length > 80 ? `${fragment.slice(0, 80)}…` : fragment
+      }
+    } finally {
+      pattern.lastIndex = 0
     }
-    return fragment.length > 80 ? `${fragment.slice(0, 80)}…` : fragment
   }
   return undefined
 }

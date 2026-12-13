@@ -27,7 +27,7 @@ interface CommandRegistrar {
     name: string
     description: string
     input?: { hint?: string }
-    handler: (invocation: { rawInput: string }) => Promise<{ kind: 'text' | 'error'; text: string }>
+    handler: (invocation: { rawInput: string }) => Promise<{ kind: 'success' | 'error'; text: string }>
   }): void
 }
 
@@ -75,7 +75,7 @@ export function registerCtxEmbedCommand(ctx: Context, deps: EmbedCommandDeps): v
       const sub = invocation.rawInput.trim().toLowerCase()
       if (sub === 'pause') {
         return {
-          kind: 'text',
+          kind: 'success',
           text: 'Pausing the embedding drain is not a separate action here: a backfill runs once per '
             + 'maintenance tick and is switched off with the memory backfill setting.',
         }
@@ -84,7 +84,7 @@ export function registerCtxEmbedCommand(ctx: Context, deps: EmbedCommandDeps): v
         const backfill = deps.backfill()
         if (backfill === undefined) {
           return {
-            kind: 'text',
+            kind: 'success',
             text: 'Semantic embedding is not configured for this project, so there is nothing to embed.',
           }
         }
@@ -92,7 +92,7 @@ export function registerCtxEmbedCommand(ctx: Context, deps: EmbedCommandDeps): v
         if (journal === undefined) {
           return { kind: 'error', text: 'Embedding backfill needs a journal; none is attached to this adapter.' }
         }
-        return { kind: 'text', text: formatOutcome(await backfill(deps.limit ?? 64, journal)) }
+        return { kind: 'success', text: formatOutcome(await backfill(deps.limit ?? 64, journal)) }
       }
       if (sub !== '') return { kind: 'error', text: USAGE }
 
@@ -100,7 +100,7 @@ export function registerCtxEmbedCommand(ctx: Context, deps: EmbedCommandDeps): v
       const report = path === undefined ? undefined : measureVectorLane(path)
       if (report === undefined) {
         return {
-          kind: 'text',
+          kind: 'success',
           text: '## Embedding Status\n\nSemantic embedding is not configured for this project.',
         }
       }
@@ -118,7 +118,7 @@ export function registerCtxEmbedCommand(ctx: Context, deps: EmbedCommandDeps): v
       if (report.spaces.length > 1) {
         lines.push(`- spaces: ${report.spaces.map(space => `${space.modelId} (${String(space.rows)})`).join(', ')}`)
       }
-      return { kind: 'text', text: lines.join('\n') }
+      return { kind: 'success', text: lines.join('\n') }
     },
   })
 }

@@ -33,6 +33,7 @@ import { errText } from '../core/types.ts'
 import { effectiveForceThreshold } from '../core/escalation-bands.ts'
 import { DRAIN_FAILURE_BACKOFF_MS, reserveDrain, selectPerRunCap } from '../core/drain-budget.ts'
 import { resolvedEmergencyDrainLatch } from '../core/drain-latch.ts'
+import { deriveProtectedTailTokenTarget } from '../core/protected-tail.ts'
 import { dropsSuffice } from '../core/drop-projection.ts'
 import { landPendingDrops, type LandedDrops } from './drop-landing.ts'
 import { historianTriggerBudget, selectHistorianRange } from './historian.ts'
@@ -217,6 +218,12 @@ export interface ManagementPassInput {
     readonly compartmentStart: number | null
     readonly compartmentEnd: number | null
   }) => { readonly inserted: number; readonly skipped: number } | void
+  /**
+   * Standing architectural questions emitted by the historian (`<primer_candidates>`).
+   * Forwarded to `HistorianDeps.recordQuestions` so historian-extracted primers
+   * actually land in `primer_candidates`.
+   */
+  readonly recordQuestions?: HistorianDeps['recordQuestions']
   /**
    * Cross-process lease on compartment state, handed to the historian. The
    * in-process `inFlight` guard cannot see a second process (HMR remount, or
@@ -946,7 +953,9 @@ function refreshBaseline(
     ...memories === undefined ? {} : { memoriesDigest: memories.digest },
     renderEpoch: BASELINE_RENDER_EPOCH,
     maxCompartmentId: highestCompartmentId(sets.baseline),
-    ...input.systemHash === undefined ? {} : { systemHash: input.systemHash },
+    ...(input.systemHash ?? previous?.systemHash) === undefined
+      ? {}
+      : { systemHash: (input.systemHash ?? previous?.systemHash)! },
   })
   input.journal?.info(
     'baseline',
@@ -1146,6 +1155,7 @@ export function runManagementPass(input: ManagementPassInput): ManagementPassRes
         // decides whether dropping CAN fit the request, and a text-only estimate
         // answers "yes" to a request that will still overflow.
         surfaceWireTokens(input.session),
+        input.pressure,
       )
       forceDropped = reclaim.dropped.length
       if (forceDropped > 0) {
@@ -1432,6 +1442,7 @@ export function runManagementPass(input: ManagementPassInput): ManagementPassRes
         ...input.historian.now === undefined ? {} : { now: input.historian.now },
         ...input.historian.memoryBlock === undefined ? {} : { memoryBlock: input.historian.memoryBlock },
         ...input.profileCollect === undefined ? {} : { profileCollect: input.profileCollect },
+        ...input.recordQuestions === undefined ? {} : { recordQuestions: input.recordQuestions },
         ...input.lease === undefined ? {} : { lease: input.lease },
       }
       // One catch per RUN, not per pass. `runHistorian` reuses the in-flight
@@ -1458,15 +1469,21 @@ export function runManagementPass(input: ManagementPassInput): ManagementPassRes
           const inFailureBackoff = prior.failureAt > 0
             && prior.failureAt <= settled
             && settled - prior.failureAt < DRAIN_FAILURE_BACKOFF_MS
+          const effectiveLatchActive = prior.latchActiveSince > 0 || (input.pressure ?? 0) >= forceBand
+          const protectedTailTokens = deriveProtectedTailTokenTarget({
+            contextLimit: input.contextWindow ?? input.policy.assumedContextWindow,
+            executeThresholdPercentage: input.policy.executeThreshold,
+            usagePercentage: input.pressure ?? 0,
+          }).N
           const result = reserveDrain({
             state: { windowStartedAt: prior.windowStartedAt, spentTokens: prior.spentTokens },
             requestedTokens: tokens,
             usagePercentage: input.pressure ?? 0,
             usable,
-            perRunCap: selectPerRunCap(input.pressure ?? 0, usable, input.policy.protectedToolResults),
-            // The latch is the emergency bypass: past the force band a spent
+            perRunCap: selectPerRunCap(input.pressure ?? 0, usable, protectedTailTokens),
+            // Persisted hysteresis latch OR force band: past the force band a spent
             // window must not be what strands the session.
-            latchActive: (input.pressure ?? 0) >= forceBand,
+            latchActive: effectiveLatchActive,
             inFailureBackoff,
             now: settled,
           })
@@ -1480,7 +1497,7 @@ export function runManagementPass(input: ManagementPassInput): ManagementPassRes
                 spentTokens: prior.spentTokens,
                 limitTokens: result.limitTokens,
                 pressure: input.pressure,
-                latchActive: (input.pressure ?? 0) >= forceBand,
+                latchActive: effectiveLatchActive,
                 inFailureBackoff,
               },
               input.sessionId,
@@ -1492,6 +1509,8 @@ export function runManagementPass(input: ManagementPassInput): ManagementPassRes
             spentTokens: result.state.spentTokens,
             latchActiveSince: prior.latchActiveSince,
             failureAt: prior.failureAt,
+            ...prior.overflowArmedAt === undefined ? {} : { overflowArmedAt: prior.overflowArmedAt },
+            ...prior.overflowOrigin === undefined ? {} : { overflowOrigin: prior.overflowOrigin },
           })
           drainReserved = result.reservedTokens
           return true
@@ -1522,6 +1541,15 @@ export function runManagementPass(input: ManagementPassInput): ManagementPassRes
         ? run.catch(() => {})
         : loggedHistorianRuns.add(run) && run.catch((error: unknown) => {
           const why = errText(error)
+          try {
+            const currentDrain = input.stores.getDrainState(input.sessionId)
+            input.stores.putDrainState(input.sessionId, {
+              ...currentDrain,
+              failureAt: Date.now(),
+            })
+          } catch {
+            /* failure backoff recording is advisory */
+          }
           input.logger.warn(
             `magic-context historian failed (continuing): ${why}`,
           )
@@ -1596,7 +1624,9 @@ export function runManagementPass(input: ManagementPassInput): ManagementPassRes
         windowStartedAt: afterReserve.windowStartedAt,
         spentTokens: afterReserve.spentTokens,
         latchActiveSince,
-        failureAt: prior.failureAt,
+        failureAt: afterReserve.failureAt,
+        ...afterReserve.overflowArmedAt === undefined ? {} : { overflowArmedAt: afterReserve.overflowArmedAt },
+        ...afterReserve.overflowOrigin === undefined ? {} : { overflowOrigin: afterReserve.overflowOrigin },
       })
       // Drops are not charged: upstream accounts only the historian's model
       // input, because that is the expensive half. A drop run that reclaims

@@ -92,7 +92,13 @@ import { buildDreamHandlers } from './dsh/dream-handlers.ts'
 import { resolveDreamConfig } from './dsh/dream-config.ts'
 import { vectorBackfillEnabled, wireMaintenance } from './dsh/maintenance-wiring.ts'
 import { SWITCH_SNAPSHOT_META_KEY, buildSwitchSnapshot, diffSwitches } from './dsh/config-switches.ts'
-import { isQuotaExhaustedDetail, RouteHealth, type RouteChoice } from './core/route-health.ts'
+import {
+  isQuotaExhaustedDetail,
+  quotaSkipSince,
+  resolveMaintenanceRoute,
+  RouteHealth,
+  type RouteChoice,
+} from './core/route-health.ts'
 import type { MagicContextDshConfig, MagicContextDshConfigDefineTool } from './dsh/config.ts'
 import { DEFAULT_POLICY, type PressurePolicy } from './core/policy.ts'
 import z from '@deepseek-ai/schemastery'
@@ -491,6 +497,44 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
     }
     return resolved
   }
+  const LAST_SESSION_ROUTE_META_KEY = 'last_session_route'
+  const readPersistedRoute = (): RouteChoice | undefined => {
+    try {
+      const raw = stores.getMeta(LAST_SESSION_ROUTE_META_KEY)
+      if (raw === undefined || raw.length === 0) return undefined
+      const parsed = JSON.parse(raw) as { provider?: unknown; model?: unknown }
+      if (typeof parsed.provider === 'string' && parsed.provider.length > 0
+        && typeof parsed.model === 'string' && parsed.model.length > 0) {
+        return { provider: parsed.provider, model: parsed.model }
+      }
+    } catch {
+      /* corrupt meta falls back to live route */
+    }
+    return undefined
+  }
+  const readVerifyPinRoute = (): RouteChoice | undefined => {
+    const provider = liveString(config.maintenance?.verifyProvider, '')
+    const model = liveString(config.maintenance?.verifyModel, '')
+    return provider.length > 0 && model.length > 0 ? { provider, model } : undefined
+  }
+  // Dreamer LLM route resolution:
+  //  1. Explicit `maintenance.verifyProvider/verifyModel` pin (honoring Settings card);
+  //  2. Live `lastSessionRoute` (restored from `meta` across restarts so idle
+  //     restarts stop burning 404 "no llm route is known yet" skips);
+  //  3. Explicit `historian.provider/model` pin;
+  //  4. Guarded by volatile `routeHealth` quota-exhausted hold.
+  const dreamRouteOf = (preferVerifyPin = true): RouteChoice | undefined => {
+    const explicit = preferVerifyPin ? readVerifyPinRoute() : undefined
+    const candidate = resolveMaintenanceRoute(explicit, lastSessionRoute)
+      ?? readVerifyPinRoute()
+      ?? historianRouteOf()
+    if (candidate === undefined) return undefined
+    if (quotaSkipSince(routeHealth, candidate, lastSessionRoute, Date.now()) !== undefined) {
+      return undefined
+    }
+    return candidate
+  }
+
   const dreamHandlers = buildDreamHandlers({
     ...lane.promotePrimers === undefined ? {} : { promotePrimers: lane.promotePrimers },
     classify: {
@@ -500,9 +544,7 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
       // standing rule "follow upstream, no human approval").
       ...memoryWriter === undefined ? {} : { domainWriter: memoryWriter },
       ...llm === undefined ? {} : { llm: llm as unknown as import('./core/classify-memories.ts').ClassifyLlm },
-      route: () => lastSessionRoute === undefined
-        ? undefined
-        : { provider: lastSessionRoute.provider, model: lastSessionRoute.model },
+      route: () => dreamRouteOf(true),
       ...journal === undefined ? {} : { journal },
       sessionId: 'mc-dreamer',
       config: readDreamConfig,
@@ -512,9 +554,7 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
       // For the broad cycle watermark; `verify` ignores it.
       stores,
       ...llm === undefined ? {} : { llm: llm as unknown as import('./core/verify-memories.ts').VerifyLlm },
-      route: () => lastSessionRoute === undefined
-        ? undefined
-        : { provider: lastSessionRoute.provider, model: lastSessionRoute.model },
+      route: () => dreamRouteOf(true),
       ...journal === undefined ? {} : { journal },
       sessionId: 'mc-dreamer',
       // Read at call time: the map is filled by the pre-step, which runs after
@@ -620,9 +660,7 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
     curate: {
       ...memoryWriter === undefined ? {} : { writer: memoryWriter },
       ...llm === undefined ? {} : { llm: llm as unknown as import('./core/curate-memories.ts').CurateLlm },
-      route: () => lastSessionRoute === undefined
-        ? undefined
-        : { provider: lastSessionRoute.provider, model: lastSessionRoute.model },
+      route: () => dreamRouteOf(true),
       ...journal === undefined ? {} : { journal },
       sessionId: 'mc-dreamer',
       // Resolved per run: a vector backfill under a new model changes the
@@ -633,9 +671,7 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
     retrospective: {
       stores,
       ...llm === undefined ? {} : { llm: llm as unknown as import('./core/retrospective.ts').RetrospectiveLlm },
-      route: () => lastSessionRoute === undefined
-        ? undefined
-        : { provider: lastSessionRoute.provider, model: lastSessionRoute.model },
+      route: () => dreamRouteOf(true),
       ...journal === undefined ? {} : { journal },
       sessionId: 'mc-dreamer',
       config: readDreamConfig,
@@ -652,9 +688,7 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
       stores,
       journal,
       ...llm === undefined ? {} : { llm: llm as unknown as import('./core/profile-review.ts').ProfileReviewLlm },
-      route: () => lastSessionRoute === undefined
-        ? undefined
-        : { provider: lastSessionRoute.provider, model: lastSessionRoute.model },
+      route: () => dreamRouteOf(true),
       config: readDreamConfig,
     },
     // The lanes moved off the fixed-interval sweep. All three read their switches
@@ -687,9 +721,7 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
       // (`dream.root.*`); reading them back beats asking a person to retype a list.
       knownRoots: () => [...new Set(dreamRoots.values())],
       ...llm === undefined ? {} : { llm: llm as unknown as { readonly stream: unknown } },
-      route: () => lastSessionRoute === undefined
-        ? undefined
-        : { provider: lastSessionRoute.provider, model: lastSessionRoute.model },
+      route: () => dreamRouteOf(true),
       autoStageEnabled: () => liveBoolean(config.memory?.global?.machine?.autoStage, true),
       ...lane.vectorBackfill === undefined ? {} : { vectorBackfill: lane.vectorBackfill },
       vectorBackfillEnabled: () => vectorBackfillEnabled(config.memory),
@@ -873,7 +905,7 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
   // steps while the route's latest observation is an exhausted quota — the
   // signal is owned by real traffic and never persisted, so an externally
   // reset quota cannot be trapped by a stale guess.
-  let lastSessionRoute: RouteChoice | undefined
+  let lastSessionRoute: RouteChoice | undefined = readPersistedRoute()
   /** Working directory of the most recent turn, for lanes that need a filesystem path. */
   let lastSessionCwd: string | undefined
   const routeHealth = new RouteHealth()
@@ -902,7 +934,17 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
     /** Engine mount/unmount rides the step band: a form toggle applies without a restart. */
     reconcileEngine: () => reconcileEngine(),
     searchHints,
-    noteSessionRoute: route => { lastSessionRoute = route },
+    noteSessionRoute: route => {
+      const changed = lastSessionRoute?.provider !== route.provider || lastSessionRoute?.model !== route.model
+      lastSessionRoute = route
+      if (changed) {
+        try {
+          stores.setMeta(LAST_SESSION_ROUTE_META_KEY, JSON.stringify(route))
+        } catch {
+          /* route persistence is advisory */
+        }
+      }
+    },
     noteSessionCwd: cwd => { lastSessionCwd = cwd },
     /** Background-task seeding rides the pre-step: it is the only place holding both the identity and its path. */
     ensureDreamSchedules: registerDreamProject,
@@ -1047,13 +1089,14 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
       } catch (armingError) {
         ctx.logger.warn(`magic-context: arming emergency recovery failed: ${errText(armingError)}`)
       }
+      const livePolicy = activePolicy()
       const publishedIds: number[] = []
       const publishOnce = (): void => {
         const bank = publishReadyCompartments({
           session,
           sessionId,
           stores,
-          policy,
+          policy: livePolicy,
           ...journal === undefined ? {} : { journal },
         })
         publishedIds.push(...bank.ids)
@@ -1064,7 +1107,7 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
       // waitReadyTimeout race). `forceWaitReadyMs: 0` — the shipped default —
       // skips the wait; flip it after the force-path observation window.
       if (publishedIds.length === 0) {
-        const waitReadyMs = Math.max(0, policy.forceWaitReadyMs)
+        const waitReadyMs = Math.max(0, livePolicy.forceWaitReadyMs)
         const inFlight = historianInFlight(sessionId)
         if (waitReadyMs > 0 && inFlight !== undefined) {
           await Promise.race([
@@ -1101,7 +1144,7 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
       // session (measured 2026-11-18) — and a 2.4x optimistic input is exactly how
       // this guard concludes "dropping will fit" when it will not.
       const reclaim = reclaimForEmergency(
-        session, nodes, policy, context.contextWindow, surfaceWireTokens(session))
+        session, nodes, livePolicy, context.contextWindow, surfaceWireTokens(session), 100)
       journal?.warn('emergency-reclaim', `provider rejected the request as too long; dropped ${String(reclaim.dropped.length)} tool output(s)`, {
         dropped: reclaim.dropped.length,
         protected: reclaim.protectedCount,
@@ -1598,9 +1641,9 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
         // a failed reading must never break the host's projection drive
       }
     })
-    // The listener's disposer rides this inject fiber — a scope reload
-    // re-runs the whole inject and swaps listeners cleanly.
-    void disposeListener
+    // Register the listener's disposer on the inject scope so HMR remounts
+    // detach cleanly instead of leaking duplicate projection callbacks.
+    scope.effect(() => disposeListener)
   })
 
   // Config-drift alarm (2026-10-12): the profile's `config` block is REPLACE
@@ -2044,12 +2087,12 @@ export const Config = z.object({
       .description('Window the historian assumes for its trigger-budget math when the routed model reports none. Distinct from the pressure denominator.'),
     historianMinBudgetTokens: z.number().default(5_000).volatile()
       .description('Smallest digest budget the historian will target.'),
-    baselineTokens: z.number().default(2_000).volatile()
+    baselineTokens: z.number().default(24_000).volatile()
       .description('Token budget for the m[0] baseline block.'),
     memoryBudgetTokens: z.number().default(8_000).volatile()
       .description('Token budget for the injected memory block.'),
-    memoryLimit: z.number().default(40).volatile()
-      .description('Memories the injected block may carry.'),
+    memoryLimit: z.number().min(0).default(0).volatile()
+      .description('Optional hard row cap for the injected memory block (0 = budget-only, matching upstream).'),
     /**
      * Overflow-path wait on an in-flight historian before the drop lane
      * (0 = never wait — the shipped default; flip after observation).

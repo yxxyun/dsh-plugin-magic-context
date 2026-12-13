@@ -21,7 +21,7 @@
  */
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { isProjectIdentity } from '../core/memory-bridge.ts'
+import { isProjectIdentity, resolveIdentitySpec } from '../core/memory-bridge.ts'
 import type { Journal } from '../core/journal.ts'
 import type { MemoryWriter } from '../core/memory-write.ts'
 import { parseTagRanges } from '../core/policy.ts'
@@ -504,6 +504,7 @@ export interface MemoryToolDeps {
       readonly ok: true
       readonly text: string
       readonly hits: readonly { readonly id: number }[]
+      readonly suppressedVisible?: number
     }
     | { readonly ok: false; readonly reason: string }
   >
@@ -615,9 +616,16 @@ export function defineCtxMemoryTool(deps: MemoryToolDeps): unknown {
       /** `get` target. Upstream's `get` is the id-shaped read the injected block's ids imply. */
       id: { type: 'integer' },
       ids: { type: 'array', items: { type: 'integer' } },
-      category: { type: 'string' },
-      content: { type: 'string' },
-      importance: { type: 'integer' },
+      category: {
+        type: 'string',
+        enum: ['PROJECT_RULES', 'ARCHITECTURE', 'CONSTRAINTS', 'CONFIG_VALUES', 'NAMING'],
+        description: 'Memory category (PROJECT_RULES, ARCHITECTURE, CONSTRAINTS, CONFIG_VALUES, or NAMING).',
+      },
+      content: { type: 'string', description: 'Durable fact text.' },
+      importance: {
+        type: 'integer',
+        description: 'Importance on the 1–100 scale (default 50; do NOT use 1–10).',
+      },
       reason: { type: 'string' },
       superseded_by: { type: 'integer' },
       target_id: { type: 'integer' },
@@ -926,7 +934,7 @@ export interface SearchToolDeps {
     readonly limit: number
     readonly from?: number
     readonly to?: number
-  }) => readonly CommitSearchHit[]
+  }) => Promise<readonly CommitSearchHit[]> | readonly CommitSearchHit[]
   /**
    * Primer search: "have we answered this before". Absent = no primer index in
    * this deployment, which the lane reports rather than answering "never asked".
@@ -935,7 +943,7 @@ export interface SearchToolDeps {
     readonly projectPath: string
     readonly query: string
     readonly limit: number
-  }) => readonly PrimerHit[]
+  }) => Promise<readonly PrimerHit[]> | readonly PrimerHit[]
 }
 
 const SEARCH_SOURCES: readonly string[] = ['memory', 'message', 'git_commit', 'primer', 'note']
@@ -1078,9 +1086,11 @@ export function defineCtxSearchTool(deps: SearchToolDeps): unknown {
             ...visible === undefined ? {} : { visibleMemoryIds: visible },
           })
           if (outcome.ok) {
-            // The memory lane already renders MC's hit format; reuse it rather
-            // than reformat and drift from the search output.
-            if (outcome.hits.length > 0) blocks.push(outcome.text)
+            // Preserve the memory lane's rendered text even when every hit was
+            // suppressed as already-visible, so the caller sees the diagnostic
+            // ("N matches found, all already visible in <project-memory>") rather
+            // than a misleading "No results".
+            if (outcome.hits.length > 0 || (outcome.suppressedVisible ?? 0) > 0) blocks.push(outcome.text)
             // Contract §9.1: an explicit agent-driven search counts. This is now the ONLY
             // place it can happen — `ctx_memory` has no `search` action (upstream puts
             // retrieval here), and the automatic m[0]/m[1] injection never reaches this
@@ -1155,7 +1165,7 @@ export function defineCtxSearchTool(deps: SearchToolDeps): unknown {
         } else if (cwd === undefined) {
           notes.push('git_commit: the session exposes no project directory')
         } else {
-          const hits = deps.searchCommits({
+          const hits = await deps.searchCommits({
             projectPath: cwd,
             query,
             limit,
@@ -1183,7 +1193,11 @@ export function defineCtxSearchTool(deps: SearchToolDeps): unknown {
         } else if (cwd === undefined) {
           notes.push('primer: the session exposes no project directory')
         } else {
-          const hits = deps.searchPrimers({ projectPath: cwd, query, limit })
+          // Primers are stored under canonical project identity (`git:<sha>` /
+          // `dir:<hash>`), not raw `cwd`. Resolve before querying so promoted
+          // primers are actually reachable.
+          const primerProject = resolveIdentitySpec(cwd) ?? cwd
+          const hits = await deps.searchPrimers({ projectPath: primerProject, query, limit })
           if (hits.length > 0) {
             const rendered = hits.map((hit, index) => {
               const answer = hit.answer.trim().length === 0
@@ -1408,12 +1422,22 @@ export function defineCtxNoteTool(deps: NoteToolDeps): unknown {
         })
       }
 
+      const isNoteInScope = (row: NoteRow): boolean => {
+        if (sessionId !== undefined && row.sessionId === sessionId) return true
+        if (cwd !== undefined && row.projectPath !== null && row.projectPath === cwd) return true
+        if (cwd !== undefined && row.projectPath !== null) {
+          const identity = resolveIdentitySpec(cwd)
+          if (identity !== undefined && row.projectPath === identity) return true
+        }
+        return sessionId === undefined && cwd === undefined
+      }
+
       if (action === 'read') {
         if (ids.length > 0) {
           const lines: string[] = []
           for (const id of ids) {
             const row = deps.stores.getNote(id)
-            if (row === undefined) {
+            if (row === undefined || !isNoteInScope(row)) {
               lines.push(`#${String(id)}: no such note.`)
               continue
             }
@@ -1482,6 +1506,10 @@ export function defineCtxNoteTool(deps: NoteToolDeps): unknown {
         if (ids.length !== 1) return finish({ reason: 'update needs exactly one note id' })
         const content = typeof args.content === 'string' ? args.content.trim() : ''
         if (content.length === 0) return finish({ reason: 'update needs content' })
+        const existing = deps.stores.getNote(ids[0]!)
+        if (existing === undefined || !isNoteInScope(existing)) {
+          return finish({ reason: `no note #${String(ids[0])}` })
+        }
         const row = deps.stores.updateNote(ids[0]!, content, now)
         if (row === undefined) return finish({ reason: `no note #${String(ids[0])}` })
         return finish({ outcome: `Updated note #${String(row.id)}.` })
@@ -1490,7 +1518,11 @@ export function defineCtxNoteTool(deps: NoteToolDeps): unknown {
       if (action === 'dismiss') {
         if (ids.length === 0) return finish({ reason: 'dismiss needs at least one note id' })
         if (ids.length > 50) return finish({ reason: 'dismiss takes at most 50 ids at once' })
-        const count = deps.stores.retireNotes(ids, 'dismiss', now)
+        const scopedIds = ids.filter(id => {
+          const existing = deps.stores.getNote(id)
+          return existing !== undefined && isNoteInScope(existing)
+        })
+        const count = scopedIds.length === 0 ? 0 : deps.stores.retireNotes(scopedIds, 'dismiss', now)
         return finish({ outcome: `Dismissed ${String(count)} note(s).` })
       }
 

@@ -251,7 +251,17 @@ export function openMemorySearch(options: {
   const hasVectors = tableExists('memory_embeddings');
 
   const search = async (request: MemorySearchRequest): Promise<MemorySearchOutcome> => {
-    const run = async (): Promise<MemorySearchOutcome> => {
+    const run = ():
+      | MemorySearchOutcome
+      | {
+          trimmed: string;
+          queryEmbedding: Float32Array | null;
+          limit: number;
+          ftsRows: Array<{ id: number; category: string | null; content: string; createdAt: number }>;
+          metaById: Map<number, { id: number; category: string | null; content: string; createdAt: number }>;
+          stored: Map<number, Float32Array>;
+          storedIds: number[];
+        } => {
       const trimmed = request.query.trim();
       if (trimmed.length === 0) {
         return { ok: false, reason: 'query is required' };
@@ -378,106 +388,18 @@ export function openMemorySearch(options: {
         }
       }
 
-      const semanticScores = new Map<number, number>();
-      if (queryEmbedding !== null) {
-        const candidateIds = new Set<number>([
-          ...ftsRows.map((row) => row.id),
-          ...storedIds,
-        ]);
-        // Bounded in-memory fill for candidates without a stored vector.
-        const missing = [...candidateIds]
-          .filter((id) => !stored.has(id) && metaById.has(id))
-          .slice(0, MAX_IN_MEMORY_EMBEDDINGS);
-        if (missing.length > 0 && request.embedTexts !== undefined) {
-          try {
-            const vectors = await request.embedTexts(
-              missing.map((id) => metaById.get(id)!.content),
-            );
-            if (vectors !== null) {
-              for (let i = 0; i < missing.length; i++) {
-                const vector = vectors[i];
-                if (vector !== undefined) stored.set(missing[i]!, vector);
-              }
-            }
-          } catch {
-            // fail-open: the stored vectors already cover the rest
-          }
-        }
-        for (const id of candidateIds) {
-          const vector = stored.get(id);
-          if (vector === undefined) continue;
-          semanticScores.set(
-            id,
-            normalizeCosineScore(cosineSimilarity(queryEmbedding, vector)),
-          );
-        }
-      }
-
-      // ── Merge (MC mergeMemoryResults:836-904) ─────────────────────────────
-      const ftsScores = new Map<number, number>(
-        ftsRows.map((row, rank) => [row.id, 1 / (rank + 1)]),
-      );
-      const hits: MemorySearchHit[] = [];
-      const suppressedVisibleIds: number[] = [];
-      const candidateIds = new Set<number>([...semanticScores.keys(), ...ftsScores.keys()]);
-      for (const id of candidateIds) {
-        const meta = metaById.get(id);
-        if (meta === undefined) continue;
-        // A3: created_at window (inclusive both ends).
-        if (request.from !== undefined && meta.createdAt < request.from) continue;
-        if (request.to !== undefined && meta.createdAt > request.to) continue;
-        // A2: rows the injected block already renders are suppressed from
-        // text results (MC suppressedVisibleMemoryIds; worst case without it
-        // is a redundant hit, never a correctness issue).
-        if (request.visibleMemoryIds?.has(id) === true) {
-          suppressedVisibleIds.push(id);
-          continue;
-        }
-        const semanticScore = semanticScores.get(id);
-        const ftsScore = ftsScores.get(id);
-        let score = 0;
-        let matchType: MemorySearchHit['matchType'] = 'fts';
-        if (semanticScore !== undefined && ftsScore !== undefined) {
-          score = SEMANTIC_WEIGHT * semanticScore + FTS_WEIGHT * ftsScore;
-          matchType = 'hybrid';
-        } else if (semanticScore !== undefined) {
-          score = semanticScore * SINGLE_SOURCE_PENALTY;
-          matchType = 'semantic';
-        } else if (ftsScore !== undefined) {
-          score = ftsScore * SINGLE_SOURCE_PENALTY;
-          matchType = 'fts';
-        }
-        if (score <= 0) continue;
-        hits.push({
-          id,
-          category: meta.category ?? '',
-          score,
-          matchType,
-          preview: previewText(meta.content),
-        });
-      }
-      hits.sort((left, right) => {
-        if (right.score !== left.score) return right.score - left.score;
-        return left.id - right.id;
-      });
-      const page = hits.slice(0, limit);
-      const sortedSuppressed = [...suppressedVisibleIds].sort((left, right) => left - right);
-      return {
-        ok: true,
-        hits: page,
-        text: formatSearchResults(trimmed, page, sortedSuppressed),
-        ftsMatches: ftsRows.length,
-        semanticMatches: semanticScores.size,
-        suppressedVisible: sortedSuppressed.length,
-        suppressedVisibleIds: sortedSuppressed,
-      };
+      // End the read snapshot BEFORE any `await request.embedTexts(...)` call so
+      // concurrent searches on the shared `DatabaseSync` handle can never collide
+      // with `cannot start a transaction within a transaction`.
+      return { trimmed, queryEmbedding, limit, ftsRows, metaById, stored, storedIds };
     };
-    // B3 (MC single_store_reads): one deferred read transaction so the FTS
-    // lane, the vector reads and the pool probes observe ONE snapshot.
+    let snapshot: ReturnType<typeof run>;
+    // B3 (MC single_store_reads): one synchronous deferred read transaction so
+    // the FTS lane, the vector reads and the pool probes observe ONE snapshot.
     try {
       if (hasMemories || hasFts || hasVectors) db.exec('BEGIN');
       try {
-        return await run();
+        snapshot = run();
       } finally {
         try {
           db.exec('COMMIT');
@@ -491,6 +413,102 @@ export function openMemorySearch(options: {
         reason: `memory search failed: ${errText(error)}`,
       };
     }
+    if ('ok' in snapshot) return snapshot;
+    const { trimmed, queryEmbedding, limit, ftsRows, metaById, stored, storedIds } = snapshot;
+
+    const semanticScores = new Map<number, number>();
+    if (queryEmbedding !== null) {
+      const candidateIds = new Set<number>([
+        ...ftsRows.map((row) => row.id),
+        ...storedIds,
+      ]);
+      // Bounded in-memory fill for candidates without a stored vector.
+      const missing = [...candidateIds]
+        .filter((id) => !stored.has(id) && metaById.has(id))
+        .slice(0, MAX_IN_MEMORY_EMBEDDINGS);
+      if (missing.length > 0 && request.embedTexts !== undefined) {
+        try {
+          const vectors = await request.embedTexts(
+            missing.map((id) => metaById.get(id)!.content),
+          );
+          if (vectors !== null) {
+            for (let i = 0; i < missing.length; i++) {
+              const vector = vectors[i];
+              if (vector !== undefined) stored.set(missing[i]!, vector);
+            }
+          }
+        } catch {
+          // fail-open: the stored vectors already cover the rest
+        }
+      }
+      for (const id of candidateIds) {
+        const vector = stored.get(id);
+        if (vector === undefined) continue;
+        semanticScores.set(
+          id,
+          normalizeCosineScore(cosineSimilarity(queryEmbedding, vector)),
+        );
+      }
+    }
+
+    // ── Merge (MC mergeMemoryResults:836-904) ─────────────────────────────
+    const ftsScores = new Map<number, number>(
+      ftsRows.map((row, rank) => [row.id, 1 / (rank + 1)]),
+    );
+    const hits: MemorySearchHit[] = [];
+    const suppressedVisibleIds: number[] = [];
+    const candidateIds = new Set<number>([...semanticScores.keys(), ...ftsScores.keys()]);
+    for (const id of candidateIds) {
+      const meta = metaById.get(id);
+      if (meta === undefined) continue;
+      // A3: created_at window (inclusive both ends).
+      if (request.from !== undefined && meta.createdAt < request.from) continue;
+      if (request.to !== undefined && meta.createdAt > request.to) continue;
+      // A2: rows the injected block already renders are suppressed from
+      // text results (MC suppressedVisibleMemoryIds; worst case without it
+      // is a redundant hit, never a correctness issue).
+      if (request.visibleMemoryIds?.has(id) === true) {
+        suppressedVisibleIds.push(id);
+        continue;
+      }
+      const semanticScore = semanticScores.get(id);
+      const ftsScore = ftsScores.get(id);
+      let score = 0;
+      let matchType: MemorySearchHit['matchType'] = 'fts';
+      if (semanticScore !== undefined && ftsScore !== undefined) {
+        score = SEMANTIC_WEIGHT * semanticScore + FTS_WEIGHT * ftsScore;
+        matchType = 'hybrid';
+      } else if (semanticScore !== undefined) {
+        score = semanticScore * SINGLE_SOURCE_PENALTY;
+        matchType = 'semantic';
+      } else if (ftsScore !== undefined) {
+        score = ftsScore * SINGLE_SOURCE_PENALTY;
+        matchType = 'fts';
+      }
+      if (score <= 0) continue;
+      hits.push({
+        id,
+        category: meta.category ?? '',
+        score,
+        matchType,
+        preview: previewText(meta.content),
+      });
+    }
+    hits.sort((left, right) => {
+      if (right.score !== left.score) return right.score - left.score;
+      return left.id - right.id;
+    });
+    const page = hits.slice(0, limit);
+    const sortedSuppressed = [...suppressedVisibleIds].sort((left, right) => left - right);
+    return {
+      ok: true,
+      hits: page,
+      text: formatSearchResults(trimmed, page, sortedSuppressed),
+      ftsMatches: ftsRows.length,
+      semanticMatches: semanticScores.size,
+      suppressedVisible: sortedSuppressed.length,
+      suppressedVisibleIds: sortedSuppressed,
+    };
   };
 
   return {

@@ -168,7 +168,7 @@ export function buildHintMessage(hint: string, hits: number): UserMessage {
     role: 'user',
     content: [{ type: 'text', text: hint }],
     source: magicContextSource(
-      `Magic Context · ${String(hits)} possible memory match(es) — ctx_memory (action "search") for full context`,
+      `Magic Context · ${String(hits)} possible memory match(es) — ctx_search for full context`,
     ),
   } as unknown as UserMessage
 }

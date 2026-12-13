@@ -243,21 +243,23 @@ export function selectHistorianRange(input: {
 }): HistorianRange | undefined {
   const { nodes, covered } = input
   let start = 0
-  const skippable = (node: SurfaceNode): boolean =>
+  const hardSkippable = (node: SurfaceNode): boolean =>
     node.role === 'system'
     || node.seq === input.baselineNodeSeq
     || covered.has(node.seq)
     || node.isPlaceholder
     || SKIPPABLE_PLACEHOLDER.test(node.text.trim())
-    || !node.hasText
-  while (start < nodes.length && skippable(nodes[start] as SurfaceNode)) start += 1
-  // TOOL-PAIRING, head: a `tool` node can never OPEN the replay, because its
-  // assistant tool-call always precedes it in the surface — opening on one
-  // sends an orphan `tool_result`, which tool-using providers reject outright
-  // (HTTP 400) before the historian ever sees a token. The skipped node that
-  // exposed it (a tool-call-only assistant, an already-digested or placeholder
-  // producer) is not eligible either, so skip the whole unpaired run.
-  while (start < nodes.length && (nodes[start] as SurfaceNode).role === 'tool') start += 1
+  // Pass 1 skips leading structural nodes AND empty/textless head nodes.
+  while (start < nodes.length && (hardSkippable(nodes[start] as SurfaceNode) || !(nodes[start] as SurfaceNode).hasText)) {
+    start += 1
+  }
+  // Pass 2 skips any orphaned leading `tool` results AND any `hardSkippable`
+  // node exposed behind them (specifically `[compacted §C<n-1>§]` placeholders):
+  // without re-checking `hardSkippable`, `start` landed directly on the previous
+  // compartment's placeholder and re-compacted it with `coveredStartSeq > coveredEndSeq`.
+  while (start < nodes.length && ((nodes[start] as SurfaceNode).role === 'tool' || hardSkippable(nodes[start] as SurfaceNode))) {
+    start += 1
+  }
   if (start >= nodes.length) return undefined
 
   let cut = Math.max(start, nodes.length - Math.max(0, input.protectedNodes))
@@ -437,8 +439,10 @@ export function historianPromptText(
  * was added for.
  */
 function clampSeq(value: number, first: number, last: number): number {
-  if (!Number.isFinite(value)) return first
-  return Math.min(last, Math.max(first, Math.round(value)))
+  const lo = Math.min(first, last)
+  const hi = Math.max(first, last)
+  if (!Number.isFinite(value)) return lo
+  return Math.min(hi, Math.max(lo, Math.round(value)))
 }
 
 async function collectText(
@@ -1508,11 +1512,17 @@ async function runHistorianExclusive(
     )
     return compartment
   } catch (error) {
-    // #802: nothing was published — the surface must grow past `last.seq`
-    // before the automatic lane pays for this span again.
+    // #802: nothing was published — the surface must grow past the newest
+    // surface node (matching upstream `historian-history-wait.ts` newestMessageId)
+    // before the automatic lane pays for this span again. Recording `last.seq`
+    // (the end of the pre-tail span) was always `< lastNode.seq` whenever
+    // `protectedNodes > 0`, which neutralized the gate.
+    const surfaceEndSeq = input.nodes.length > 0
+      ? (input.nodes[input.nodes.length - 1] as SurfaceNode).seq
+      : last.seq
     const kind = classifyFailure(error)
     writeHistorianNoProgress(deps.stores, input.sessionId, {
-      endSeq: last.seq,
+      endSeq: surfaceEndSeq,
       at: deps.now?.() ?? Date.now(),
       kind,
       recoveryAttempted: false,

@@ -138,9 +138,9 @@ export const DEFAULT_POLICY: PressurePolicy = {
   historianMaxTokensCeiling: 32_768,
   historianAssumedWindow: 128_000,
   historianMinBudgetTokens: 5_000,
-  baselineTokens: 2000,
+  baselineTokens: 24_000,
   memoryBudgetTokens: 8000,
-  memoryLimit: 40,
+  memoryLimit: 0,
   forceWaitReadyMs: 0,
 }
 

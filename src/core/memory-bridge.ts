@@ -173,6 +173,13 @@ export interface MemoryRecallResult {
   readonly eligibleIds: readonly number[]
   /** The visible rows themselves (pre-budget), for forced-line rendering. */
   readonly eligibleRows: readonly MemoryRow[]
+  /**
+   * Overflow rows from the m[0] pool that did NOT fit the `<project-memory>`
+   * budget (upstream `muralOverflowMemories`). Ordered by category -> importance
+   * DESC -> id ASC so `<mural>` renders recall cues for non-injected memories
+   * rather than repeating rows already shown in full above.
+   */
+  readonly overflowRows?: readonly MemoryRow[]
   /** The identity the recall resolved (recorded in the activity journal). */
   readonly identity?: string
   /** The domains that contributed shared rows, when any are active. */
@@ -1359,6 +1366,17 @@ export function openMemoryBridge(options: MemoryBridgeOptions): MemoryBridge {
             )
           }
           const poolSelected = pick(pool, request.budgetTokens)
+          const selectedPoolIds = new Set(poolSelected.map(row => row.id))
+          const usablePool = scoringActive
+            ? pool.filter(row => !retiredIds.has(row.id))
+            : pool
+          const overflowRows = usablePool
+            .filter(row => !selectedPoolIds.has(row.id))
+            .sort((left, right) =>
+              categoryRank(left.category) - categoryRank(right.category)
+              || (left.category < right.category ? -1 : left.category > right.category ? 1 : 0)
+              || (right.importance ?? -Infinity) - (left.importance ?? -Infinity)
+              || left.id - right.id)
           // MC budgets the additions at 25% of the memory injection budget.
           const deltaSelected = pick(additions, Math.max(1, Math.floor(request.budgetTokens * 0.25)))
           if (poolSelected.length === 0 && deltaSelected.length === 0) return undefined
@@ -1402,6 +1420,7 @@ export function openMemoryBridge(options: MemoryBridgeOptions): MemoryBridge {
             currentMaxMemoryId,
             eligibleIds: rows.map(row => row.id),
             eligibleRows: rows,
+            overflowRows,
             ...context,
           }
           } finally {

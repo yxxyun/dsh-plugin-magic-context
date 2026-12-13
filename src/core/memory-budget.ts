@@ -156,7 +156,7 @@ export function trimToBudgetBySource<T extends RankableMemory>(
     used += cost
   }
   const fits = (cost: number): boolean => used + cost <= budgetTokens
-  const capped = (): boolean => limit !== undefined && selected.length >= limit
+  const capped = (): boolean => limit !== undefined && limit > 0 && selected.length >= limit
   const ordered = [...memories].sort(compareMemoryPriority)
 
   // 1. permanent

@@ -43,7 +43,7 @@ describe('/ctx-embed', () => {
   it('reports "not configured" for status when no corpus path is known', async () => {
     const [command] = harness({})
     const result = await command!.handler({ rawInput: '' })
-    expect(result.kind).toBe('text')
+    expect(result.kind).toBe('success')
     expect(result.text).toContain('not configured')
   })
 
@@ -57,7 +57,7 @@ describe('/ctx-embed', () => {
   it('explains that pause is a setting here, not a command action', async () => {
     const [command] = harness({})
     const result = await command!.handler({ rawInput: 'pause' })
-    expect(result.kind).toBe('text')
+    expect(result.kind).toBe('success')
     expect(result.text).toContain('backfill setting')
   })
 

@@ -21,7 +21,7 @@ interface CommandRegistrar {
     name: string
     description: string
     input?: { hint?: string }
-    handler: (invocation: { rawInput: string }) => Promise<{ kind: 'text' | 'error'; text: string }>
+    handler: (invocation: { rawInput: string }) => Promise<{ kind: 'success' | 'error'; text: string }>
   }): void
 }
 
@@ -75,7 +75,7 @@ export function registerCtxDreamCommand(ctx: Context, deps: DreamCommandDeps): v
       }
       const projects = deps.projects()
       if (projects.length === 0) {
-        return { kind: 'text', text: 'Dreaming is not configured for any project yet.' }
+        return { kind: 'success', text: 'Dreaming is not configured for any project yet.' }
       }
       const runner = deps.runner()
       const outcomes: DreamRunOutcome[] = []
@@ -87,7 +87,7 @@ export function registerCtxDreamCommand(ctx: Context, deps: DreamCommandDeps): v
           },
         }))
       }
-      return { kind: 'text', text: summarise(outcomes) }
+      return { kind: 'success', text: summarise(outcomes) }
     },
   })
 }

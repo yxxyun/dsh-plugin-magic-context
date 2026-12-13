@@ -299,10 +299,30 @@ export function leaseKindFor(task: DreamTaskName): DreamLeaseKind {
 }
 
 /**
- * Lease key: per project, per domain — one project's verify must not block
- * another project's curate.
+ * Tasks whose handler operates globally (not scoped to one `projectPath`).
+ * Scheduling and leasing them once globally prevents N-project fan-out
+ * (e.g. 15× duplicate `backfill-vectors` / `evaluate-smart-notes` /
+ * `review-user-memories` / `prune-journal` / `retrospective` runs per trigger).
+ */
+export const GLOBAL_DREAM_TASKS: ReadonlySet<DreamTaskName> = new Set<DreamTaskName>([
+  'backfill-vectors',
+  'evaluate-smart-notes',
+  'review-user-memories',
+  'prune-journal',
+  'retrospective',
+])
+
+export function isGlobalDreamTask(task: DreamTaskName): boolean {
+  return GLOBAL_DREAM_TASKS.has(task)
+}
+
+/**
+ * Lease key: per project for project-scoped tasks, global for global tasks —
+ * one project's verify must not block another project's curate, while two
+ * processes must not run a global task concurrently under different project keys.
  */
 export function leaseKeyFor(task: DreamTaskName, projectIdentity: string): string {
+  if (isGlobalDreamTask(task)) return `dream:global:${task}`
   return `dream:${leaseKindFor(task)}:${projectIdentity}`
 }
 

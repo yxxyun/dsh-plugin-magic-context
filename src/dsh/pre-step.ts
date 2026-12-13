@@ -168,16 +168,14 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
   const { memoryRecall, memoryWriter, profileWriter, visibleMemoryIdsBySession } = lane
   /** Consecutive defers per session, keyed by reason, to log transitions only. */
   const deferStreak = new Map<string, { reason: string; count: number }>()
-  /** Did this turn's pass fold m[0]? The fail-closed gate needs it. */
-  let baselineUpdatedThisPass = false
-  /** This turn's pressure reading, hoisted for the fail-closed gate. */
-  let pressureThisTurn: number | undefined
-  /** The band this turn's pass landed in; scopes the served check's permission. */
-  let passKindThisTurn: 'execute' | 'defer' | undefined
   /** One-shot flag: a drifted pre-step payload must warn once, not every step. */
   let payloadDriftWarned = false
 
   return async (payload: PreStepPayload, next): Promise<PreStepEnterDecision | { kind: 'reject' }> => {
+    /** Per-turn state (scoped to this invocation, never shared across sessions). */
+    let baselineUpdatedThisPass = false
+    let pressureThisTurn: number | undefined
+    let passKindThisTurn: 'execute' | 'defer' | undefined
     // Engine mount/unmount rides the step band: reconcile is two boolean
     // reads when nothing changed and must never fail the turn.
     deps.reconcileEngine?.()
@@ -264,34 +262,11 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
     //
     // Recording is deliberately narrow. A primer answers "have we answered this
     // before", which only makes sense for a real question — so the gate is a
-    // question mark or an interrogative opener, and the text has to be long enough
-    // to be a question rather than a "?" ping. Everything else is conversation.
-    // Fail-open: evidence collection must never cost a turn.
-    if (deps.recordQuestion !== undefined && liveBoolean(config.memory?.promotePrimers, true)) {
-      try {
-        const prompt = latestUserPromptText(messages)
-        const cwd = payload.agent.session.header?.cwd
-        if (prompt !== undefined && cwd !== undefined && looksLikeQuestion(prompt.text)) {
-          const lastMessage = messages.at(-1)
-          const messageId = String((lastMessage as { id?: unknown } | undefined)?.id ?? prompt.turnKey)
-          // Same key the reader uses. `promotePrimers` is handed the project
-          // IDENTITY (from the dream runner), so writing the raw cwd here left
-          // every candidate unreachable: measured 2026-11-17, three candidate
-          // rows sat under `C:\Users\…\default-workspace` while the runner
-          // looked for `dir:af36666a8eb6` and promoted nothing.
-          deps.recordQuestion({
-            projectPath: resolveIdentitySpec(config.memory?.project ?? cwd) ?? cwd,
-            sessionId,
-            question: prompt.text,
-            sourceMessageTime: Date.now(),
-            sourceStartMessageId: messageId,
-            sourceEndMessageId: messageId,
-          })
-        }
-      } catch {
-        // evidence is advisory; never fail the turn for it
-      }
-    }
+    // Primer candidates are extracted exclusively by the historian (`<primer_candidates>`)
+    // via `management-pass.ts` -> `HistorianDeps.recordQuestions` (matching upstream
+    // `compartment-runner-incremental.ts`). Raw single-turn `?` capture was removed
+    // because it flooded `primer_candidates` with conversational questions that never cluster.
+    void deps.recordQuestion
 
     // Cross-project drift observation: the turn's own text is the only signal
     // DSH gives about WHERE work is happening (there is no per-turn working
@@ -605,7 +580,7 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
               // cues with candidates means every anchor is stale.
               muralCandidates: memoryWriter === undefined || memoryIdentity === undefined
                 ? 0
-                : [...(memoryWriter.muralCueState(memoryIdentity, memories.rows.map(row => row.id)).values())]
+                : [...(memoryWriter.muralCueState(memoryIdentity, (memories.overflowRows ?? memories.rows).map(row => row.id)).values())]
                   .filter(entry => entry.cue !== null && entry.hash !== null).length,
               muralCues: mural.muralCues?.length ?? 0,
               // WHICH rows, not just how many.
@@ -752,18 +727,21 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
           //
           // The historian's ordinal is a 1-based index within its own answer;
           // `historian.ts` has already mapped it onto this span's seq.
-          ...lane.recordQuestion === undefined ? {} : {
+          ...lane.recordQuestion === undefined || !liveBoolean(config.memory?.promotePrimers, true) ? {} : {
             recordQuestions: (collect: {
               sessionId: string
               questions: readonly { atSeq: number; question: string }[]
             }) => {
+              if (memoryIdentity === undefined || memoryIdentity.length === 0) return 0
               let inserted = 0
               for (const candidate of collect.questions) {
                 const id = lane.recordQuestion?.({
-                  projectPath: memoryIdentity ?? '',
+                  projectPath: memoryIdentity,
                   sessionId: collect.sessionId,
                   question: candidate.question,
                   sourceMessageTime: Date.now(),
+                  sourceCompartmentStart: candidate.atSeq,
+                  sourceCompartmentEnd: candidate.atSeq,
                   // The episode anchor is the seq the historian chose; the end is
                   // the same point because a candidate names ONE compartment.
                   sourceStartMessageId: String(candidate.atSeq),
@@ -800,9 +778,9 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
         // means the execute band opened on a headless surface, which should be
         // impossible (no surface ⇒ no usage and no wire defects ⇒ defer), so it
         // is journaled as an anomaly rather than silently dropped.
+        baselineUpdatedThisPass = outcome.baselineUpdated === true
         if (liveBoolean(config.sessionNotices, true)) {
-          baselineUpdatedThisPass = outcome.baselineUpdated === true
-      const notice = appendSessionNotice({ session: payload.agent.session, result: outcome })
+          const notice = appendSessionNotice({ session: payload.agent.session, result: outcome })
           if (notice.ok) {
             journal?.info('session-notice', notice.summary, { seq: notice.seq }, sessionId)
           } else if (notice.reason === 'headless-surface') {
@@ -878,14 +856,19 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
               + (record.cacheWriteTokens ?? 0),
           })),
         ))
-        const wire = calibratedWireEstimate(surfaceTokens(payload.agent.session), accuracy)
-        // The nodes past the last published compartment are what a historian can
-        // still digest. When there are none, "send again" is advice that cannot
-        // work, and the refusal says so instead.
-        const lastCompartmentEnd = stores.baselineState(sessionId)?.maxCompartmentId
-        const historyRemains = lastCompartmentEnd === undefined
-          ? true
-          : enumerateSurfaceNodes(payload.agent.session).some(node => Number(node.seq) > lastCompartmentEnd)
+        // Use the SAME wire basis (`surfaceWireTokens + systemPromptTokens`)
+        // that `estWireTokens` calibrated against, not text-only `surfaceTokens`.
+        const rawWireNow = surfaceWireTokens(payload.agent.session) + (latestSystemPromptTokens ?? 0)
+        const wire = calibratedWireEstimate(rawWireNow, accuracy)
+        // Uncompacted, non-placeholder history remaining on the surface (never
+        // compare event `seq` against compartment count `maxCompartmentId`).
+        const baselineNodeSeq = stores.baselineState(sessionId)?.nodeSeq
+        const coveredSeqs = stores.coveredSeqs(sessionId)
+        const historyRemains = enumerateSurfaceNodes(payload.agent.session).some(node =>
+          node.role !== 'system'
+          && !node.isPlaceholder
+          && node.seq !== baselineNodeSeq
+          && !coveredSeqs.has(node.seq))
         // The tail a reclaim may NOT drop. A request over the limit is only
         // hopeless when THIS alone cannot fit; otherwise dropping reclaimable
         // output would have saved it, and refusing would be wrong.
@@ -1092,9 +1075,16 @@ export function observeSystemPrompt(deps: Pick<PreStepDeps, 'ctx'>): void {
           const tools = prompt.tools === undefined || prompt.tools.length === 0
             ? ''
             : JSON.stringify(prompt.tools)
+          // Hash ONLY the static system prompt + tool definitions (exclude
+          // dynamic `contexts` such as reduce nudges and time reminders so
+          // transient context changes never trigger spurious `system-prompt-changed`
+          // HARD rebuilds). Keep `full` for the wire token size estimate.
+          const staticHead = `${rendered}\n\n${tools}`
           const full = `${rendered}\n\n${contexts}\n\n${tools}`
+          if (staticHead.trim().length > 0) {
+            latestSystemPromptFingerprint = createHash('md5').update(staticHead).digest('hex')
+          }
           if (full.length > 0) {
-            latestSystemPromptFingerprint = createHash('md5').update(full).digest('hex')
             latestSystemPromptTokens = estimateTokens(full)
           }
         } catch (observeError) {
@@ -1142,26 +1132,35 @@ export function injectReduceGuidance(deps: PreStepDeps): void {
             stores.getTag(sessionId, { kind: 'tool-result', callId }))
             .filter(node => node.tagNumber !== undefined)
           if (tagged.length === 0) return ''
-          const tailToolTokens = tagged.reduce((total, node) => total + Math.ceil(node.textLength / 4), 0)
-          const undropped = tagged.filter(node => !node.isPlaceholder)
+          const taggedTokens = tagged.reduce((total, node) => total + Math.ceil(node.textLength / 4), 0)
+          // Upstream `ctx-reduce-nudge.ts`: denominator is the full live tail
+          // (not tagged tool outputs alone — otherwise `undropped / tail` is
+          // trivially 1.0 before any drop and skips gentle/firm/urgent straight
+          // to channel2). Exclude tags already queued in `pending_drops`.
+          const pendingDropTags = new Set(
+            typeof stores.listPendingDrops === 'function' ? stores.listPendingDrops(sessionId) : [],
+          )
+          const liveTailTokens = (() => {
+            try {
+              return Math.max(taggedTokens, surfaceTokens(session))
+            } catch {
+              return taggedTokens
+            }
+          })()
+          const undropped = tagged.filter(node =>
+            !node.isPlaceholder
+            && node.tagNumber !== undefined
+            && !pendingDropTags.has(node.tagNumber))
           const undroppedTokens = undropped.reduce((total, node) => total + Math.ceil(node.textLength / 4), 0)
           const state = reduceTracker.state(sessionId)
           const nudge = decideReduceNudge({
-            tailToolTokens,
+            tailToolTokens: liveTailTokens,
             undroppedTokens,
             realUserTurnCount: state.realUserTurnCount,
             ...state.lastBand === undefined ? {} : { lastBand: state.lastBand },
             lastOrdinal: state.lastOrdinal,
             ...state.lastOrdinalTurn === undefined ? {} : { lastOrdinalTurn: state.lastOrdinalTurn },
           })
-          // The turn MUST be the session's real user-turn count, not a literal:
-          // record persists it as lastOrdinalTurn, and decideReduceNudge's
-          // sticky gap is realUserTurnCount - lastOrdinalTurn. A literal 0 made
-          // the gap read as the WHOLE turn count, so any session past 5 user
-          // turns re-fired its channel2 reminder on every system-prompt
-          // assembly (measured live 2026-10-25: 33 reminders in 11 minutes,
-          // each double-journaled by the host's assemble→preStep-append→
-          // reassemble cycle).
           reduceTracker.record(sessionId, nudge, state.realUserTurnCount)
           if (!nudge.fire || nudge.level === undefined) return ''
           const hints = undropped.slice(0, 4).map(node => ({ tagNumber: node.tagNumber as number }))
@@ -1171,7 +1170,7 @@ export function injectReduceGuidance(deps: PreStepDeps): void {
           journal?.info('pass', `reduce nudge (${nudge.level})`, {
             decision: 'reduce-nudge',
             band: nudge.band,
-            tailToolTokens,
+            tailToolTokens: liveTailTokens,
             undroppedTokens,
           }, sessionId)
           return reminder
@@ -1216,18 +1215,27 @@ export function injectReduceGuidance(deps: PreStepDeps): void {
 export function muralCuesFor(
   writer: { muralCueState(identity: string, ids: readonly number[]): ReadonlyMap<number, { cue: string | null; hash: string | null }> } | undefined,
   identity: string | undefined,
-  memories: { readonly rows: readonly { readonly id: number; readonly content: string }[] } | undefined,
+  memories: {
+    readonly rows: readonly { readonly id: number; readonly content: string; readonly category?: string }[]
+    readonly overflowRows?: readonly { readonly id: number; readonly content: string; readonly category?: string }[]
+  } | undefined,
 ): { muralCues?: readonly string[] } {
-  if (writer === undefined || identity === undefined || memories === undefined || memories.rows.length === 0) return {}
+  // Upstream `muralOverflowMemories`: `<mural>` carries cues for the OVERFLOW
+  // memories that did NOT fit inside `<project-memory>`, not duplicates of the
+  // rows already injected in full above. When `overflowRows` is provided (all
+  // live recall paths), read ONLY `overflowRows`; fall back to `rows` only for
+  // legacy callers that pass a bare `{ rows }` list directly.
+  const targetRows = memories === undefined ? [] : (memories.overflowRows ?? memories.rows)
+  if (writer === undefined || identity === undefined || targetRows.length === 0) return {}
   let state: ReadonlyMap<number, { cue: string | null; hash: string | null }>
   try {
-    state = writer.muralCueState(identity, memories.rows.map(row => row.id))
+    state = writer.muralCueState(identity, targetRows.map(row => row.id))
   } catch {
     // A cue that cannot be read is not a reason to fail a fold.
     return {}
   }
   const cues: string[] = []
-  for (const row of memories.rows) {
+  for (const row of targetRows) {
     const entry = state.get(row.id)
     if (entry === undefined || entry.cue === null || entry.hash === null) continue
     if (entry.cue.trim().length === 0) continue
@@ -1237,7 +1245,7 @@ export function muralCuesFor(
     // here would agree only until someone changes one of them — the cue would then
     // look stale forever and the mural block would silently stop appearing.
     if (cueContentHash(row.content) !== entry.hash) continue
-    cues.push(entry.cue)
+    cues.push(memories?.overflowRows !== undefined ? `#${String(row.id)}: ${entry.cue}` : entry.cue)
   }
   return cues.length === 0 ? {} : { muralCues: cues }
 }

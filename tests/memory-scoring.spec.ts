@@ -20,19 +20,21 @@ describe('S(t) memory scoring', () => {
     expect(hit).toBeCloseTo(Math.min(100, 50 * (1 + 0.4 * Math.log(5))), 6)
   })
 
-  it('decays by the category half-life; hits slow the decay (tau_eff = tau / (1 + beta*k))', () => {
+  it('decays by the category half-life; hits slow the decay (tau_eff = tau * (1 + beta*k))', () => {
     const config = DEFAULT_MEMORY_SCORING
     const now = 1000 * DAY
     // One half-life with no hits: exactly half.
     const noHits = scoreMemory({ importance: 100, category: 'CONFIG_VALUES', hits: 0, lastHitAt: now - 60 * DAY }, config, now)
     expect(noHits).toBeCloseTo(50, 5)
-    // At 30 days the slowdown dominates: tau_eff shrinks to 60/1.8 ≈ 33.3
-    // days, so decay is mild (2^-0.9 ≈ 0.54) and the log-boost applies —
-    // strictly hotter than the untouched row at the same age.
+    // Hits lengthen tau_eff: 60 * (1 + 0.2 * 4) = 108 days, so the hit row
+    // stays hotter than the untouched row both at 30 days AND at 180 days.
     const olderNoHits = scoreMemory({ importance: 100, category: 'CONFIG_VALUES', hits: 0, lastHitAt: now - 30 * DAY }, config, now)
     const withHits = scoreMemory({ importance: 100, category: 'CONFIG_VALUES', hits: 4, lastHitAt: now - 30 * DAY }, config, now)
     expect(olderNoHits).toBeCloseTo(100 * Math.SQRT1_2, 5)
     expect(withHits).toBeGreaterThan(olderNoHits)
+    const longNoHits = scoreMemory({ importance: 100, category: 'CONFIG_VALUES', hits: 0, lastHitAt: now - 180 * DAY }, config, now)
+    const longWithHits = scoreMemory({ importance: 100, category: 'CONFIG_VALUES', hits: 4, lastHitAt: now - 180 * DAY }, config, now)
+    expect(longWithHits).toBeGreaterThan(longNoHits)
   })
 
   it('rows without sidecar stats are favored, not punished', () => {

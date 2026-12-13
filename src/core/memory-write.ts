@@ -1629,18 +1629,24 @@ export function openMemoryWriter(options: MemoryWriterOptions): MemoryWriter {
               )
             }
             const timestamp = now()
+            const clampedImportance = input.importance === undefined
+              ? null
+              : Math.min(100, Math.max(1, Math.round(input.importance)))
             updateMemoryContent.run(
               input.content,
               category,
               hash,
               timestamp,
-              input.importance ?? null,
+              clampedImportance,
               row.id,
             )
-            // §4.3 cleared `shareable`; put back what this edit did not decide to
-            // change, decided from the row as it was read inside this transaction.
+            // Only restore `shareable` when the EDITED content still passes the
+            // shareability guard (fail-closed: an edit that introduces a secret
+            // or local path must never stay shared).
             const restore = sharingToRestore(row)
-            if (restore !== undefined) restoreSharing.run(restore, row.id)
+            if (restore !== undefined && (restore !== 1 || assessShareability(input.content).safe)) {
+              restoreSharing.run(restore, row.id)
+            }
             deleteEmbeddings?.run(row.id)
             deleteVerifications?.run(row.id)
             appendMutation.run(input.identity, 'update', row.id, null, category, input.content, timestamp)
@@ -1815,10 +1821,12 @@ export function openMemoryWriter(options: MemoryWriterOptions): MemoryWriter {
               timestamp,
               target.id,
             )
-            // Same §4.3 restore as `update`: the merge target keeps whatever
-            // sharing it had, and a private target is never promoted by a merge.
+            // Only restore `shareable` when the merged content still passes the
+            // shareability guard (fail-closed on content edits).
             const restoreTarget = sharingToRestore(target)
-            if (restoreTarget !== undefined) restoreSharing.run(restoreTarget, target.id)
+            if (restoreTarget !== undefined && (restoreTarget !== 1 || assessShareability(input.content).safe)) {
+              restoreSharing.run(restoreTarget, target.id)
+            }
             for (const source of sources) {
               supersedeMemory.run(target.id, null, timestamp, source.id)
               appendMutation.run(input.identity, 'superseded', source.id, target.id, null, null, timestamp)
@@ -1966,7 +1974,7 @@ export function openMemoryWriter(options: MemoryWriterOptions): MemoryWriter {
           if (corpusFenced) return []
           const rows = db.prepare(
             `SELECT id FROM memories`
-            + ` WHERE project_path = ? AND status IN ('active','permanent')`
+            + ` WHERE project_path = ? AND status = 'active'`
             + ` AND expires_at IS NOT NULL AND expires_at <= ?`
             + ` ORDER BY id ASC LIMIT ?`,
           ).all(identity, nowAt, Math.max(1, Math.min(500, limit))) as Array<{ id: number }>

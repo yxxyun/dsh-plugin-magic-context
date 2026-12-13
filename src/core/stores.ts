@@ -1658,9 +1658,10 @@ export function openStores(dataDir: string): AdapterStores {
     )
   }
 
-  const queueDrop = (sessionId: string, tagNumber: number, now: number): void => {    db.prepare(
+  const queueDrop = (sessionId: string, tagNumber: number, now: number): void => {
+    db.prepare(
       'INSERT INTO pending_drops(session_id, tag_number, queued_at) VALUES(?, ?, ?) '
-        + 'ON CONFLICT(session_id, tag_number) DO UPDATE SET queued_at = excluded.queued_at '
+        + 'ON CONFLICT(session_id, tag_number) DO UPDATE SET queued_at = excluded.queued_at, landed_event_seq = NULL '
         + 'WHERE landed_event_seq IS NOT NULL',
     ).run(sessionId, tagNumber, now)
   }
