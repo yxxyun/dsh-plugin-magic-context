@@ -1357,8 +1357,9 @@ window.__ModuleLoader__.load({
         // Slot labels (ledger rows the shell projects).
         'title': 'Magic Context',
         'label.telemetry': 'Magic Context 遥测',
-        // The sidebar row + the main panel that hosts the dashboard page.
+        // The settings tab that hosts the dashboard page (nav label + frame title).
         'label.dashboard': 'Magic Context 仪表板',
+        'label.dashboardNav': 'Magic Context',
         'dashboard.frameTitle': 'Magic Context 仪表板',
         'dashboard.reload': '重新加载',
         'dashboard.open': '在新标签页打开',
@@ -1453,6 +1454,7 @@ window.__ModuleLoader__.load({
         'title': 'Magic Context',
         'label.telemetry': 'Magic Context telemetry',
         'label.dashboard': 'Magic Context dashboard',
+        'label.dashboardNav': 'Magic Context',
         'dashboard.frameTitle': 'Magic Context dashboard',
         'dashboard.reload': 'Reload',
         'dashboard.open': 'Open in a new tab',
@@ -2445,13 +2447,12 @@ window.__ModuleLoader__.load({
      * ------------------------------------------------------------------ */
 
     /**
-     * The sidebar row glyph, drawn the way every other panel row draws one: the
-     * shell owns the button, label, tooltip and rail geometry, and this component
-     * contributes only the square glyph at the size the shell asks for.
+     * The settings nav glyph for this plugin's tab.
      *
-     * `data-dsh-panel-entry` is the only DOM this plugin owns inside that
-     * shell-owned row; the L2 skin contract resolves panel ownership through it
-     * (the shell stamps no per-entry hook of its own).
+     * The shell owns the button, label and geometry; this component contributes
+     * only the square glyph. `data-dsh-panel-entry` is the only DOM this plugin
+     * owns inside that shell-owned row, and the L2 skin contract resolves panel
+     * ownership through it (the shell stamps no per-entry hook of its own).
      * @param props - the shell's icon share: square edge and selection state.
      * @returns the decorative dashboard glyph.
      */
@@ -2510,9 +2511,13 @@ window.__ModuleLoader__.load({
         }
       }
 
+      // Settings mounts a section into a pane that has no definite height, where
+      // `height: 100%` resolves to zero and the iframe disappears. The floor is
+      // what makes the same component work in both kinds of container: a sized
+      // one (the old main panel) and an auto-height one (this section).
       return el('div', {
         'data-dsh-mc-dashboard': '',
-        style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
+        style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 520 },
       },
         el('div', {
           style: {
@@ -2551,7 +2556,7 @@ window.__ModuleLoader__.load({
           // page's own renderer needs; nothing else is granted.
           sandbox: 'allow-scripts',
           referrerPolicy: 'no-referrer',
-          style: { flex: '1 1 auto', width: '100%', border: '0', minHeight: 0, background: 'transparent' },
+          style: { flex: '1 1 auto', width: '100%', border: '0', minHeight: 440, background: 'transparent' },
         }),
       )
     }
@@ -2692,35 +2697,41 @@ window.__ModuleLoader__.load({
         }), 'magic-context: settings card')
       })
 
-      // ---- The dashboard as a first-class panel -----------------------------
+      // ---- The dashboard as a settings section ------------------------------
       // The page itself is served by the Host half at `/mc-dashboard` (a route
-      // this plugin owns; see src/dsh/dashboard.ts). Here it becomes a sidebar
-      // row next to Plugins / Schedule / board / skill center / SSH, and a main
-      // panel page — the same two seats `@linxin666/dsh-ssh` takes, which is why
-      // the order sits just after it (50 vs its 40).
+      // this plugin owns; see src/dsh/dashboard.ts). It is a `settings.section`
+      // rather than a sidebar row + main panel: the sidebar is for places the
+      // user works, and a read-only diagnostic page does not belong in that list
+      // beside Plugins / Schedule / SSH. Settings is where an operator already
+      // goes to look at this plugin, and the config form is one tab away.
       //
-      // Both seats go through `slots.inject`: the callback runs only after the
-      // owning shell entry declares the seat, so a shell without them leaves the
-      // row absent instead of failing boot.
+      // `slots.inject` runs the callback only after the settings shell declares
+      // the seat, so a shell without it leaves no tab instead of failing boot.
       ctx.effect(() => {
-        const offRow = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
-          name: 'sidebar.panellist',
+        const offSection = ctx.slots.inject('settings.section', () => ctx.slots.register({
+          name: 'settings.section',
           id: 'magic-context.dashboard',
           order: DASHBOARD_ORDER,
-          label: () => t('label.dashboard'),
-          locale: LOCALE_NS,
-        }, DashboardPanelIcon))
-        const offPage = ctx.slots.inject('main', () => ctx.slots.register({
-          name: 'main',
-          key: 'magic-context.dashboard',
-          order: DASHBOARD_ORDER,
+          // Short on purpose: the settings nav is a narrow column, and the page's
+          // own header already carries the long title.
+          label: () => t('label.dashboardNav'),
           locale: LOCALE_NS,
         }, DashboardPage))
+        // The shell keeps its default glyph when nothing is registered here, so
+        // this is decoration, not structure — and its registration id must equal
+        // the section id or it silently never renders.
+        const offIcon = ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
+          name: 'settings.section.icon',
+          id: 'magic-context.dashboard',
+          order: DASHBOARD_ORDER,
+          label: () => t('label.dashboardNav'),
+          locale: LOCALE_NS,
+        }, DashboardPanelIcon))
         return () => {
-          offRow()
-          offPage()
+          offSection()
+          offIcon()
         }
-      }, 'magic-context: dashboard panel')
+      }, 'magic-context: dashboard section')
     }
 
 
