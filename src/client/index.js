@@ -1147,6 +1147,12 @@ window.__ModuleLoader__.load({
         // Panel v3: absolute context size + the dreamer-slice KPIs.
         lastTokens: num(health.lastTokens),
         lastContextWindow: num(health.lastContextWindow),
+        passLast: obj(health.passLast) === undefined ? undefined : {
+          at: num(health.passLast.at),
+          decision: typeof health.passLast.decision === 'string' ? health.passLast.decision : undefined,
+          band: typeof health.passLast.band === 'string' ? health.passLast.band : undefined,
+          pressure: num(health.passLast.pressure),
+        },
         memoryStats: obj(health.memoryStats) === undefined ? undefined : {
           // `total` was dropped here while the ledger below read it, so `M` always
           // fell through to the recall-row fallback and showed the injection cap
@@ -1334,6 +1340,12 @@ window.__ModuleLoader__.load({
         'ledger.V': '维护验证通过',
         'ledger.R': '维护修订',
         'ledger.E': '本进程错误',
+        'ledger.D': '最近一次管理轮的决策：跑还是等，为什么，几点',
+        'ledger.group.now': '现在',
+        'ledger.group.memory': '记忆',
+        'ledger.group.tick': '维护',
+        'ledger.group.cache': '缓存',
+        'ledger.group.decision': '上次',
         // Operation feed.
         'records.empty': '暂无操作记录',
         'records.noRoute': '此宿主未挂遥测路由',
@@ -1425,6 +1437,12 @@ window.__ModuleLoader__.load({
         'ledger.V': 'Maintenance verifications passed',
         'ledger.R': 'Maintenance revisions',
         'ledger.E': 'Errors in this process',
+        'ledger.D': 'Newest management pass: run or wait, why, when',
+        'ledger.group.now': 'now',
+        'ledger.group.memory': 'memory',
+        'ledger.group.tick': 'tick',
+        'ledger.group.cache': 'cache',
+        'ledger.group.decision': 'last',
         'records.empty': 'No operations recorded yet',
         'records.noRoute': 'This host exposes no telemetry route',
         'records.folded': '×{n}',
@@ -2185,13 +2203,23 @@ window.__ModuleLoader__.load({
         V: t('ledger.V'),
         R: t('ledger.R'),
         E: t('ledger.E'),
+        D: t('ledger.D'),
       }
 
       /** One dense single-letter line; every cell is hoverable and shows its
        * full name through the official Tooltip (when the primitives module
        * exists). Cells stay on one line, wrapping only as a last resort. */
-      const kv = (cells) => {
+      const kv = (cells, group) => {
         const parts = []
+        // A leading group word turns six anonymous letters into three readable
+        // lines ("现在 / 记忆 / 维护"). Before this, understanding one line meant
+        // hovering six cells in turn — the legend existed, but only on demand.
+        if (group !== undefined) {
+          parts.push(el('span', {
+            key: 'group',
+            style: { opacity: 0.55, minWidth: 30, flex: '0 0 auto' },
+          }, group))
+        }
         cells.forEach((cell) => {
           if (cell === '' || cell === undefined || cell === null) return
           const label = LEDGER_LABELS[cell.charAt(0)]
@@ -2203,11 +2231,12 @@ window.__ModuleLoader__.load({
         if (parts.length === 0) return null
         const withSeparators = []
         parts.forEach((part, index) => {
-          if (index > 0) withSeparators.push(el('span', { key: 'sep-' + index, style: { opacity: 0.45 } }, '·'))
+          const label = group !== undefined && index === 1
+          if (index > 0 && !label) withSeparators.push(el('span', { key: 'sep-' + index, style: { opacity: 0.45 } }, '·'))
           withSeparators.push(part)
         })
         return el('div', {
-          key: 'kv-' + cells.filter(Boolean).join('').slice(0, 10),
+          key: 'kv-' + (group || '') + cells.filter(Boolean).join('').slice(0, 10),
           style: { display: 'flex', flexWrap: 'wrap', columnGap: 6, rowGap: 2, padding: '2.5px 0', fontVariantNumeric: 'tabular-nums', alignItems: 'baseline', minWidth: 0 },
         }, withSeparators)
       }
@@ -2254,24 +2283,39 @@ window.__ModuleLoader__.load({
           ? hard.reasons
           : hard.reason === undefined ? undefined : [hard.reason]
       const hardText = hardList === undefined ? '' : 'H ' + hardList.join('+')
+      // The decision line: the one thing a reader acts on. "defer at 19.9%" and
+      // "execute at 30.1%" are the same sentence to the adapter and opposite
+      // instructions to the operator, and neither the pressure nor the ledger
+      // can imply which one the last pass reached.
+      const pass = health.passLast
+      const decisionText = pass === undefined || pass.decision === undefined
+        ? ''
+        : 'D ' + pass.decision + (pass.band !== undefined ? ' (' + pass.band + ')' : '')
+          + (typeof pass.pressure === 'number' ? ' · ' + pass.pressure.toFixed(1) + '%' : '')
+          + (typeof pass.at === 'number' ? ' · ' + timeOf(pass.at) : '')
       const summaryRows = [
         kv([
           pressureExact !== undefined ? 'O ' + pressureExact + '%' : '',
           health.lastTokens !== undefined && health.lastContextWindow
             ? 'L ' + compactTok(health.lastTokens) + '/' + compactTok(health.lastContextWindow)
             : '',
+        ], t('ledger.group.now')),
+        kv([
           projectTotal !== undefined ? 'M ' + fmtInt(projectTotal) : '',
           health.promote24h > 0 ? 'P ' + fmtInt(health.promote24h) : '',
           health.memoryStats !== undefined && health.memoryStats.unverified !== undefined
             ? 'U ' + fmtInt(health.memoryStats.unverified)
             : '',
+        ], t('ledger.group.memory')),
+        kv([
           mt === undefined ? '' : typeof mt.at === 'number' ? 'T ' + timeShort(mt.at) : 'T',
           mt !== undefined && mt.expired ? 'K ' + fmtInt(mt.expired) : '',
           mt !== undefined && mt.verified ? 'V ' + fmtInt(mt.verified) : '',
           mt !== undefined && mt.updated ? 'R ' + fmtInt(mt.updated) : '',
           errorsSinceBoot > 0 ? 'E ' + fmtInt(errorsSinceBoot) : '',
-        ]),
-        kv([cacheText, servedText, hardText]),
+        ], t('ledger.group.tick')),
+        kv([cacheText, servedText, hardText], t('ledger.group.cache')),
+        kv([decisionText], t('ledger.group.decision')),
       ]
 
       const records = recordsOf(state.recent, t)
