@@ -1148,6 +1148,13 @@ window.__ModuleLoader__.load({
         lastTokens: num(health.lastTokens),
         lastContextWindow: num(health.lastContextWindow),
         memoryStats: obj(health.memoryStats) === undefined ? undefined : {
+          // `total` was dropped here while the ledger below read it, so `M` always
+          // fell through to the recall-row fallback and showed the injection cap
+          // (40 = memoryLimit) instead of the project's memory count — measured
+          // 2026-12-13 on a session whose identity held 1 106 rows. The two numbers
+          // differ by two orders of magnitude, and the legend already called this
+          // one "memories in this project".
+          total: num(health.memoryStats.total),
           verified: num(health.memoryStats.verified),
           unverified: num(health.memoryStats.unverified),
         },
