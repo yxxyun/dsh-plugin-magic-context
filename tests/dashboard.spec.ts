@@ -284,6 +284,107 @@ describe('dashboard data', () => {
     expect(page).toContain('kfmt')
   })
 
+  it('groups sessions by the workspace directory that holds them', () => {
+    const stores = tempStore()
+    seed(stores, 'sess-w1')
+    seed(stores, 'sess-w2')
+    // The workspace is not in any adapter table: it is the host's directory name.
+    // Pinned here because the fallback label must never be silently empty — an
+    // unknown workspace reads as "(未知工作区)" rather than vanishing.
+    const service = createDashboardService({
+      stores,
+      meta: () => ({}),
+      sessionWorkspaces: () => new Map([['sess-w1', '--C-Proj--']]),
+    })
+    const payload = call(service, '/mc-dashboard/api/sessions').json() as {
+      sessions: Array<Record<string, unknown>>
+    }
+    const byId = new Map(payload.sessions.map(row => [row.sessionId as string, row]))
+    expect(byId.get('sess-w1')).toMatchObject({ workspace: '--C-Proj--' })
+    expect(byId.get('sess-w2')?.workspace).toBeUndefined()
+  })
+
+  it('counts the directive pool without serving a word of it', () => {
+    const stores = tempStore()
+    const service = createDashboardService({
+      stores,
+      meta: () => ({}),
+      directivePool: {
+        countCandidates: () => 919,
+        listCandidates: () => [
+          { id: 1, sessionId: 'sess-a', createdAt: 5_000 },
+          { id: 2, sessionId: 'sess-a', createdAt: 7_000 },
+          { id: 3, sessionId: 'sess-b', createdAt: 6_000 },
+        ],
+      },
+    })
+    const payload = call(service, '/mc-dashboard/api/directives').json() as Record<string, unknown>
+    expect(payload).toMatchObject({ available: true, total: 919, listed: 3, oldest: 5_000, newest: 7_000 })
+    // The whole point of the narrower dep: no `content` field can appear here even
+    // if a future writer adds one, because this route never asks for it.
+    const rows = payload.candidates as Array<Record<string, unknown>>
+    expect(rows.every(row => Object.keys(row).includes('content') === false)).toBe(true)
+    expect((payload.sessions as Array<{ sessionId: string; count: number }>)[0]).toMatchObject({ sessionId: 'sess-a', count: 2 })
+  })
+
+  it('buckets the 24h trend and leaves quiet buckets empty', () => {
+    const stores = tempStore()
+    seed(stores, 'sess-t')
+    const now = 2_000_000_000_000
+    const service = createDashboardService({ stores, meta: () => ({}), now: () => now })
+    const payload = call(service, '/mc-dashboard/api/trend').json() as {
+      buckets: number
+      pressure: Array<number | null>
+      cacheHit: Array<number | null>
+    }
+    expect(payload.buckets).toBe(96)
+    expect(payload.pressure).toHaveLength(96)
+    // A quiet bucket is null, not 0: an hour with no reading is not an hour at
+    // zero pressure, and drawing it as 0 invents a cliff.
+    expect(payload.pressure.filter(value => value === null).length).toBeGreaterThan(90)
+    expect(payload.cacheHit.every(value => value === null)).toBe(true)
+  })
+
+  it('serves the cache page with buckets, rebuilds and pass decisions', () => {
+    const stores = tempStore()
+    seed(stores, 'sess-c')
+    stores.appendJournal({
+      at: 4_000,
+      level: 'info',
+      kind: 'baseline',
+      sessionId: 'sess-c',
+      summary: 'baseline HARD rebuild (epoch 7)',
+      data: { mode: 'hard', epoch: 7, hardReason: 'ttl-fold', hardReasons: ['ttl-fold', 'system-prompt-changed'], estSurfaceTokens: 12345 },
+    } as never)
+    stores.appendJournal({
+      at: 5_000,
+      level: 'info',
+      kind: 'pass',
+      sessionId: 'sess-c',
+      summary: 'defer (below-threshold) at 30.0%',
+      data: { decision: 'defer', band: 'below-threshold' },
+    } as never)
+    const service = createDashboardService({ stores, meta: () => ({}) })
+    const payload = call(service, '/mc-dashboard/api/cache').json() as {
+      hardRebuilds: Array<Record<string, unknown>>
+      recentPasses: Array<Record<string, unknown>>
+      window24h: Record<string, unknown>
+    }
+    // Only HARD rebuilds are listed: a soft one does not cost the cache, so
+    // listing it would explain a miss with an event that did not cause it.
+    expect(payload.hardRebuilds).toHaveLength(1)
+    expect(payload.hardRebuilds[0]).toMatchObject({
+      epoch: 7,
+      reasons: ['ttl-fold', 'system-prompt-changed'],
+      surfaceTokens: 12345,
+      at: 4_000,
+    })
+    // The decisions are what the buckets cannot say: the adapter looked and
+    // deferred. Newest first, so the reader sees the standing state.
+    expect(payload.recentPasses[0]).toMatchObject({ decision: 'defer', band: 'below-threshold', at: 5_000 })
+    expect(payload.window24h).toBeTypeOf('object')
+  })
+
   it('answers 404 for an unknown session and 400 without one', () => {
     const stores = tempStore()
     seed(stores, 'sess-a')

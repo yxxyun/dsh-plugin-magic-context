@@ -39,6 +39,7 @@ import { sessionOf } from './telemetry.ts'
 // (including the dashboard's own tests) import it from this module's surface.
 export { sessionOf }
 import type { AdapterStores, SessionSummaryRow } from '../core/stores.ts'
+import { scanSessionWorkspaces } from '../core/session-sweep.ts'
 import { SCHEMA_VERSION } from '../core/stores.ts'
 import type { Journal, JournalLevel } from '../core/journal.ts'
 import type { MemoryWriter } from '../core/memory-write.ts'
@@ -70,6 +71,29 @@ export interface DashboardDeps {
    * empty list that would read as "no memories".
    */
   readonly memoryWriter?: MemoryWriter
+  /**
+   * The user-directive pool, metadata only.
+   *
+   * Deliberately narrower than `ProfileWriter`: the dashboard is unauthenticated
+   * beyond the loopback bind, and candidate rows ARE prose the user wrote about
+   * themselves. This slice can count, date and attribute them; it cannot read a
+   * word of them, so the page cannot leak what it never receives.
+   */
+  readonly directivePool?: {
+    countCandidates(): number
+    listCandidates(limit: number): readonly {
+      readonly id: number
+      readonly sessionId?: string
+      readonly compartmentStart?: number
+      readonly compartmentEnd?: number
+      readonly createdAt?: number
+    }[]
+  }
+  /**
+   * Session id → workspace key. Injectable so a test never touches the filesystem;
+   * absent means "scan the host's sessions directory".
+   */
+  readonly sessionWorkspaces?: () => Map<string, string>
   /** Live adapter state for the header. */
   readonly meta: () => {
     readonly engine?: string
@@ -89,6 +113,12 @@ export interface DashboardService {
   sessions(): Record<string, unknown>
   overview(): Record<string, unknown>
   session(sessionId: string): Record<string, unknown> | undefined
+  /** The cache page: 24h economy, the misses behind it, and the rebuilds that caused them. */
+  cache(): Record<string, unknown>
+  /** The user-directive pool: counted and dated, never quoted. */
+  directives(): Record<string, unknown>
+  /** 24h pressure and cache-hit series, 15-minute buckets. */
+  trend(): Record<string, unknown>
   journalTail(limit: number, sessionId?: string): Record<string, unknown>
   projects(): Record<string, unknown>
   /** The page itself (one string; cheap to rebuild, no template engine). */
@@ -143,13 +173,25 @@ export function createDashboardService(deps: DashboardDeps): DashboardService {
   }
 
   const sessions = (): Record<string, unknown> => {
+    // One two-level readdir per request. Cheap next to the aggregate query it
+    // joins against, and the only source that knows a session's workspace.
+    const workspaces = deps.sessionWorkspaces?.() ?? safe(() => scanSessionWorkspaces(), new Map<string, string>())
     const rows: readonly SessionSummaryRow[] = safe(() => deps.stores.listSessions(500), [])
     const live = new Set(safe(() => deps.liveSessions?.() ?? [], []))
     return {
       generatedAt: now(),
       schemaVersion: SCHEMA_VERSION,
       dbPath: safe(() => deps.stores.dbPath, ''),
-      sessions: rows.map(row => ({ ...row, live: live.has(row.sessionId) })),
+      // The workspace key comes from the host's own directory layout, because
+      // nothing in the adapter records a cwd: see `scanSessionWorkspaces`.
+      sessions: rows.map(row => {
+        const workspace = workspaces.get(row.sessionId)
+        return {
+          ...row,
+          live: live.has(row.sessionId),
+          ...workspace === undefined ? {} : { workspace },
+        }
+      }),
     }
   }
 
@@ -207,6 +249,18 @@ export function createDashboardService(deps: DashboardDeps): DashboardService {
       // which is the only part a reader can act on: measured 2026-11-19, 59 of
       // 1,118 request pairs accounted for 92% of the miss tokens and all of them
       // were gaps past the provider's 5-minute cache TTL.
+      // What pressure is at RIGHT NOW, so the first screen answers "is it tight"
+      // before any 24h aggregate does. Newest reading only; journal rows are
+      // newest-first, so the first match wins without a sort.
+      pressureNow: (() => {
+        const entry = safe(() => deps.stores.listJournal({ limit: 120 }), [])
+          .find(row => row.kind === 'context-pressure')
+        if (entry === undefined || entry.data === undefined) return undefined
+        const tokens = typeof entry.data.projectedTokens === 'number' ? entry.data.projectedTokens : undefined
+        const window = typeof entry.data.contextWindow === 'number' ? entry.data.contextWindow : undefined
+        if (tokens === undefined || window === undefined || window <= 0) return undefined
+        return { at: entry.at, tokens, window, percent: tokens / window * 100 }
+      })(),
       cache24h: cacheWindow(),
       // What the newest pass did to the cacheable prefix, and why the newest
       // baseline folded. Both are single-row reads: the panel already renders
@@ -331,6 +385,153 @@ export function createDashboardService(deps: DashboardDeps): DashboardService {
     }
   }
 
+  /**
+   * The cache page: what a request costs, and why it stopped being free.
+   *
+   * The pill already answers "is the prefix intact right now" in two letters. This
+   * route answers the questions those two letters cannot: WHEN the misses happened
+   * (the buckets — a gap past the provider's cache TTL is a different fix from a
+   * prefix we rewrote), WHICH rebuilds forced them, and what the passes decided in
+   * between. Measured 2026-11-19 the panel could show a 12% hit rate and give no
+   * way to tell an idle-gap miss from a rewrite, which are opposite problems.
+   *
+   * Every read is a bounded journal scan (`limit`), never a full-table walk.
+   */
+  const cachePage = (): Record<string, unknown> => {
+    const entries = safe(() => deps.stores.listJournal({ limit: 600 }), [])
+    const hardRebuilds: Record<string, unknown>[] = []
+    const recentPasses: Record<string, unknown>[] = []
+    for (const entry of entries) {
+      if (entry.kind === 'baseline' && entry.data !== undefined && entry.data.mode === 'hard') {
+        if (hardRebuilds.length >= 40) continue
+        const reasons = Array.isArray(entry.data.hardReasons)
+          ? entry.data.hardReasons.filter((item): item is string => typeof item === 'string')
+          : typeof entry.data.hardReason === 'string' ? [entry.data.hardReason] : []
+        hardRebuilds.push({
+          at: entry.at,
+          reasons,
+          ...typeof entry.data.epoch === 'number' ? { epoch: entry.data.epoch } : {},
+          ...typeof entry.data.estSurfaceTokens === 'number' ? { surfaceTokens: entry.data.estSurfaceTokens } : {},
+        })
+        continue
+      }
+      if (entry.kind === 'pass' && recentPasses.length < 24) {
+        const data = entry.data ?? {}
+        recentPasses.push({
+          at: entry.at,
+          decision: typeof data.decision === 'string' ? data.decision : undefined,
+          band: typeof data.band === 'string' ? data.band : undefined,
+          ...entry.sessionId === undefined ? {} : { sessionId: entry.sessionId },
+        })
+      }
+      if (hardRebuilds.length >= 40 && recentPasses.length >= 24) break
+    }
+    return {
+      generatedAt: now(),
+      window24h: cacheWindow(),
+      ...servedLast(),
+      hardRebuilds,
+      recentPasses,
+    }
+  }
+
+  /**
+   * The user-directive pool, counted and dated — never quoted.
+   *
+   * The review lane judges these candidates one batch at a time, so the questions
+   * worth answering are "how big is the backlog", "how old is its oldest row" and
+   * "which sessions produced it" — all of which are metadata. The prose stays in
+   * the corpus; this route has no auth beyond the loopback bind.
+   */
+  const directives = (): Record<string, unknown> => {
+    const pool = deps.directivePool
+    if (pool === undefined) {
+      return { generatedAt: now(), available: false, total: 0, candidates: [] }
+    }
+    const total = safe(() => pool.countCandidates(), 0)
+    const rows = safe(() => pool.listCandidates(500), [])
+    const bySession = new Map<string, number>()
+    let oldest: number | undefined
+    let newest: number | undefined
+    for (const row of rows) {
+      const key = row.sessionId ?? '(unknown session)'
+      bySession.set(key, (bySession.get(key) ?? 0) + 1)
+      if (typeof row.createdAt === 'number') {
+        if (oldest === undefined || row.createdAt < oldest) oldest = row.createdAt
+        if (newest === undefined || row.createdAt > newest) newest = row.createdAt
+      }
+    }
+    return {
+      generatedAt: now(),
+      available: true,
+      total,
+      // The page shows `total` when the pool is bigger than one read, so the two
+      // numbers must not silently disagree.
+      listed: rows.length,
+      oldest,
+      newest,
+      sessions: [...bySession.entries()]
+        .map(([sessionId, count]) => ({ sessionId, count }))
+        .sort((left, right) => right.count - left.count),
+      candidates: rows.map(row => ({
+        id: row.id,
+        ...row.sessionId === undefined ? {} : { sessionId: row.sessionId },
+        ...row.compartmentStart === undefined ? {} : { compartmentStart: row.compartmentStart },
+        ...row.compartmentEnd === undefined ? {} : { compartmentEnd: row.compartmentEnd },
+        ...row.createdAt === undefined ? {} : { createdAt: row.createdAt },
+      })),
+    }
+  }
+
+  /**
+   * 24h series, bucketed to 15 minutes.
+   *
+   * A snapshot cannot answer "getting better or worse", which is the only question
+   * a trend exists for. Two series, both already recorded: pressure from the
+   * `context-pressure` rows, cache hit rate from the per-request usage rows. Empty
+   * buckets are `null`, never zero — a quiet hour is not an hour at 0% pressure.
+   */
+  const trend = (): Record<string, unknown> => {
+    const since = since24h()
+    const buckets = 96
+    const step = DAY_MS / buckets
+    const pressure = new Array<number | null>(buckets).fill(null)
+    const pressureSum = new Array<number>(buckets).fill(0)
+    const pressureSeen = new Array<number>(buckets).fill(0)
+    const hitSum = new Array<number>(buckets).fill(0)
+    const hitSeen = new Array<number>(buckets).fill(0)
+    const hit = new Array<number | null>(buckets).fill(null)
+    const indexOf = (at: number): number => Math.min(buckets - 1, Math.max(0, Math.floor((at - since) / step)))
+
+    for (const entry of safe(() => deps.stores.listJournal({ limit: 2_000 }), [])) {
+      if (entry.at < since) break
+      if (entry.kind !== 'context-pressure' || entry.data === undefined) continue
+      const tokens = entry.data.projectedTokens
+      const window = entry.data.contextWindow
+      if (typeof tokens !== 'number' || typeof window !== 'number' || window <= 0) continue
+      const index = indexOf(entry.at)
+      pressureSum[index] = (pressureSum[index] ?? 0) + tokens / window * 100
+      pressureSeen[index] = (pressureSeen[index] ?? 0) + 1
+    }
+    for (const row of safe(() => deps.stores.listUsageSince(since), [])) {
+      const read = row.cacheReadTokens ?? 0
+      const input = row.inputTokens ?? 0
+      if (read <= 0 && input <= 0) continue
+      const index = indexOf(row.recordedAt)
+      const total = read + input
+      if (total <= 0) continue
+      hitSum[index] = (hitSum[index] ?? 0) + read / total
+      hitSeen[index] = (hitSeen[index] ?? 0) + 1
+    }
+    for (let index = 0; index < buckets; index += 1) {
+      const seenPressure = pressureSeen[index] ?? 0
+      if (seenPressure > 0) pressure[index] = (pressureSum[index] ?? 0) / seenPressure
+      const seenHit = hitSeen[index] ?? 0
+      if (seenHit > 0) hit[index] = (hitSum[index] ?? 0) / seenHit * 100
+    }
+    return { generatedAt: now(), since, bucketMs: step, buckets, pressure, cacheHit: hit }
+  }
+
   const session = (sessionId: string): Record<string, unknown> | undefined => {
     const row = safe(() => deps.stores.listSessions(500), []).find(entry => entry.sessionId === sessionId)
     if (row === undefined) return undefined
@@ -439,6 +640,9 @@ export function createDashboardService(deps: DashboardDeps): DashboardService {
     sessions,
     overview,
     session,
+    cache: cachePage,
+    directives,
+    trend,
     journalTail,
     projects,
     html: () => PAGE,
@@ -474,6 +678,18 @@ export function createDashboardService(deps: DashboardDeps): DashboardService {
         sendJson(res, 200, projects())
         return
       }
+      if (path === '/api/cache') {
+        sendJson(res, 200, cachePage())
+        return
+      }
+      if (path === '/api/directives') {
+        sendJson(res, 200, directives())
+        return
+      }
+      if (path === '/api/trend') {
+        sendJson(res, 200, trend())
+        return
+      }
       if (path === '/api/journal') {
         sendJson(res, 200, journalTail(
           limitOf(requestUrl.searchParams.get('limit'), 200, 2_000),
@@ -496,7 +712,7 @@ export function createDashboardService(deps: DashboardDeps): DashboardService {
       }
       sendJson(res, 404, {
         error: 'unknown dashboard route',
-        routes: ['/', '/api/overview', '/api/sessions', '/api/projects', '/api/journal', '/api/session?session=<id>'],
+        routes: ['/', '/api/overview', '/api/sessions', '/api/projects', '/api/cache', '/api/directives', '/api/trend', '/api/journal', '/api/session?session=<id>'],
       })
     },
   }
@@ -570,6 +786,8 @@ const PAGE = `<!doctype html>
   tr:last-child td { border-bottom: none; }
   td.num { font-variant-numeric: tabular-nums; text-align: right; }
   tbody tr.row { cursor: pointer; }
+  tbody tr.group td { padding-top: 14px; border-bottom: none; }
+tbody tr.group strong { font-weight: 600; }
   tbody tr.row:hover { background: #ffffff08; }
   .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; }
   .dim { color: var(--dim); }
@@ -595,6 +813,11 @@ const PAGE = `<!doctype html>
     border-radius: 6px; padding: 5px 9px; font: inherit; min-width: 220px;
   }
   a { color: var(--accent); }
+  .trend { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+    padding: 10px 12px; margin-bottom: 14px; }
+  .trend svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .trend .legend { display: flex; gap: 14px; font-size: 11px; color: var(--dim); margin-top: 6px; }
+  .trend .swatch { display: inline-block; width: 9px; height: 2px; vertical-align: middle; margin-right: 4px; }
   footer { color: var(--dim); font-size: 11px; padding: 0 20px 24px; max-width: 1180px; }
 </style>
 </head>
@@ -606,11 +829,16 @@ const PAGE = `<!doctype html>
     <button data-tab="overview" aria-current="page">概览</button>
     <button data-tab="sessions">会话</button>
     <button data-tab="projects">项目记忆</button>
+    <button data-tab="cache">缓存</button>
+    <button data-tab="directives">用户指令</button>
     <button data-tab="journal">日志</button>
   </nav>
 </header>
 <main>
   <section id="overview" class="active">
+    <h2>现在</h2>
+    <div class="grid" id="ov-now"></div>
+    <h2>存量</h2>
     <div class="grid" id="ov-cards"></div>
     <h2>24 小时活动</h2>
     <div class="grid" id="ov-rollup"></div>
@@ -643,6 +871,48 @@ const PAGE = `<!doctype html>
     </table>
   </section>
 
+  <section id="cache">
+    <div class="grid" id="cache-cards"></div>
+    <h2>24 小时走势</h2>
+    <div id="trend-chart" class="trend"></div>
+    <h2>未命中出现在什么时候</h2>
+    <p class="dim" style="margin:0 0 8px">
+      同一个命中率背后是两种完全相反的问题：<strong>间隔太久</strong>是空闲把 provider 的 5 分钟缓存放凉了，能靠 TTL 折叠挽回；
+      <strong>前缀被改</strong>是我们自己重写了开头，只能靠不再重写来解决。
+    </p>
+    <table>
+      <thead><tr>
+        <th>距上一次请求</th><th class="num">未命中 tokens</th><th class="num">占比</th><th class="num">请求数</th>
+      </tr></thead>
+      <tbody id="cache-buckets"></tbody>
+    </table>
+    <h2>最近硬重建</h2>
+    <table>
+      <thead><tr>
+        <th>时间</th><th>原因</th><th class="num">epoch</th><th class="num">surface tokens</th>
+      </tr></thead>
+      <tbody id="cache-rebuilds"></tbody>
+    </table>
+    <h2>最近的决策</h2>
+    <table>
+      <thead><tr><th>时间</th><th>决策</th><th>band</th><th>会话</th></tr></thead>
+      <tbody id="cache-passes"></tbody>
+    </table>
+  </section>
+
+
+  <section id="directives">
+    <div class="grid" id="dir-cards"></div>
+    <p class="dim" style="margin:0 0 8px">
+      这里只显示<strong>元数据</strong>：候选条目的正文是用户自己写的判断，不经过这个只认证 loopback 的只读面。
+      要看正文用 <span class="mono">ctx_memory</span> 的 review 通道。
+    </p>
+    <h2>候选来源</h2>
+    <table>
+      <thead><tr><th>会话</th><th class="num">条数</th></tr></thead>
+      <tbody id="dir-sessions"></tbody>
+    </table>
+  </section>
 
   <section id="journal">
     <div class="toolbar">
@@ -731,8 +1001,30 @@ const PAGE = `<!doctype html>
       // total miss and sends the reader hunting a problem that may not exist.
       ? 'provider 未上报缓存用量'
       : num(cache.missTokens) + ' miss · ' + num(cache.requests) + ' 次请求'
-    write('ov-cards',
+    // The first strip answers "is it tight right now", which is why anyone opens
+    // this page; the stock cards below answer "how much is there".
+    var now = data.pressureNow || {}
+    var servedNow = data.servedLast || {}
+    var servedView = servedNow.served || {}
+    var pct = typeof now.percent === 'number' ? now.percent : undefined
+    var pctText = pct === undefined ? '—' : pct.toFixed(2) + '%'
+    var pctTone = pct === undefined ? '' : pct >= 85 ? ' color:#e5484d' : pct >= 60 ? ' color:#d08700' : ' color:#22a06b'
+    write('ov-now',
+      '<div class="card"><div class="k">压力</div><div class="v" style="font-size:20px' + pctTone + '">' + pctText + '</div>'
+        + '<div class="dim" style="font-size:11px">'
+        + (typeof now.tokens === 'number' ? num(now.tokens) + ' / ' + kfmt(now.window) + ' tok · ' + ago(now.at) + ' 前' : 'provider 未上报窗口')
+        + '</div></div>' +
       card('缓存命中', cacheValue, cacheHint) +
+      card('前缀', servedView.known === false ? '未知'
+        : servedView.known === true ? (servedView.prefixIntact ? '完整' : '被改写')
+          : '—',
+        servedView.known === true && servedView.at ? ago(servedView.at) + ' 前检查' : '') +
+      card('待落地回收', num(t.pendingDrops)))
+
+    // The cache figure and the pending-drop count moved up to the "now" strip,
+    // where they answer a question; repeating them here would just be two cards
+    // saying the same thing one line apart.
+    write('ov-cards',
       card('压缩快照', num(t.compartments), '已落地 ' + num(t.landedCompartments)) +
       card('待落地回收', num(t.pendingDrops)) +
       card('笔记', num(t.notes)) +
@@ -790,18 +1082,47 @@ const PAGE = `<!doctype html>
       write('sess-body', '<tr><td colspan="9" class="empty">没有会话</td></tr>')
       return
     }
-    write('sess-body', rows.map(function (row) {
-      return '<tr class="row" data-session="' + esc(row.sessionId) + '">'
-        + '<td class="mono">' + esc(row.sessionId) + '</td>'
-        + '<td>' + (row.live ? '<span class="pill live">在线</span>' : '<span class="dim">历史</span>') + '</td>'
-        + '<td class="num">' + bar(row.latestPressure) + '</td>'
-        + '<td class="num">' + num(row.landedCompartments) + ' / ' + num(row.compartments) + '</td>'
-        + '<td class="num">' + num(row.journalRows) + '</td>'
-        + '<td class="num">' + num(row.usageRows) + '</td>'
-        + '<td class="num">' + num(row.pendingDrops) + '</td>'
-        + '<td class="num">' + num(row.notes) + '</td>'
-        + '<td><span title="' + esc(clock(row.lastAt)) + '">' + ago(row.lastAt) + ' 前</span></td>'
-        + '</tr>'
+    // Grouped by workspace, because a flat list of 200 sessions from 15 workspaces
+    // answers no question: the row an operator wants is the one in the workspace
+    // they are working in, and nothing in the session id says which that is. The
+    // host's directory layout is the only source (see scanSessionWorkspaces in core/session-sweep.ts).
+    var groups = {}
+    var order = []
+    rows.forEach(function (row) {
+      var key = row.workspace || '(未知工作区)'
+      if (groups[key] === undefined) {
+        groups[key] = { label: key, rows: [], live: 0, last: 0 }
+        order.push(key)
+      }
+      var group = groups[key]
+      group.rows.push(row)
+      if (row.live) group.live += 1
+      if (typeof row.lastAt === 'number' && row.lastAt > group.last) group.last = row.lastAt
+    })
+    // Newest workspace first; within a group the server's own recency order holds.
+    order.sort(function (a, b) { return groups[b].last - groups[a].last })
+    write('sess-body', order.map(function (key) {
+      var group = groups[key]
+      var head = '<tr class="group"><td colspan="9">'
+        + '<strong>' + esc(group.label) + '</strong>'
+        + '<span class="dim"> · ' + group.rows.length + ' 个会话'
+        + (group.live > 0 ? ' · ' + group.live + ' 在线' : '')
+        + (group.last > 0 ? ' · 最后活动 ' + ago(group.last) + ' 前' : '')
+        + '</span></td></tr>'
+      var body = group.rows.map(function (row) {
+        return '<tr class="row" data-session="' + esc(row.sessionId) + '">'
+          + '<td class="mono">' + esc(row.sessionId) + '</td>'
+          + '<td>' + (row.live ? '<span class="pill live">在线</span>' : '<span class="dim">历史</span>') + '</td>'
+          + '<td class="num">' + bar(row.latestPressure) + '</td>'
+          + '<td class="num">' + num(row.landedCompartments) + ' / ' + num(row.compartments) + '</td>'
+          + '<td class="num">' + num(row.journalRows) + '</td>'
+          + '<td class="num">' + num(row.usageRows) + '</td>'
+          + '<td class="num">' + num(row.pendingDrops) + '</td>'
+          + '<td class="num">' + num(row.notes) + '</td>'
+          + '<td><span title="' + esc(clock(row.lastAt)) + '">' + ago(row.lastAt) + ' 前</span></td>'
+          + '</tr>'
+      }).join('')
+      return head + body
     }).join(''))
   }
 
@@ -838,6 +1159,175 @@ const PAGE = `<!doctype html>
     }).join(''))
   }
 
+  // ── cache ─────────────────────────────────────────────────────────────────
+  /**
+   * The cache page.
+   *
+   * A hit rate alone cannot be acted on: the same 60% means "the machine idled"
+   * (a TTL problem, and the idle fold already recovers it) or "we keep rewriting
+   * the prefix" (a policy problem, and nothing recovers it). So the buckets lead,
+   * the rebuilds explain them, and the pass decisions show what the adapter did
+   * about it — in that order, because that is the order an operator asks.
+   */
+  function renderCache(data) {
+    var w = data.window24h || {}
+    var reported = w.reported === true
+    var served = data.served || {}
+    var last = data.hardRebuild || {}
+    var rebuilds = data.hardRebuilds || []
+    var passes = data.recentPasses || []
+
+    var hit = reported && typeof w.hitRate === 'number' ? Math.round(w.hitRate * 100) + '%' : '—'
+    var servedText = served.known !== true ? '未知'
+      : served.prefixIntact === true ? '完整'
+        : served.previousWasFirst === true ? '首次请求'
+          : '被改写'
+    write('cache-cards',
+      card('24h 命中率', hit, reported ? num(w.requests) + ' 次请求' : 'provider 未上报缓存用量') +
+      card('未命中 tokens', reported ? num(w.missTokens) : '—',
+        reported ? '整段 ' + num(w.totalMiss || 0) + ' · 部分 ' + num(w.partialMiss || 0) : '') +
+      card('前缀', servedText, served.known === true && served.at ? ago(served.at) + ' 前检查' : '') +
+      card('最近硬重建', last.at ? ago(last.at) + ' 前' : '—',
+        (last.reasons || (last.reason ? [last.reason] : [])).join(' + ') || ''))
+
+    var buckets = w.buckets || {}
+    var order = ['lt1m', '1to5m', '5to15m', 'gt15m']
+    var labels = {
+      lt1m: '不到 1 分钟（缓存还在）',
+      '1to5m': '1–5 分钟（仍在 5 分钟窗口内）',
+      '5to15m': '5–15 分钟（大概率过了 TTL）',
+      gt15m: '15 分钟以上（几乎必然过 TTL）',
+    }
+    var missTotal = order.reduce(function (sum, key) {
+      return sum + ((buckets[key] && buckets[key].miss) || 0)
+    }, 0)
+    write('cache-buckets', order.map(function (key) {
+      var bucket = buckets[key] || {}
+      var share = missTotal > 0 ? Math.round((bucket.miss || 0) / missTotal * 100) + '%' : '—'
+      return '<tr>'
+        + '<td>' + esc(labels[key] || key) + '</td>'
+        + '<td class="num">' + num(bucket.miss || 0) + '</td>'
+        + '<td class="num">' + share + '</td>'
+        + '<td class="num">' + num(bucket.total || 0) + '</td>'
+        + '</tr>'
+    }).join(''))
+
+    write('cache-rebuilds', rebuilds.length === 0
+      ? '<tr><td colspan="4" class="empty">最近没有硬重建</td></tr>'
+      : rebuilds.map(function (row) {
+        return '<tr>'
+          + '<td><span title="' + esc(clock(row.at)) + '">' + ago(row.at) + ' 前</span></td>'
+          + '<td>' + esc((row.reasons || []).join(' + ') || '—') + '</td>'
+          + '<td class="num">' + num(row.epoch) + '</td>'
+          + '<td class="num">' + num(row.surfaceTokens) + '</td>'
+          + '</tr>'
+      }).join(''))
+
+    write('cache-passes', passes.length === 0
+      ? '<tr><td colspan="4" class="empty">最近没有管理轮</td></tr>'
+      : passes.map(function (row) {
+        return '<tr>'
+          + '<td><span title="' + esc(clock(row.at)) + '">' + ago(row.at) + ' 前</span></td>'
+          + '<td>' + esc(row.decision || '—') + '</td>'
+          + '<td>' + esc(row.band || '—') + '</td>'
+          + '<td class="mono">' + esc((row.sessionId || '').slice(0, 18)) + '</td>'
+          + '</tr>'
+      }).join(''))
+  }
+
+  // ── directives ─────────────────────────────────────────────────────────────
+  /**
+   * The user-directive backlog: how big, how old, and where it came from.
+   *
+   * The review lane walks this pool a batch at a time, so the operator question is
+   * never "what does candidate 412 say" but "is this pool growing faster than the
+   * lane drains it". Counts answer that; the prose does not.
+   */
+  function renderDirectives(data) {
+    if (!data.available) {
+      write('dir-cards', '<div class="card"><div class="k">候选池</div><div class="v" style="font-size:14px">不可用</div>'
+        + '<div class="dim" style="font-size:11px">未挂载 profile writer，没有评审通道</div></div>')
+      write('dir-sessions', '<tr><td colspan="2" class="empty">不可用</td></tr>')
+      return
+    }
+    var total = data.total || 0
+    var oldest = typeof data.oldest === 'number' ? data.oldest : undefined
+    var newest = typeof data.newest === 'number' ? data.newest : undefined
+    var sessions = data.sessions || []
+    write('dir-cards',
+      card('候选总数', num(total), data.listed !== undefined && data.listed !== total
+        ? '本次读取 ' + num(data.listed) + ' 条'
+        : '') +
+      card('最老一条', oldest === undefined ? '—' : ago(oldest) + ' 前', oldest ? clock(oldest) : '') +
+      card('最新一条', newest === undefined ? '—' : ago(newest) + ' 前', newest ? clock(newest) : '') +
+      card('来源会话', num(sessions.length)))
+    write('dir-sessions', sessions.length === 0
+      ? '<tr><td colspan="2" class="empty">候选池为空</td></tr>'
+      : sessions.map(function (row) {
+        return '<tr><td class="mono">' + esc(row.sessionId) + '</td>'
+          + '<td class="num">' + num(row.count) + '</td></tr>'
+      }).join(''))
+  }
+
+  // ── trend ──────────────────────────────────────────────────────────────────
+  /**
+   * One SVG polyline per series, 0–100 on the y axis, 24h on the x axis.
+   *
+   * Gaps (a null) break the line rather than drop to zero: an hour with no request
+   * is not an hour at 0% cache hit, and joining across it would invent a cliff that
+   * never happened. No axes, no library, one SVG element — the shape is the message.
+   */
+  function sparkline(series, colour) {
+    var width = 720
+    var height = 90
+    var stepX = width / (series.length - 1)
+    var segments = []
+    var current = []
+    for (var i = 0; i < series.length; i += 1) {
+      var value = series[i]
+      if (value === null || value === undefined) {
+        if (current.length > 1) segments.push(current)
+        current = []
+        continue
+      }
+      var clamped = Math.max(0, Math.min(100, value))
+      current.push((i * stepX).toFixed(1) + ',' + (height - clamped / 100 * height).toFixed(1))
+    }
+    if (current.length > 1) segments.push(current)
+    return segments.map(function (points) {
+      return '<polyline fill="none" stroke="' + colour + '" stroke-width="1.6" '
+        + 'stroke-linejoin="round" stroke-linecap="round" points="' + points.join(' ') + '"/>'
+    }).join('')
+  }
+
+  function renderTrend(data) {
+    var pressure = data.pressure || []
+    var hit = data.cacheHit || []
+    var states = pressure.filter(function (v) { return v !== null && v !== undefined }).length
+    var hits = hit.filter(function (v) { return v !== null && v !== undefined }).length
+    var lines = ''
+    if (states > 1) lines += sparkline(pressure, '#4a8cff')
+    if (hits > 1) lines += sparkline(hit, '#22a06b')
+    if (lines === '') {
+      write('trend-chart', '<div class="dim" style="font-size:11px">24 小时内没有压力或缓存读数</div>')
+      return
+    }
+    write('trend-chart',
+      '<svg viewBox="0 0 720 90" preserveAspectRatio="none" role="img" aria-label="24h 走势">'
+        // The 85% force band, drawn as a reference line so a spike reads as
+        // "near the band" rather than as an abstract height.
+        + '<line x1="0" y1="' + (90 - 0.85 * 90).toFixed(1) + '" x2="720" y2="' + (90 - 0.85 * 90).toFixed(1)
+        + '" stroke="#e5484d" stroke-width="0.6" stroke-dasharray="3 3" opacity="0.5"/>'
+        + lines
+        + '</svg>'
+        + '<div class="legend">'
+        + '<span><span class="swatch" style="background:#4a8cff"></span>压力 %（有读数的 ' + states + ' 个 15 分钟桶）</span>'
+        + '<span><span class="swatch" style="background:#22a06b"></span>缓存命中 %（' + hits + ' 个桶）</span>'
+        + '<span><span class="swatch" style="background:#e5484d"></span>85% force 线</span>'
+        + '</div>')
+  }
+
+  // ── journal ─────────────────────────────────────────────────────────────
   // ── journal ──────────────────────────────────────────────────────────────
   function renderJournal() {
     var filter = (document.getElementById('log-filter').value || '').trim().toLowerCase()
@@ -873,6 +1363,13 @@ const PAGE = `<!doctype html>
     })
   }
   function loadProjects() { return getJson(API + 'projects').then(renderProjects) }
+  function loadCache() {
+    // One tab, two reads: the cards and tables come from /cache, the series
+    // from /trend. Independent so a slow journal scan cannot blank the chart.
+    getJson(API + 'trend').then(renderTrend).catch(function () { })
+    return getJson(API + 'cache').then(renderCache)
+  }
+  function loadDirectives() { return getJson(API + 'directives').then(renderDirectives) }
   function loadJournal() {
     return getJson(API + 'journal?limit=400').then(function (data) {
       state.journal = (data.entries || []).slice().reverse()
@@ -884,6 +1381,8 @@ const PAGE = `<!doctype html>
     var job = state.tab === 'overview' ? loadOverview()
       : state.tab === 'sessions' ? loadSessions()
       : state.tab === 'projects' ? loadProjects()
+      : state.tab === 'cache' ? loadCache()
+      : state.tab === 'directives' ? loadDirectives()
       : loadJournal()
     job.catch(function (error) {
       write('stamp', '读取失败：' + esc(error.message))

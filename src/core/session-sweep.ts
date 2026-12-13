@@ -61,6 +61,36 @@ export function scanSessionIds(root: string): string[] {
   return ids
 }
 
+/**
+ * Session id → the workspace key it was filed under.
+ *
+ * The host files every session under `<cwd-key>/<session-id>/`, and that key is the
+ * only workspace identity this adapter can see: the session row carries no cwd, and
+ * the journal does not record one either. Read-only; an unreadable root yields an
+ * empty map, which callers must render as "unknown", not as "no workspace".
+ */
+export function scanSessionWorkspaces(root: string = resolveSessionsRoot()): Map<string, string> {
+  const map = new Map<string, string>()
+  let buckets: string[]
+  try {
+    buckets = readdirSync(root, { withFileTypes: true })
+      .filter(entry => entry.isDirectory())
+      .map(entry => entry.name)
+  } catch {
+    return map
+  }
+  for (const bucket of buckets) {
+    try {
+      for (const entry of readdirSync(join(root, bucket), { withFileTypes: true })) {
+        if (entry.isDirectory() && !map.has(entry.name)) map.set(entry.name, bucket)
+      }
+    } catch {
+      continue
+    }
+  }
+  return map
+}
+
 export interface OrphanSweepResult {
   /** Rows deleted. */
   readonly swept: number

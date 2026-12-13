@@ -1479,6 +1479,23 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
         toolsMode: toolMode,
       }),
       liveSessions: () => [...projects.sessionIdentity.keys()],
+      // Metadata-only slice of the profile lane: the dashboard route has no
+      // auth beyond loopback, and candidate rows are the user's own prose.
+      ...profileWriter === undefined || profileWriter.status.ok !== true ? {} : {
+        // Projected field by field: `ProfileCandidateRow` carries `content`, and
+        // handing the dashboard a shape it could read prose from defeats the point
+        // of the narrow dep. Only these four fields cross the seam.
+        directivePool: {
+          countCandidates: () => profileWriter.countCandidates(),
+          listCandidates: (limit: number) => profileWriter.listCandidates(limit).map(row => ({
+            id: row.id,
+            sessionId: row.sessionId,
+            ...row.compartmentStart === null ? {} : { compartmentStart: row.compartmentStart },
+            ...row.compartmentEnd === null ? {} : { compartmentEnd: row.compartmentEnd },
+            createdAt: row.createdAt,
+          })),
+        },
+      },
       startedAt,
     })
     const dash = dashboard

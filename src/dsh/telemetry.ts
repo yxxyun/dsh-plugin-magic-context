@@ -236,6 +236,8 @@ export function createTelemetryService(deps: TelemetryDeps): TelemetryService {
     let lastTokens: number | undefined
     let lastContextWindow: number | undefined
     let surfaceTokens: number | undefined
+    /** The newest pass's verdict, for the panel's decision line. */
+    let passLast: Record<string, unknown> | undefined
     let surfaceWindow: number | undefined
     try {
       for (const row of deps.stores.journalByKind(since, sessionId)) {
@@ -262,6 +264,14 @@ export function createTelemetryService(deps: TelemetryDeps): TelemetryService {
           continue
         }
         if (entry.kind !== 'pass' || entry.data === undefined) continue
+        if (passLast === undefined) {
+          passLast = {
+            at: entry.at,
+            ...typeof entry.data.decision === 'string' ? { decision: entry.data.decision } : {},
+            ...typeof entry.data.band === 'string' ? { band: entry.data.band } : {},
+            ...typeof entry.data.pressure === 'number' ? { pressure: entry.data.pressure } : {},
+          }
+        }
         lastPressure = firstNum(lastPressure, entry.data.pressure)
         // The post-compaction SURFACE account (execute passes only), separate
         // from the projected occupancy above: different denominators of truth.
@@ -339,6 +349,7 @@ export function createTelemetryService(deps: TelemetryDeps): TelemetryService {
       // The post-compaction SURFACE account (newest execute pass), separate
       // from the projected occupancy: the panel labels the two explicitly.
       ...(surfaceTokens !== undefined ? { surfaceLedger: { tokens: surfaceTokens, ...(surfaceWindow !== undefined ? { window: surfaceWindow } : {}) } } : {}),
+      ...(passLast !== undefined ? { passLast } : {}),
       ...(memoryStats !== undefined ? { memoryStats } : {}),
       ...(maintenanceLast !== undefined ? { maintenanceLast } : {}),
       // The three blocks the panel was missing. Each is built defensively: a
