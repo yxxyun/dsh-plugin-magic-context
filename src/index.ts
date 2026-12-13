@@ -268,6 +268,19 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
   let toolMode = 'skipped'
   /** The LLM seam (declared inject); the historian's auxiliary call uses it. */
   const llm = (ctx as unknown as { llm?: HistorianLlm }).llm
+  /**
+   * The same service, narrowed to the two reads the settings picker needs.
+   *
+   * Read through one cast because `llm` above is typed to the historian's
+   * `stream` seam: the registry methods exist on the service, not on that
+   * narrow view.
+   */
+  const registry = (ctx as unknown as {
+    llm?: {
+      listProviders(): Array<{ id: string }>
+      listModels(providerId: string): Promise<Array<{ id: string; name?: string }>> | Array<{ id: string; name?: string }>
+    }
+  }).llm
   /** Reduce-guidance state per session (Channel 1/2 sticky bands, turn counts). */
   const reduceTracker = new ReduceNudgeTracker()
 
@@ -1479,6 +1492,19 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
         toolsMode: toolMode,
       }),
       liveSessions: () => [...projects.sessionIdentity.keys()],
+      // The host's live registry, for the settings card's provider/model
+      // pickers. The client RPC that used to serve this directory was renamed
+      // between host versions and a wrong name fails SILENTLY (empty text
+      // boxes, no error), so the picker reads a route this process answers.
+      ...registry === undefined ? {} : {
+        llmCatalog: {
+          groupIds: () => registry.listProviders().map(provider => provider.id),
+          modelsOf: async (groupId: string) => (await registry.listModels(groupId)).map(model => ({
+            id: model.id,
+            name: typeof model.name === 'string' && model.name !== '' ? model.name : model.id,
+          })),
+        },
+      },
       // Metadata-only slice of the profile lane: the dashboard route has no
       // auth beyond loopback, and candidate rows are the user's own prose.
       ...profileWriter === undefined || profileWriter.status.ok !== true ? {} : {

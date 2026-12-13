@@ -79,6 +79,21 @@ export interface DashboardDeps {
    * themselves. This slice can count, date and attribute them; it cannot read a
    * word of them, so the page cannot leak what it never receives.
    */
+  /**
+   * The host's live model registry, for the settings card's provider/model
+   * pickers.
+   *
+   * Why the Host answers this instead of the card calling an RPC: the client
+   * RPC that used to serve the directory was renamed between host versions
+   * (`session.modelCatalog` -> `models.catalog`), and a card that reads the
+   * wrong name does not fail — it silently renders empty text boxes. This
+   * process always has the registry, so one route makes the picker independent
+   * of which client RPC a given shell exposes.
+   */
+  readonly llmCatalog?: {
+    groupIds(): readonly string[]
+    modelsOf(groupId: string): Promise<readonly { id: string; name: string }[]>
+  }
   readonly directivePool?: {
     countCandidates(): number
     listCandidates(limit: number): readonly {
@@ -119,6 +134,14 @@ export interface DashboardService {
   directives(): Record<string, unknown>
   /** 24h pressure and cache-hit series, 15-minute buckets. */
   trend(): Record<string, unknown>
+  /**
+   * Provider groups and their models, straight from this process's registry.
+   *
+   * The settings card's pickers read this route instead of a client RPC: the
+   * RPC moved between host versions and a card that reads the wrong name
+   * renders empty boxes without failing.
+   */
+  models(): Promise<{ groups: Array<{ id: string; models: Array<{ id: string; name: string }> }>; unavailable?: string }>
   journalTail(limit: number, sessionId?: string): Record<string, unknown>
   projects(): Record<string, unknown>
   /** The page itself (one string; cheap to rebuild, no template engine). */
@@ -636,6 +659,31 @@ export function createDashboardService(deps: DashboardDeps): DashboardService {
     res.end(body)
   }
 
+  /**
+   * Provider groups and their models, read from the host registry.
+   *
+   * `modelsOf` is awaited per provider: the registry resolves models lazily (a
+   * provider may enumerate over the network), so a sync read returns the last
+   * cached answer or nothing at all.
+   */
+  const catalogGroups = async (): Promise<{ groups: Array<{ id: string; models: Array<{ id: string; name: string }> }>; unavailable?: string }> => {
+    const catalog = deps.llmCatalog
+    if (catalog === undefined) return { groups: [], unavailable: 'no-llm-registry' }
+    const groups: Array<{ id: string; models: Array<{ id: string; name: string }> }> = []
+    for (const id of catalog.groupIds()) {
+      let models: Array<{ id: string; name: string }> = []
+      try {
+        models = [...await catalog.modelsOf(id)]
+      } catch {
+        // One failing provider must not empty the whole directory: the picker
+        // can still offer the others, and an empty group reads as "no models".
+        continue
+      }
+      if (models.length > 0) groups.push({ id, models })
+    }
+    return { groups }
+  }
+
   return {
     sessions,
     overview,
@@ -645,6 +693,14 @@ export function createDashboardService(deps: DashboardDeps): DashboardService {
     trend,
     journalTail,
     projects,
+    /**
+     * Provider groups and their models, read from the host registry.
+     *
+     * `modelsOf` is awaited per provider: the registry resolves models lazily
+     * (a provider may enumerate over the network), so a sync read would return
+     * the last cached answer or nothing at all.
+     */
+    models: catalogGroups,
     html: () => PAGE,
     close: () => undefined,
     handle: (req, res) => {
@@ -695,6 +751,14 @@ export function createDashboardService(deps: DashboardDeps): DashboardService {
           limitOf(requestUrl.searchParams.get('limit'), 200, 2_000),
           sessionId,
         ))
+        return
+      }
+      if (path === '/api/models') {
+        // The one route with an async body: the registry resolves models lazily.
+        Promise.resolve(catalogGroups()).then(
+          (value) => sendJson(res, 200, value),
+          (error) => sendJson(res, 500, { groups: [], error: error instanceof Error ? error.message : String(error) }),
+        )
         return
       }
       if (path === '/api/session') {

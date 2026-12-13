@@ -141,6 +141,11 @@ window.__ModuleLoader__.load({
     const DASHBOARD_ORDER = 50
     /** The Host route the panel page embeds (see src/dsh/dashboard.ts). */
     const DASHBOARD_URL = '/mc-dashboard'
+    /**
+     * The Host's own model directory. Read instead of a client RPC so a
+     * renamed remote method cannot empty the picker; see `createModelCatalog`.
+     */
+    const HOST_CATALOG_URL = DASHBOARD_URL + '/api/models'
 
     /**
      * `@deepseek-ai/dsh-client-ui-primitives` is one of the shell's platform
@@ -452,15 +457,49 @@ window.__ModuleLoader__.load({
      */
     function resolveModelCatalogCall(remote) {
       if (remote === undefined || remote === null) return undefined
-      const models = remote.models
-      if (models !== undefined && models !== null && typeof models.catalog === 'function') {
-        return () => models.catalog()
-      }
-      const session = remote.session
-      if (session !== undefined && session !== null && typeof session.modelCatalog === 'function') {
-        return () => session.modelCatalog()
-      }
+      // `ctx.remote` is a cordis proxy: touching a sub-namespace the plugin did
+      // not declare in `inject` THROWS ("cannot get property ... without
+      // inject"), it does not return undefined. Both reads are therefore inside
+      // try/catch — this function's contract is "a callable or nothing", and a
+      // guard that can throw is not a guard.
+      try {
+        const models = remote.models
+        if (models !== undefined && models !== null && typeof models.catalog === 'function') {
+          return () => models.catalog()
+        }
+      } catch { /* namespace not injected */ }
+      try {
+        const session = remote.session
+        if (session !== undefined && session !== null && typeof session.modelCatalog === 'function') {
+          return () => session.modelCatalog()
+        }
+      } catch { /* namespace not injected */ }
       return undefined
+    }
+
+    /**
+     * Normalise a groups payload from either source (host route or RPC).
+     *
+     * @returns the usable groups, or undefined when the payload is not one.
+     */
+    function groupsOf(payload) {
+      const list = payload !== null && typeof payload === 'object' && Array.isArray(payload.groups)
+        ? payload.groups
+        : undefined
+      if (list === undefined) return undefined
+      const groups = []
+      for (const group of list) {
+        if (group === null || typeof group !== 'object') continue
+        if (typeof group.id !== 'string' || group.id === '') continue
+        const models = []
+        for (const model of Array.isArray(group.models) ? group.models : []) {
+          if (model === null || typeof model !== 'object') continue
+          if (typeof model.id !== 'string' || model.id === '') continue
+          models.push({ id: model.id, name: typeof model.name === 'string' && model.name !== '' ? model.name : model.id })
+        }
+        groups.push({ id: group.id, models })
+      }
+      return groups
     }
 
     function createModelCatalog() {
@@ -486,6 +525,38 @@ window.__ModuleLoader__.load({
       }
 
       const load = () => {
+        if (inflight !== undefined) return inflight
+        if (state.status === 'ready') return Promise.resolve()
+        set({ status: 'loading', groups: state.groups, error: null })
+        // Host first, client RPC second.
+        //
+        // The Host half serves `/mc-dashboard/api/models` from ITS registry, so
+        // this read cannot be broken by a client RPC rename — which is exactly
+        // what happened on 0.3 and what made the picker degrade to text boxes
+        // with no error. The RPC stays as the fallback for a shell whose Host
+        // route is unreachable.
+        inflight = fetch(HOST_CATALOG_URL, { headers: { accept: 'application/json' } })
+          .then(
+            (res) => (res.ok ? res.json() : null),
+            () => null,
+          )
+          .then((body) => {
+            const groups = groupsOf(body)
+            if (groups !== undefined && groups.length > 0) {
+              loadedAt = Date.now()
+              set({ status: 'ready', groups, error: null })
+              return
+            }
+            return loadFromRpc()
+          })
+          .finally(() => {
+            inflight = undefined
+          })
+        return inflight
+      }
+
+      /** The same read through whatever RPC this shell exposes. */
+      const loadFromRpc = () => {
         const call = resolveModelCatalogCall(remoteCtx === undefined ? undefined : remoteCtx.remote)
         if (call === undefined) {
           // A silent return here is what made the picker turn into empty text
@@ -494,9 +565,6 @@ window.__ModuleLoader__.load({
           if (state.status !== 'unsupported') set({ status: 'unsupported', groups: [], error: null })
           return Promise.resolve()
         }
-        if (inflight !== undefined) return inflight
-        if (state.status === 'ready') return Promise.resolve()
-        set({ status: 'loading', groups: state.groups, error: null })
         let invoked
         try {
           invoked = call()
@@ -507,7 +575,7 @@ window.__ModuleLoader__.load({
           set({ status: 'error', groups: [], error: error instanceof Error ? error.message : String(error) })
           return Promise.resolve()
         }
-        inflight = Promise.resolve(invoked).then(
+        return Promise.resolve(invoked).then(
           (response) => {
             if (response === null || typeof response !== 'object' || response.ok !== true) {
               const detail = response !== null && typeof response === 'object' && response.error !== undefined
@@ -538,10 +606,7 @@ window.__ModuleLoader__.load({
           (error) => {
             set({ status: 'error', groups: [], error: error instanceof Error ? error.message : String(error) })
           },
-        ).finally(() => {
-          inflight = undefined
-        })
-        return inflight
+        )
       }
 
       const refresh = () => {
@@ -2731,6 +2796,39 @@ window.__ModuleLoader__.load({
          * product: it reports on the very settings the other tab edits, so it gets
          * a tab, not a seat.
          */
+        /**
+         * Turns a render failure into a line of text.
+         *
+         * A thrown child unmounts the whole section, and the shell paints the
+         * empty pane it is left with — the operator sees a blank page and no
+         * error anywhere. This boundary is the difference between "nothing
+         * renders" and "here is the message".
+         */
+        const PanelBoundary = React.Component === undefined ? null : class extends React.Component {
+          constructor(boundaryProps) {
+            super(boundaryProps)
+            this.state = { error: null }
+          }
+          static getDerivedStateFromError(error) {
+            return { error }
+          }
+          componentDidCatch(error) {
+            try { console.error('[magic-context] panel render failed', error) } catch { /* console may be gone */ }
+          }
+          render() {
+            if (this.state.error !== null) {
+              return el('div', {
+                'data-dsh-mc-render-error': '',
+                style: { padding: '12px 14px', fontSize: 12.5, lineHeight: 1.5, color: 'var(--dsw-alias-label-primary, inherit)' },
+              },
+                el('div', { style: { fontWeight: 600, marginBottom: 4 } }, '面板渲染失败'),
+                el('div', { style: { fontFamily: 'monospace', fontSize: 11.5, opacity: 0.85, whiteSpace: 'pre-wrap' } },
+                  String(this.state.error && this.state.error.message ? this.state.error.message : this.state.error)))
+            }
+            return this.props.children
+          }
+        }
+
         const Section = (props) => {
           const [tab, setTab] = useState('config')
           const tabButton = (id) => el('button', {
@@ -2766,9 +2864,12 @@ window.__ModuleLoader__.load({
               },
             }, [tabButton('config'), tabButton('dashboard')]),
             el('div', { style: { minHeight: 0, flex: '1 1 auto', display: 'flex', flexDirection: 'column' } },
-              tab === 'dashboard'
-                ? el(DashboardPage, { key: 'dashboard', t })
-                : el(Card, { key: 'config', ...props === undefined ? {} : props }),
+              PanelBoundary === null
+                ? (tab === 'dashboard' ? el(DashboardPage, { key: 'dashboard', t }) : el(Card, { key: 'config', ...props === undefined ? {} : props }))
+                : el(PanelBoundary, { key: 'body' },
+                  tab === 'dashboard'
+                    ? el(DashboardPage, { key: 'dashboard', t })
+                    : el(Card, { key: 'config', ...props === undefined ? {} : props })),
             ),
           )
         }
@@ -2807,16 +2908,29 @@ window.__ModuleLoader__.load({
       // namespace) took the whole section with it while the pill — registered
       // earlier — survived. That is what "no Magic Context in Settings, pill
       // still there" looked like.
-      try {
-        ctx.inject(['remote'], (remoteCtx) => {
-          try {
-            catalog.attach(remoteCtx)
-          } catch (error) {
-            console.warn('[magic-context] model catalog attach failed', error)
-          }
-        })
-      } catch (error) {
-        console.warn('[magic-context] model catalog unavailable', error)
+      // `ctx.remote` is an inject-scoped proxy: reading `remote.models` from a
+      // context that did not DECLARE `remote.models` throws. So the namespace is
+      // requested explicitly, and there are two requests because the catalog
+      // moved namespaces between host versions (0.3: `remote.models`, earlier:
+      // `remote.session`). Whichever service exists fires; `attach` runs once.
+      let catalogAttached = false
+      const attachOnce = (remoteCtx) => {
+        if (catalogAttached) return
+        catalogAttached = true
+        try {
+          catalog.attach(remoteCtx)
+        } catch (error) {
+          console.warn('[magic-context] model catalog attach failed', error)
+        }
+      }
+      // (the fork handed to `attachOnce` is the inject-scoped context, so
+      // `remoteCtx.remote.models` is readable there and nowhere else)
+      for (const names of [['remote', 'remote.models'], ['remote', 'remote.session']]) {
+        try {
+          ctx.inject(names, attachOnce)
+        } catch (error) {
+          console.warn('[magic-context] model catalog inject failed', names.join('+'), error)
+        }
       }
 
       // ---- The glyph for the one section this plugin owns --------------------
