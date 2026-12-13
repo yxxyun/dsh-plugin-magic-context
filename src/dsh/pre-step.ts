@@ -556,7 +556,7 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
         // in the database, the renderer could draw them, and the only way to find out
         // whether a given pass included the block was to read the frozen m[0] — which
         // is not stored anywhere. One number in this line ends that.
-        const mural = muralCuesFor(memoryWriter, memoryIdentity, memories)
+        const mural = muralCuesFor(memoryWriter, memoryIdentity, memories, policy.muralCueLimit)
         if (memories !== undefined && (memories.lines.length > 0 || memories.newLines.length > 0)) {          journal?.info(
             'memory-recall',
             `recalled ${String(memories.rows.length)} project memories into m[0]`
@@ -566,7 +566,11 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
               newRows: memories.newLines.length,
               digest: memories.digest.slice(0, 12),
               budgetTokens: policy.memoryBudgetTokens,
-              estTokens: memories.lines.reduce((total, line) => total + estimateTokens(line), 0),
+              // Both blocks, because the mural is appended AFTER the memory
+              // budget is applied: reporting only `memories.lines` made a
+              // 27k-token mural look like it fit inside an 8k budget.
+              estTokens: memories.lines.reduce((total, line) => total + estimateTokens(line), 0)
+                + (mural.muralCues ?? []).reduce((total, cue) => total + estimateTokens(cue), 0),
               identity: memories.identity,
               maxMemoryId: memories.currentMaxMemoryId,
               domains: memories.domains,
@@ -583,6 +587,9 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
                 : [...(memoryWriter.muralCueState(memoryIdentity, (memories.overflowRows ?? memories.rows).map(row => row.id)).values())]
                   .filter(entry => entry.cue !== null && entry.hash !== null).length,
               muralCues: mural.muralCues?.length ?? 0,
+              // Upstream records what the canvas could not hold as `droppedIds`;
+              // without this number a capped mural reads as "that is all there is".
+              muralDropped: mural.muralDropped ?? 0,
               // WHICH rows, not just how many.
               //
               // Two rounds of fixing the cue queue were spent inferring the recalled set
@@ -1219,7 +1226,9 @@ export function muralCuesFor(
     readonly rows: readonly { readonly id: number; readonly content: string; readonly category?: string }[]
     readonly overflowRows?: readonly { readonly id: number; readonly content: string; readonly category?: string }[]
   } | undefined,
-): { muralCues?: readonly string[] } {
+  /** Line cap; upstream's 1092×1092 canvas holds 3 × 121 = 363. */
+  lineLimit = 363,
+): { muralCues?: readonly string[]; muralDropped?: number } {
   // Upstream `muralOverflowMemories`: `<mural>` carries cues for the OVERFLOW
   // memories that did NOT fit inside `<project-memory>`, not duplicates of the
   // rows already injected in full above. When `overflowRows` is provided (all
@@ -1235,6 +1244,7 @@ export function muralCuesFor(
     return {}
   }
   const cues: string[] = []
+  let dropped = 0
   for (const row of targetRows) {
     const entry = state.get(row.id)
     if (entry === undefined || entry.cue === null || entry.hash === null) continue
@@ -1245,9 +1255,20 @@ export function muralCuesFor(
     // here would agree only until someone changes one of them — the cue would then
     // look stale forever and the mural block would silently stop appearing.
     if (cueContentHash(row.content) !== entry.hash) continue
+    // The overflow set is the whole corpus past the memory budget, which is
+    // thousands of rows on a long-lived project. Upstream draws the mural onto a
+    // fixed canvas and stops at `MURAL_LINE_CAPACITY` (363), recording the rest
+    // as `droppedIds`; a text mural has no canvas, so the cap has to be explicit
+    // or the block grows without bound (measured 2026-12-13: 1,650 cues ≈ 27k
+    // tokens, 18× the block it replaced).
+    if (cues.length >= lineLimit) {
+      dropped += 1
+      continue
+    }
     cues.push(memories?.overflowRows !== undefined ? `#${String(row.id)}: ${entry.cue}` : entry.cue)
   }
-  return cues.length === 0 ? {} : { muralCues: cues }
+  if (cues.length === 0) return {}
+  return dropped === 0 ? { muralCues: cues } : { muralCues: cues, muralDropped: dropped }
 }
 
 function looksLikeQuestion(text: string): boolean {

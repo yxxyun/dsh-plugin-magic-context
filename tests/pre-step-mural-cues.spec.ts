@@ -112,3 +112,28 @@ describe('muralCuesFor', () => {
     })).toEqual({})
   })
 })
+
+describe('muralCuesFor — the line cap', () => {
+  it('stops at the upstream canvas capacity and reports what it dropped', () => {
+    // Upstream draws onto a 1092×1092 canvas: 3 columns × 121 rows = 363 lines,
+    // and records the rest as `droppedIds`. The overflow set here is the whole
+    // corpus past the memory budget — thousands of rows on a long-lived project —
+    // so without a cap the text block grows to ~27k tokens (measured 2026-12-13).
+    const many = Array.from({ length: 500 }, (_, index) => ({
+      id: index + 1,
+      content: `content ${String(index + 1)}`,
+    }))
+    const state = new Map(many.map(row => [row.id, { cue: `cue ${String(row.id)}`, hash: sha(row.content) }]))
+    const result = muralCuesFor(writerOf(state), ID, { rows: [], overflowRows: many })
+    expect(result.muralCues).toHaveLength(363)
+    expect(result.muralDropped).toBe(500 - 363)
+  })
+
+  it('reports no drop when the whole set fits', () => {
+    const few = Array.from({ length: 10 }, (_, index) => ({ id: index + 1, content: `c${String(index + 1)}` }))
+    const state = new Map(few.map(row => [row.id, { cue: `q${String(row.id)}`, hash: sha(row.content) }]))
+    const result = muralCuesFor(writerOf(state), ID, { rows: [], overflowRows: few })
+    expect(result.muralCues).toHaveLength(10)
+    expect(result.muralDropped).toBeUndefined()
+  })
+})

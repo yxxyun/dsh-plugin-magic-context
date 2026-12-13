@@ -111,8 +111,19 @@ export interface PressurePolicy {
   readonly baselineTokens: number
   /** Project-memory recall cap (MC's DEFAULT_MEMORY_BUDGET_TOKENS is 8000). */
   readonly memoryBudgetTokens: number
-  /** Maximum project memories recalled into the baseline. */
+  /** Maximum project memories recalled into the baseline (0 = budget-only). */
   readonly memoryLimit: number
+  /**
+   * Maximum cue lines the `<mural>` block may carry.
+   *
+   * Upstream rasterises the mural onto a 1092×1092 canvas: `MURAL_ROWS = 121`,
+   * `MURAL_COLUMNS = 3`, so `MURAL_LINE_CAPACITY = 363` lines and anything past
+   * it lands in `droppedIds`. A text mural has no canvas, so without this cap it
+   * renders the ENTIRE overflow set — measured 2026-12-13: 1,650 cues ≈ 27,000
+   * tokens, 18× the pre-fix 96-cue block, and it is not counted by
+   * `memoryBudgetTokens` because the mural is appended after that trim.
+   */
+  readonly muralCueLimit: number
   /**
    * How long the provider-overflow path may wait on an in-flight historian
    * before falling back to emergency reclaim (0 = never wait — the shipped
@@ -141,6 +152,8 @@ export const DEFAULT_POLICY: PressurePolicy = {
   baselineTokens: 24_000,
   memoryBudgetTokens: 8000,
   memoryLimit: 0,
+  // Upstream's 1092×1092 canvas at 3 columns × 121 rows = 363 lines.
+  muralCueLimit: 363,
   forceWaitReadyMs: 0,
 }
 
