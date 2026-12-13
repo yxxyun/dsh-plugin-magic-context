@@ -355,6 +355,15 @@ export interface HousekeepingHandlerDeps {
    * the cutoff go too, because a finished session can never land them.
    */
   readonly prunePendingDrops?: (cutoff: number) => number
+  /**
+   * `prune-journal`: delete queued drops whose session directory is gone.
+   *
+   * Separate from {@link prunePendingDrops} because the trigger is different —
+   * upstream cascades on session deletion, and the time window is only the
+   * fallback for rows no scan can attribute. Returns rows removed; absent when
+   * the build has no store wired, in which case the time window still applies.
+   */
+  readonly sweepOrphanedDrops?: () => number
   /** `prune-journal`: retention window in days, live-read from config. */
   readonly journalRetentionDays?: () => number
 }
@@ -1595,7 +1604,27 @@ export function buildPruneJournalHandler(deps: DreamHandlerDeps): DreamTaskHandl
         dropsRemoved = 0
       }
     }
-    const total = removed + dropsRemoved
+    // Then the sessions that no longer exist at all. This is upstream's trigger
+    // (`delete_session` cascades over every table with a session_id), and it is the
+    // only one of the two that can attribute a row to a session rather than a date:
+    // a dormant session keeps its queue for as long as upstream keeps it, and a
+    // deleted one loses it now instead of thirty days from now.
+    let orphanDrops = 0
+    if (seam.sweepOrphanedDrops !== undefined) {
+      try {
+        orphanDrops = seam.sweepOrphanedDrops()
+      } catch {
+        orphanDrops = 0
+      }
+    }
+    const dropRows = dropsRemoved + orphanDrops
+    const total = removed + dropRows
+    // "older than Nd" would be a lie for the orphan half: those rows are removed
+    // because their session is gone, whatever their age. Name the reason instead.
+    const parts: string[] = []
+    if (removed > 0) parts.push(`journal ${String(removed)}`)
+    if (dropsRemoved > 0) parts.push(`drop queue past ${String(days)}d ${String(dropsRemoved)}`)
+    if (orphanDrops > 0) parts.push(`drops of deleted sessions ${String(orphanDrops)}`)
     return {
       status: 'ok',
       itemsProcessed: total,
@@ -1603,8 +1632,7 @@ export function buildPruneJournalHandler(deps: DreamHandlerDeps): DreamTaskHandl
       tokensUsed: 0,
       summary: total === 0
         ? `nothing past ${String(days)}d retention`
-        : `pruned ${String(total)} row(s) older than ${String(days)}d`
-          + ` (journal ${String(removed)}, drop queue ${String(dropsRemoved)})`,
+        : `pruned ${String(total)} row(s) (${parts.join(', ')})`,
     }
   }
 }

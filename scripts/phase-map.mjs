@@ -263,6 +263,10 @@ const PHASE_BASE = [
   // bubble width, and one pointer handler family (the duplicate mouse pair made
   // the whole window flicker). Baseline: it pins shipped behaviour, not new work.
   'tests/client-hover-tooltip.spec.ts',
+  // The drop queue's lifetime contract: a row goes when its session does, not on a
+  // timer, and an empty sessions scan never authorizes a delete. Baseline: it pins
+  // behaviour that shipped before this file existed.
+  'tests/drop-queue-session-sweep.spec.ts',
   // An expired provider cache is not a rebuild reason (MC v0.49.44). Pins the
   // decision so the idle-clock branch cannot drift back in silently.
   'tests/idle-band.spec.ts',

@@ -469,6 +469,15 @@ export interface AdapterStores {
    * session's queue can never land). Returns rows removed.
    */
   prunePendingDrops(before: number): number
+  /**
+   * Sessions that still hold queued drops, for the orphan sweep.
+   *
+   * The time window cannot answer this: a dormant session keeps its rows for as
+   * long as upstream does, and a deleted one should lose them immediately.
+   */
+  listPendingDropSessions(): string[]
+  /** Drop one session's queue outright; returns rows removed. */
+  deletePendingDropsForSession(sessionId: string): number
   /** S(t) sidecar: record one search hit or recall injection (upsert + bump). */
   recordMemoryEvent(projectIdentity: string, memoryId: number, kind: 'hit' | 'injection', now: number): void
   /** S(t) sidecar rows for one identity, narrowed to `memoryIds` when given. */
@@ -1695,6 +1704,23 @@ export function openStores(dataDir: string): AdapterStores {
     const result = db.prepare(
       'DELETE FROM pending_drops WHERE landed_event_seq IS NOT NULL OR queued_at < ?',
     ).run(before)
+    return Number(result.changes)
+  }
+
+  /**
+   * Distinct sessions with a queued drop.
+   *
+   * Deliberately unfiltered by `landed_event_seq`: a row that landed but was not
+   * yet pruned is still this session's, and the sweep below removes the whole
+   * session at once when the session itself is gone.
+   */
+  const listPendingDropSessions = (): string[] =>
+    (db.prepare('SELECT DISTINCT session_id FROM pending_drops ORDER BY session_id')
+      .all() as { session_id: string }[]).map(row => row.session_id)
+
+  /** The upstream `delete_session` cascade, scoped to this one table. */
+  const deletePendingDropsForSession = (sessionId: string): number => {
+    const result = db.prepare('DELETE FROM pending_drops WHERE session_id = ?').run(sessionId)
     return Number(result.changes)
   }
 
@@ -2990,6 +3016,8 @@ export function openStores(dataDir: string): AdapterStores {
       return Number(result.changes)
     },
     prunePendingDrops,
+    listPendingDropSessions,
+    deletePendingDropsForSession,
     recordMemoryEvent: (projectIdentity, memoryId, kind, now) => {
       // Two statements on purpose: the upsert seeds the row, the bump applies
       // the one counter the event names. ≤ ~46 events per pass (memoryLimit +

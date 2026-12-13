@@ -97,6 +97,7 @@ import type { MagicContextDshConfig, MagicContextDshConfigDefineTool } from './d
 import { DEFAULT_POLICY, type PressurePolicy } from './core/policy.ts'
 import z from '@deepseek-ai/schemastery'
 import { ensureTag, tagPrefix } from './core/tagger.ts'
+import { sweepOrphanedDrops } from './core/session-sweep.ts'
 import { recoverOrphanHistorianRuns, type Journal } from './core/journal.ts'
 import { defaultDataDir, openStores, SCHEMA_VERSION } from './core/stores.ts'
 import { errText, type UsageRecord } from './core/types.ts'
@@ -587,8 +588,15 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
           // to surface.
           report => {
             const echoed = report.received.length - report.unmatched
-            const text = `tool host echoed ${String(echoed)} of `
-              + `${String(report.sent.length)} call id(s); matched the rest by position`
+            // The positional clause only belongs on the row when something WAS matched
+            // by position. Every row measured 2026-12-13 read "echoed 2 of 2 call id(s);
+            // matched the rest by position" — a correct count followed by a claim that
+            // nothing was matched that way, which reads in the panel as a defect that
+            // does not exist.
+            const text = report.unmatched === 0
+              ? `tool host echoed all ${String(report.sent.length)} call id(s)`
+              : `tool host echoed ${String(echoed)} of `
+                + `${String(report.sent.length)} call id(s); matched the rest by position`
             const level = dreamToolHostLevel(echoed, report.sent.length)
             if (level === 'info') journal?.info('dream-tool-host', text, report)
             else journal?.warn('dream-tool-host', text, report)
@@ -681,6 +689,9 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
       // DELETE is the same `stores.pruneJournal` either way.
       pruneJournal: (cutoff: number) => stores.pruneJournal(cutoff),
       prunePendingDrops: (cutoff: number) => stores.prunePendingDrops(cutoff),
+      // Upstream's trigger (`delete_session`) rather than the time window: a row
+      // goes when its session does, and a dormant session keeps its queue.
+      sweepOrphanedDrops: () => sweepOrphanedDrops(stores).swept,
       journalRetentionDays: () => liveNumber(config.journal?.retentionDays, 30),
     },
   })
