@@ -125,6 +125,17 @@ export interface PressurePolicy {
    */
   readonly muralCueLimit: number
   /**
+   * Token budget for the `<mural>` block, INDEPENDENT of `memoryBudgetTokens`.
+   *
+   * The mural is appended after the project-memory trim, so the memory budget
+   * never bounded it: measured 2026-12-15 the journal reported 14,597 / 8,000
+   * tokens because 363 cues cost ~6.2k on top of the ~8.4k memory block. A line
+   * cap alone is not a budget — average cue length varies with the corpus — so
+   * the block gets its own cap. Upstream's PNG is a fixed ~1,590 vision tokens;
+   * this text budget is the honest counterpart until (if) rasterisation lands.
+   */
+  readonly muralBudgetTokens: number
+  /**
    * How long the provider-overflow path may wait on an in-flight historian
    * before falling back to emergency reclaim (0 = never wait — the shipped
    * default; flip after the force-path observation window).
@@ -154,6 +165,9 @@ export const DEFAULT_POLICY: PressurePolicy = {
   memoryLimit: 0,
   // Upstream's 1092×1092 canvas at 3 columns × 121 rows = 363 lines.
   muralCueLimit: 363,
+  // 363 cues measured 24,944 chars ≈ 6,236 tokens on 2026-12-15; 6,000 is the
+  // declared, enforceable cap (the line cap remains as the canvas-shaped guard).
+  muralBudgetTokens: 6_000,
   forceWaitReadyMs: 0,
 }
 

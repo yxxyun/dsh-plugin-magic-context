@@ -2095,6 +2095,8 @@ export const Config = z.object({
       .description('Optional hard row cap for the injected memory block (0 = budget-only, matching upstream).'),
     muralCueLimit: z.number().min(0).default(363).volatile()
       .description('Cue lines the <mural> overflow index may carry (upstream canvas cap: 3 columns x 121 rows = 363).'),
+    muralBudgetTokens: z.number().min(0).default(6_000).volatile()
+      .description('Token budget for the <mural> block, independent of the project-memory budget.'),
     /**
      * Overflow-path wait on an in-flight historian before the drop lane
      * (0 = never wait — the shipped default; flip after observation).

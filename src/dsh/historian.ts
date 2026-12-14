@@ -246,6 +246,13 @@ export function selectHistorianRange(input: {
   const hardSkippable = (node: SurfaceNode): boolean =>
     node.role === 'system'
     || node.seq === input.baselineNodeSeq
+    // Every node this adapter authored is synthetic: the m[0] baseline, the m[1]
+    // delta baseline, compartment placeholders, session notices, search hints.
+    // Only `baselineState.nodeSeq` (the m[0] node) was excluded here, and the
+    // m[1] delta node is replaced under its own seq (`deltaNodeSeq`) — measured
+    // 2026-12-14: C14 over a 40,407-char `<magic-context-delta>` node plus seven
+    // real messages, stored with coveredStartSeq 5748 > coveredEndSeq 5507.
+    || node.sourceKind === 'magic-context'
     || covered.has(node.seq)
     || node.isPlaceholder
     || SKIPPABLE_PLACEHOLDER.test(node.text.trim())
@@ -276,7 +283,7 @@ export function selectHistorianRange(input: {
     }
     break
   }
-  const slice = nodes.slice(start, cut)
+  const slice = nodes.slice(start, cut).filter(node => node.sourceKind !== 'magic-context')
   if (slice.length < Math.max(1, input.minNodes)) return undefined
   const tokens = slice.reduce((total, node) => total + estimateTokens(node.text), 0)
   if (tokens <= 0) return undefined

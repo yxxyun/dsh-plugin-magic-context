@@ -104,6 +104,10 @@ export function pickManualSpan(
   const skippable = (node: SurfaceNode): boolean =>
     node.role === 'system'
     || node.seq === baselineNodeSeq
+    // Adapter-authored nodes (baseline m[0], m[1] delta node, notices, hints) are
+    // not conversation content; the delta node used to slip in as the first node
+    // of a digest because only `baselineState.nodeSeq` (m[0]) was excluded.
+    || node.sourceKind === 'magic-context'
     || covered.has(node.seq)
     || node.isPlaceholder
     || /^\[(?:dropped|compacted|checkpoint) §/.test(node.text.trim().slice(0, 24))
@@ -114,7 +118,7 @@ export function pickManualSpan(
   const protect = Math.max(0, keep ?? policy.historianProtectedNodes)
   let cut = Math.max(start, nodes.length - protect)
   while (cut > start && (nodes[cut] as SurfaceNode | undefined)?.role === 'tool') cut -= 1
-  const slice = nodes.slice(start, cut)
+  const slice = nodes.slice(start, cut).filter(node => node.sourceKind !== 'magic-context')
   return slice.length >= Math.max(2, policy.historianMinNodes) ? slice : []
 }
 

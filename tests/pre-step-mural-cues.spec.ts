@@ -13,6 +13,7 @@
 import { describe, expect, it } from 'vitest'
 import { createHash } from 'node:crypto'
 import { muralCuesFor } from '../src/dsh/pre-step.ts'
+import { estimateTokens } from '../src/core/token-estimate.ts'
 
 const ID = 'git:mural'
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
@@ -32,7 +33,7 @@ const rows = (...ids: number[]) => ({ rows: ids.map(id => ({ id, content: `conte
 describe('muralCuesFor', () => {
   it('keeps a cue whose hash matches its row', () => {
     const state = new Map([[1, { cue: 'a→b', hash: sha('content 1') }]])
-    expect(muralCuesFor(writerOf(state), ID, rows(1))).toEqual({ muralCues: ['a→b'] })
+    expect(muralCuesFor(writerOf(state), ID, rows(1))).toMatchObject({ muralCues: ['a→b'] })
   })
 
   it('drops a cue whose row changed after it was written', () => {
@@ -65,7 +66,7 @@ describe('muralCuesFor', () => {
     ])
     // Recall order is relevance order; re-sorting here would scramble the block
     // against the memory list it accompanies.
-    expect(muralCuesFor(writerOf(state), ID, rows(3, 1))).toEqual({ muralCues: ['third', 'first'] })
+    expect(muralCuesFor(writerOf(state), ID, rows(3, 1))).toMatchObject({ muralCues: ['third', 'first'] })
   })
 
   it('returns an empty object, not an empty array, when nothing qualifies', () => {
@@ -104,7 +105,7 @@ describe('muralCuesFor', () => {
     expect(muralCuesFor(writerOf(state), ID, {
       rows: [{ id: 1, content: 'content 1' }],
       overflowRows: [{ id: 2, content: 'content 2' }],
-    })).toEqual({ muralCues: ['#2: overflow-fact'] })
+    })).toMatchObject({ muralCues: ['#2: overflow-fact'] })
     // Empty overflowRows means everything fit in <project-memory> -> no mural.
     expect(muralCuesFor(writerOf(state), ID, {
       rows: [{ id: 1, content: 'content 1' }],
@@ -135,5 +136,51 @@ describe('muralCuesFor — the line cap', () => {
     const result = muralCuesFor(writerOf(state), ID, { rows: [], overflowRows: few })
     expect(result.muralCues).toHaveLength(10)
     expect(result.muralDropped).toBeUndefined()
+  })
+})
+
+describe('muralCuesFor — the independent token budget', () => {
+  it('stops at the token budget and reports the tokens it spent', () => {
+    // Measured 2026-12-15: 363 cues = 24,944 chars ≈ 6,236 tokens, reported by
+    // `memory-recall` as estTokens 14,597 against budgetTokens 8,000 because the
+    // mural is appended after the project-memory trim. The block now carries its
+    // own budget: cues are admitted by priority until the next one would exceed it.
+    const many = Array.from({ length: 500 }, (_, index) => ({
+      id: index + 1,
+      content: `content ${String(index + 1)}`,
+    }))
+    const state = new Map(many.map(row => [row.id, { cue: `cue ${String(row.id)}`, hash: sha(row.content) }]))
+    const result = muralCuesFor(writerOf(state), ID, { rows: [], overflowRows: many }, 363, 100)
+    expect(result.muralCues).toBeDefined()
+    expect(result.muralTokens).toBeLessThanOrEqual(100)
+    const sum = (result.muralCues ?? []).reduce((total, cue) => total + estimateTokens(cue), 0)
+    expect(result.muralTokens).toBe(sum)
+    expect(result.muralDropped).toBe(500 - (result.muralCues?.length ?? 0))
+  })
+
+  it('the line cap and the token budget bind independently', () => {
+    const many = Array.from({ length: 500 }, (_, index) => ({
+      id: index + 1,
+      content: `content ${String(index + 1)}`,
+    }))
+    const state = new Map(many.map(row => [row.id, { cue: `cue ${String(row.id)}`, hash: sha(row.content) }]))
+    // A huge token budget leaves the canvas-shaped line cap binding.
+    const lines = muralCuesFor(writerOf(state), ID, { rows: [], overflowRows: many }, 363, 1_000_000)
+    expect(lines.muralCues).toHaveLength(363)
+    // A tiny line cap leaves the token budget binding.
+    const tokens = muralCuesFor(writerOf(state), ID, { rows: [], overflowRows: many }, 363, 5)
+    expect(tokens.muralCues!.length).toBeLessThan(10)
+    expect(tokens.muralTokens).toBeLessThanOrEqual(5)
+  })
+
+  it('defaults to a 6,000-token mural budget (the measured 363-cue cost is 6,236)', () => {
+    const many = Array.from({ length: 500 }, (_, index) => ({
+      id: index + 1,
+      content: `content ${String(index + 1)}`,
+    }))
+    const state = new Map(many.map(row => [row.id, { cue: `cue ${String(row.id)}`, hash: sha(row.content) }]))
+    const result = muralCuesFor(writerOf(state), ID, { rows: [], overflowRows: many })
+    expect(result.muralTokens).toBeLessThanOrEqual(6_000)
+    expect(result.muralCues!.length).toBeLessThanOrEqual(363)
   })
 })

@@ -556,7 +556,10 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
         // in the database, the renderer could draw them, and the only way to find out
         // whether a given pass included the block was to read the frozen m[0] — which
         // is not stored anywhere. One number in this line ends that.
-        const mural = muralCuesFor(memoryWriter, memoryIdentity, memories, policy.muralCueLimit)
+        const mural = muralCuesFor(memoryWriter, memoryIdentity, memories, policy.muralCueLimit, policy.muralBudgetTokens)
+        const memoryEstTokens = memories === undefined
+          ? 0
+          : memories.lines.reduce((total, line) => total + estimateTokens(line), 0)
         if (memories !== undefined && (memories.lines.length > 0 || memories.newLines.length > 0)) {          journal?.info(
             'memory-recall',
             `recalled ${String(memories.rows.length)} project memories into m[0]`
@@ -566,11 +569,16 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
               newRows: memories.newLines.length,
               digest: memories.digest.slice(0, 12),
               budgetTokens: policy.memoryBudgetTokens,
-              // Both blocks, because the mural is appended AFTER the memory
-              // budget is applied: reporting only `memories.lines` made a
-              // 27k-token mural look like it fit inside an 8k budget.
-              estTokens: memories.lines.reduce((total, line) => total + estimateTokens(line), 0)
-                + (mural.muralCues ?? []).reduce((total, cue) => total + estimateTokens(cue), 0),
+              // Two independent budgets, reported separately: `estTokens` is the
+              // combined block total, `memoryEstTokens` is judged against
+              // `budgetTokens` (memoryBudgetTokens), and `muralEstTokens` against
+              // its own `muralBudgetTokens`. Before the split the mural was
+              // appended AFTER the memory trim, so an 8k memory budget read as
+              // 14.6k used with nothing saying where the extra came from.
+              estTokens: memoryEstTokens + (mural.muralTokens ?? 0),
+              memoryEstTokens,
+              muralEstTokens: mural.muralTokens ?? 0,
+              muralBudgetTokens: policy.muralBudgetTokens,
               identity: memories.identity,
               maxMemoryId: memories.currentMaxMemoryId,
               domains: memories.domains,
@@ -873,6 +881,7 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
         const coveredSeqs = stores.coveredSeqs(sessionId)
         const historyRemains = enumerateSurfaceNodes(payload.agent.session).some(node =>
           node.role !== 'system'
+          && node.sourceKind !== 'magic-context'
           && !node.isPlaceholder
           && node.seq !== baselineNodeSeq
           && !coveredSeqs.has(node.seq))
@@ -1228,7 +1237,9 @@ export function muralCuesFor(
   } | undefined,
   /** Line cap; upstream's 1092×1092 canvas holds 3 × 121 = 363. */
   lineLimit = 363,
-): { muralCues?: readonly string[]; muralDropped?: number } {
+  /** Independent token budget for the block (DEFAULT_POLICY.muralBudgetTokens). */
+  tokenBudget = 6_000,
+): { muralCues?: readonly string[]; muralDropped?: number; muralTokens?: number } {
   // Upstream `muralOverflowMemories`: `<mural>` carries cues for the OVERFLOW
   // memories that did NOT fit inside `<project-memory>`, not duplicates of the
   // rows already injected in full above. When `overflowRows` is provided (all
@@ -1245,6 +1256,7 @@ export function muralCuesFor(
   }
   const cues: string[] = []
   let dropped = 0
+  let tokens = 0
   for (const row of targetRows) {
     const entry = state.get(row.id)
     if (entry === undefined || entry.cue === null || entry.hash === null) continue
@@ -1261,14 +1273,20 @@ export function muralCuesFor(
     // as `droppedIds`; a text mural has no canvas, so the cap has to be explicit
     // or the block grows without bound (measured 2026-12-13: 1,650 cues ≈ 27k
     // tokens, 18× the block it replaced).
-    if (cues.length >= lineLimit) {
+    const cue = memories?.overflowRows !== undefined ? `#${String(row.id)}: ${entry.cue}` : entry.cue
+    const cost = estimateTokens(cue)
+    // The line cap is canvas-shaped; the token budget is the real cost bound and
+    // is independent of `memoryBudgetTokens` because the mural is appended after
+    // that trim (measured 2026-12-15: 363 cues = 24,944 chars ≈ 6,236 tokens).
+    if (cues.length >= lineLimit || tokens + cost > tokenBudget) {
       dropped += 1
       continue
     }
-    cues.push(memories?.overflowRows !== undefined ? `#${String(row.id)}: ${entry.cue}` : entry.cue)
+    cues.push(cue)
+    tokens += cost
   }
   if (cues.length === 0) return {}
-  return dropped === 0 ? { muralCues: cues } : { muralCues: cues, muralDropped: dropped }
+  return { muralCues: cues, muralTokens: tokens, ...dropped === 0 ? {} : { muralDropped: dropped } }
 }
 
 function looksLikeQuestion(text: string): boolean {

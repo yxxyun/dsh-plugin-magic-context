@@ -502,6 +502,37 @@ describe('historian span edges are tool-pairing safe', () => {
     expect(range!.nodes.at(-1)!.role).not.toBe('tool')
   })
 
+  it('never opens a span on the adapter m[1] delta baseline node', () => {
+    // Live incident 2026-12-14: C14 covered seq 5748 first and 5507 last.
+    // 5748 was not a placeholder but the `<magic-context-delta>` baseline node
+    // (`mc-baseline-…`, source.kind magic-context, 40,407 chars). Only
+    // `baselineState.nodeSeq` (m[0]) was excluded, so the delta node became
+    // the first digested node and coveredStartSeq 5748 > coveredEndSeq 5507.
+    seq = 0
+    const nodes = [
+      node('user', { sourceKind: 'magic-context', text: '<magic-context-delta>\n<new-memories>\n- #1 …\n</magic-context-delta>' }),
+      node('user', { text: 'real user turn' }),
+      node('assistant', { text: 'real assistant reply' }),
+    ]
+    const range = selectHistorianRange({ nodes, covered: new Set(), protectedNodes: 0, minNodes: 1 })
+    expect(range).toBeDefined()
+    expect(range!.nodes[0]!.seq).toBe(nodes[1]!.seq)
+    expect(range!.nodes.some(candidate => candidate.sourceKind === 'magic-context')).toBe(false)
+  })
+
+  it('drops a mid-span adapter synthetic node from the digested node set', () => {
+    seq = 0
+    const nodes = [
+      node('user', { text: 'real user one' }),
+      node('user', { sourceKind: 'magic-context', text: '<magic-context-delta>\n<new-memories>\n</magic-context-delta>' }),
+      node('assistant', { text: 'real assistant reply' }),
+    ]
+    const range = selectHistorianRange({ nodes, covered: new Set(), protectedNodes: 0, minNodes: 1 })
+    expect(range).toBeDefined()
+    expect(range!.nodes.map(candidate => candidate.seq)).toEqual([nodes[0]!.seq, nodes[2]!.seq])
+    expect(range!.nodes.at(-1)!.seq).toBeGreaterThan(range!.nodes[0]!.seq)
+  })
+
   it('returns nothing when every eligible node is an unpaired tool result', () => {
     seq = 0
     const nodes = [
