@@ -1,63 +1,54 @@
 # dsh-plugin-magic-context — Magic Context adapter for DeepSeek Harness
 
 [![CI](https://github.com/yxxyun/dsh-plugin-magic-context/actions/workflows/ci.yml/badge.svg)](https://github.com/yxxyun/dsh-plugin-magic-context/actions/workflows/ci.yml)
-[![npm](https://img.shields.io/npm/v/dsh-plugin-magic-context)](https://www.npmjs.com/package/dsh-plugin-magic-context)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.19-brightgreen.svg)](package.json)
-[![DeepSeek Harness](https://img.shields.io/badge/DSH-0.2.x-blue.svg)](package.json)
+[![DeepSeek Harness](https://img.shields.io/badge/DSH-0.3.0--rc.1-blue.svg)](package.json)
 
 > **English** | [简体中文](README.zh-CN.md)
 
-> Anyone who has run long sessions knows the symptoms: the project details you worked out
-> yesterday are gone today, so the same pit gets re-dug; tool outputs bloat the context
-> window; and every compaction busts the cache prefix, so the expensive part re-runs.
->
-> [Magic Context](https://github.com/cortexkit/magic-context)'s answer: **knowledge should
-> persist, context should be managed.** This plugin gives **DeepSeek Harness (DSH)**
-> sessions a **persistent, project-aware memory** — knowledge distilled from your sessions
-> survives restarts, is searchable with hybrid full-text + local vector search, and is
-> re-injected right where the model reads it — while the context window itself is run as
-> an asset: tool results become tagged, reclaimable history, digests come back as
-> four-level summaries, and none of it ever breaks the live KV-cache prefix.
+Bring [Magic Context](https://github.com/cortexkit/magic-context) to **DeepSeek Harness (DSH)**:
+project memories that outlive a session, an out-of-band historian that folds old turns into
+four-tier digests, reversible context reclaim, and a cache-aware m[0]/m[1] baseline.
 
-- **Memory that outlives the session** — a project corpus in the plugin's own SQLite store;
-  historian facts auto-promote into it, `ctx_memory` reads/writes/maintains it, and project
-  identity is auto-derived (git root or directory).
-- **Local-first retrieval** — MiniLM embeddings via WebAssembly (no native build, no API
-  keys), hybrid full-text 0.7 / vector 0.3 ranking, fail-open to full-text on any failure.
-- **Sharing with a human gate** — machine/org global domains: staging can be automated,
-  publishing is always yours (approval cards, `/ctx-global approve`); a user-profile layer
-  rides on top with read / collect / review as separate switches.
-- **Reversible reclaim, cache-aware compaction** — `ctx_reduce` only queues; drops land as
-  `[dropped §N§]` placeholders and `ctx_expand` restores the original; history digests into
-  p1–p4 summaries published as range replacements — never a spontaneous prefix bust.
-- **Conservative by default** — the host `compaction-basic` engine stays in place unless
-  you explicitly opt in.
+This is the **yxxyun standalone line** (`github.com/yxxyun/dsh-plugin-magic-context`). It was
+detached from the original fork network on 2026-12-15; the upstream parity ledger is tracked
+against Magic Context **v0.49.141** and the host against **DSH 0.3.0-rc.1**. State at this
+commit: adapter **0.11.1**, own store **schema v22**, **205 spec files / 1,984 tests**.
 
-Requires **Node ≥ 22.19** and a **DSH 0.2.x** desktop host. The package ships compiled —
-install straight from the npm registry:
+> **Install from this repository, not from npm.** The npm package name
+> `dsh-plugin-magic-context` currently resolves to the original author's repository
+> (`wk544863858/dsh-plugin-magic-context`, 0.11.4) and does not contain this line's changes.
+
+Requires **Node ≥ 22.19** (CI covers 22.x and 24.x) and a **DSH `^0.3.0-rc.1`** host.
+
+## Install
 
 ```bash
-dsh plugin --profile desktop add dsh-plugin-magic-context
+git clone https://github.com/yxxyun/dsh-plugin-magic-context
+cd dsh-plugin-magic-context
+npm install
+npm run build
+dsh plugin --profile desktop add <path to this repo>
 ```
 
-New to the plugin? A five-minute tour follows in [Quick start](#quick-start);
-configuration, tools and architecture are covered in full below. A complete Chinese
-translation is at [README.zh-CN.md](README.zh-CN.md). Contributions are welcome — see
-[CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+The package ships compiled `lib/` to a profile; a development checkout can also be linked. The
+built browser half is `lib/client.js` (copied from `src/client/index.js`). After changing code,
+run `npm run build` and reload the plugin in DSH — Host-half changes are not hot-applied by the
+client HMR.
 
 ## Quick start
 
-After installing, the plugin hot-loads (no restart). In your next session:
+After the plugin loads in the next session:
 
-- Tool results carry `§N§` tags; a **telemetry badge** appears in the overlay showing live
-  context occupancy, with a panel of live metrics and an operation record behind it.
-- A **settings card** for the plugin shows up on the GUI Plugins page.
-- The `ctx_reduce` / `ctx_expand` / `ctx_memory` tools are registered for the agent;
-  project memory is **on by default** — facts distilled by the historian persist across
-  sessions and surface where the model reads them.
+- Tool results carry `§N§` tags. The composer dock shows the **status pill** (`MC · …`: cache
+  hit %, pressure, pass count or error count); the `shell.overlay` badge is the fallback seat.
+- **Settings → Magic Context** is a new page with two tabs: **Settings** (the config form) and
+  **Dashboard**. The Plugins page also carries the config card for this bundle.
+- Five tools are registered: `ctx_reduce`, `ctx_expand`, `ctx_search`, `ctx_memory`, `ctx_note`.
+  Project memory is on by default.
 
-Context reclaim, in one exchange (real parameter names):
+Reclaim in one exchange (real parameter names):
 
 ```text
 you:   ctx_reduce {"drop": "4-7"}      # four tool outputs are no longer worth the tokens
@@ -68,326 +59,201 @@ you:   ctx_expand {"tags": "5"}        # wait — what was in §5 again?
 agent: the original text of §5 is restored in place
 ```
 
-The only opt-in surface is the compaction takeover (`registerCompactionEngine`, off by
-default — see [Configuration](#configuration)).
+Reclaim is always agent-driven: `ctx_reduce` only queues a drop; the next permitted pass turns
+it into a `[dropped §N§]` placeholder, and `ctx_expand` brings the original back from the
+event log. A `§N§` tag alone reclaims nothing.
 
 ## What it does
 
-Memory first, context management second — the first five rows are the memory system, the
-last five manage the context window (full design in [Architecture](#architecture) and
-[PARITY.md](PARITY.md)):
-
 | Capability | Mechanism |
 |---|---|
-| **Project memory (own corpus)** | Plugin's own SQLite store (`memories.db`), hard-split from upstream — no shared storage, no compatibility duty. Project identity auto-derived (`git:<root-sha>` / `dir:<hash>`); injected into the m[0] baseline and served to `ctx_memory` for read/write; historian facts auto-promote; FTS 0.7 / vector 0.3 hybrid retrieval |
-| **Local vector lane** | MiniLM embeddings run locally via the bundled onnxruntime-web WASM backend — no native build, no API keys; the model download is pinned by revision + sha256 (mirror fallback), cached in the plugin data dir; retrieval candidates get inline + maintenance-tick backfill; any failure fails open to full-text search |
-| **m[0]/m[1] memory baseline** | A synthetic notice node carries the frozen baseline plus incremental lanes (`<new-memories>` / `<memory-updates>` / `<user-profile>`); each lane keeps its own watermark, so new memory never rebuilds the cached prefix — unchanged content produces zero diff |
-| **Global domains + user profile** | machine/org domains: **staging can be automated** (maintenance tick, LLM classification), **publishing is always human** (approval cards, `/ctx-global approve`); the user profile's render / collect / review are separate switches |
-| **Maintenance tick (MC dreamer slice)** | Every 30 min: TTL archiving → batched LLM verify (keep / update / archive) → vector backfill → global-domain candidate staging |
-| **Reversible context reclaim** | Tool results get `§N§` tags; `ctx_reduce` **only queues** — drops land in the execute band as `[dropped §N§]` placeholders referencing the originals; `ctx_expand` restores the original text. The cached prefix is never busted spontaneously |
-| **Pressure scheduling** | Persistent usage (incl. cache reads/writes) → pressure score → execute/defer decisions (65% threshold, 5 min cache TTL, 85% force band); `CONTEXT_WINDOW_EXCEEDED` triggers emergency reclaim + retry; tiered reduce-guidance nudges |
-| **Historian (out-of-band digest)** | One LLM call replays the real prefix (KV cache preserved) → four-tier p1–p4 summary + facts/events, **writes the store only, never touches the wire**; published in the execute band as a `[compacted §C<n>§]` range replacement; `/ctx-recomp` redoes compacted history in place |
-| **Compaction seam** | `registerCompactionEngine` can take over `ctx.compaction` (real `compaction/start\|summary\|replace\|end` protocol); **off by default** — the host compaction-basic stays in place |
-| **UI integration** | Settings card on the Plugins page (volatile fields, save = live); `shell.overlay` telemetry badge + capsule panel (live metrics + operation record); `session-notice` rows in the session stream; Chinese/English instant switching |
-
-## Installation
-
-From the npm registry — recommended; the package ships compiled `lib/` and `vendor/`, no
-local build needed:
-
-```bash
-dsh plugin --profile desktop add dsh-plugin-magic-context
-```
-
-Registry versions are published automatically by tag pushes (with npm provenance
-signatures); see the "Releasing" section of [CONTRIBUTING](CONTRIBUTING.md).
-
-### From source (development)
-
-```bash
-git clone https://github.com/yxxyun/dsh-plugin-magic-context
-cd dsh-plugin-magic-context
-npm install
-npm run build     # tsc → lib/ (multi-file ESM) + browser half copied to lib/client.js
-dsh plugin --profile desktop add <path to this repo>   # the CLI ships with the app; the spec can be a Git URL, a local path, or a registry version
-```
-
-Installing does three things: `pnpm add` into the profile (`link:` for local paths),
-appends the package name to `dsh.profile.bundles`, and the loader composes it. **Desktop
-has HMR → takes effect immediately** (no restart; running sessions start tagging right
-away).
-
-- All `@deepseek-ai/*` in `peerDependencies` are declared `"*"` — the compatibility
-  precheck passes on any DSH 0.2.x; the host packages actually imported at runtime are
-  also listed as **exact-version dependencies** (resolved with the package; `link:` dev
-  installs are served by this repo's own node_modules).
-- **Node ≥ 22.19** required: the stores build on the built-in `node:sqlite`, no native
-  modules (the desktop host is an Electron RunAsNode process; ABI-compiled modules are not
-  portable).
-- **Tool-constructor resolution**: `config.defineTool` (host-injected, used by in-tree
-  glue) first, then dynamic `import('@deepseek-ai/dsh-tools')` (a hard dependency,
-  physically resolvable in every install shape). If both are unavailable the mount **fails
-  loudly** — the ctx_* tools are the only entry point for reclaim tags; no silent
-  half-boot.
-- Two loading modes: **patch-overlay / file URL** (development: overlay yml +
-  `config.defineTool` injection) and **profile install** (production: package-name line +
-  link dependency). The production path is the `dsh plugin add` above.
-
-Uninstall / disable: disable the bundle on the GUI Plugins page (writes `disabled` into
-the profile patch), or `dsh plugin --profile desktop remove dsh-plugin-magic-context`.
-
-## Configuration
-
-Two ways to change configuration, with different semantics (see the
-[config UI contract](docs/dsh-plugin-config-ui-contract.md)):
-
-- **GUI settings card**: exposes `policy.*` (incl. historian generation cap / ceiling /
-  timeout), `historianEnabled`, `registerCompactionEngine`, `journal.*`, `maintenance.*`,
-  `historian.*` and other volatile fields. The two provider/model **route pins**
-  (maintenance verify, historian generation) prefer a dropdown fed by the **host's
-  configured model catalog** (client `remote.session.modelCatalog()`), with
-  "Auto = follow the session route" and clearing; shells without that RPC fall back to
-  plain text (values remain hand-editable). Writes go through the settings chain:
-  non-volatile keys are preserved untouched, untouched fields never materialize into
-  override rows — **saving takes effect immediately** (the host side always reads through
-  `liveNumber/liveBoolean/liveString/liveRoute` at the decision point).
-- **Hand-written profile override rows**: `config` **replaces** the package patch's config
-  wholesale — it is **not** a deep merge. Writing only `memory:` erases
-  `registerCompactionEngine: false`. When hand-writing overrides you must spell out every
-  key you want to keep.
-
-The bundle's built-in config is one line: `registerCompactionEngine: false` — a
-conservative first install that keeps the host compaction engine in place (memory, reclaim
-and historian are on by default). To take over compaction:
-
-```yaml
-- id: magic-context-dsh
-  name: 'dsh-plugin-magic-context'
-  config:
-    registerCompactionEngine: true
-- id: compaction-basic
-  name: '@deepseek-ai/dsh-compaction-basic'
-  disabled: true          # mutually exclusive; taking over requires disabling the host engine too
-```
-
-Configuration reference (full types in [src/dsh/config.ts](src/dsh/config.ts); all keys
-writable as profile override rows unless noted):
-
-| Group | Keys (defaults) | Notes |
-|---|---|---|
-| Master switches | `enabled` (true) · `registerTools` (true) · `registerStatusCommand` (true) · `sessionNotices` (true) · `reduceGuidance` (true) · `searchHint` (true) | `enabled: false` stays loaded but fully inert; `sessionNotices` controls the management notice rows in the session stream |
-| Compaction seam | `registerCompactionEngine` (code default: mount when resolvable; **ships false in the bundle**) · `compactionBase` (host-injected base class) | Taking over requires disabling compaction-basic too; pre-step `reconcileEngine` mounts/unmounts dynamically every step |
-| Pressure policy | `policy.*`: `executeThreshold` (65) · `forceThreshold` (85) · `ttlMs` (5 min) · `assumedContextWindow` (256k) · `protectedToolResults` (8) · `historianTimeoutMs` (120 s) · `historianMaxTokens` (8192, raised to 8192 if set lower) · `historianMaxTokensCeiling` (32768) · `baselineTokens` (2000) · `memoryBudgetTokens` (8000) · `memoryLimit` (40) · `forceWaitReadyMs` (0) | Thresholds take effect at the next decision point (incl. `/ctx-status` and the compaction-engine paths). `compartmentGuardMode` / `compartmentEntrantTokens` (publish guards) were retired and are no longer configurable |
-| historian | `historianEnabled` (true) · `historian.{provider, model}` (**pinned as a pair**; empty = follow the session's last route) | Generation route for out-of-band digests and `/compact` summaries; the GUI card has "Historian provider/model" dropdowns (Auto = follow session, recommended). The only LLM spend besides verify |
-| Project memory | `memory.{}`: `enabled` (true, on by default since 0.9.0 — opt out with `enabled: false`) · `dbPath` · `project` (omitted = session cwd) · `domainProjects` · `shareCategories` · `autoPromote` (true) · `write` (true) | `write: false` makes `ctx_memory` read-only |
-| Retrieval / vectors | `memory.embedBackfill` (true, query-side inline backfill) · `memory.vectorBackfill` (true, maintenance-tick backfill) · `memory.vectorBackfillLimit` (24 rows/tick) | Any vector-lane failure fails open to FTS |
-| S(t) decay | `memory.scoring.{enabled (true), alpha (0.4), beta (0.2), archiveThreshold (2), halfLives}` | Stats are always collected; the distribution default enabled=true takes over ranking; profile-JSON only, not on the settings card |
-| Global domains | `memory.global.machine.{enabled (true), excludeProjects, autoStage (true)}` · `memory.global.user.{render (true), collect (true), review (true)}` · `memory.global.review.batchLimit` (50) | Defaults all on: staging can be automated (≤3/pass, paused at ≥10 pending candidates), **publishing is always human**; LLM classification failure is fail-closed |
-| User profile | `memory.global.user.{render (true), collect (false), review (false)}` | Read / collect / review are independent halves; the two halves that write to the shared store are off by default |
-| Domain resolution | `memory.domains.source` (`adapter` \| `contract`) | `contract` is a fallback pole for comparison, not a supported end state |
-| Maintenance | `maintenance.{enabled, intervalMs (30 min), verifyProvider, verifyModel}` | LLM verify needs an explicit route (unpinned = follow the conversation's latest route); the GUI card offers host-catalog dropdowns, Auto = unpinned (same picker for both pins) |
-| Observability | `journal.{enabled (true), level (info), retentionDays (30), mirror (true)}` · `tags.retentionDays` (30) | level/mirror apply to the next write; a journal that was off at mount needs a restart to turn on at runtime; `retentionDays` has a `min(1)` floor against accidental pruning |
+| **Project memory (own corpus)** | Plugin-owned SQLite `memories.db`; identity auto-derived (`git:<root-sha>` / `dir:<hash>`); historian facts auto-promote; hybrid retrieval with FTS weight 0.7 / vector 0.3; `ctx_memory` handles `get / write / update / archive / merge / review_global / promote` |
+| **Local vector lane** | MiniLM embeddings through bundled onnxruntime-web WASM — no native build, no API key; model download pinned by revision + sha256, cached in the data directory; query-side inline vectors plus maintenance-tick backfill; any failure fails open to FTS |
+| **m[0]/m[1] memory baseline** | A frozen baseline node plus delta lanes (`<new-memories>`, `<memory-updates>`, `<user-profile>`), each with its own watermark; unchanged content produces no rewrite. The overflow cue index (`<mural>`) is text, capped at 363 lines and its own 6,000-token budget |
+| **Global domains + user profile** | Machine/org domains: staging can be automated, publishing is always human (approval cards / `/ctx-profile`); profile render / collect / review are separate switches |
+| **Reversible reclaim** | Tool results are tagged; `ctx_reduce` queues, the execute band lands placeholders, `ctx_expand` restores by tag or event-seq range; nothing is reclaimed unasked |
+| **Pressure scheduling** | Persistent usage (including cache reads/writes) → pressure score → execute/defer (65% execute, 85% force band, 5 min cache TTL); provider request errors enter the emergency reclaim lane; tiered reduce guidance |
+| **Historian (out-of-band digest)** | Replays the real prefix, returns four-tier p1–p4 summary + facts/events, writes the store only; a later execute pass publishes it as a `[compacted §C<n>§]` range replacement; `/ctx-recomp` re-digests a stored compartment in place |
+| **Dreamer** | 15 scheduled background tasks (`dream_schedule`, cron + per-project lease): the 12 upstream canonical tasks (`map-memories`, `verify`, `verify-broad`, `curate`, `compress-cues`, `classify-memories`, `retrospective`, `maintain-docs`, `evaluate-smart-notes`, `review-user-memories`, `promote-primers`, `refresh-primers`) plus three DSH-own tasks (`backfill-vectors`, `index-commits`, `prune-journal`). 5 of the 7 upstream tool-loop lanes run a real loop; `curate` and `retrospective` use the adapter's host-evidence path |
+| **Compaction seam** | `registerCompactionEngine` can take over `ctx.compaction`; default **off**, so the host `compaction-basic` engine stays in place |
+| **Settings + dashboard** | Settings section with config and a diagnostic dashboard (overview / sessions / project memory / cache / user directives / journal); config card on the Plugins page; dock status pill with a live operation record; session notices; zh/en UI |
 
 ## Tools & commands
 
-Agent tools (registered at mount; `registerTools: false` turns them off):
-
-| Tool | What it does |
+| Tool | Purpose |
 |---|---|
-| `ctx_reduce` | Parses MC range syntax (`"3-5,8"`) → **queues only**; landing is a priced bust that waits for the reclaim band, never spontaneous |
-| `ctx_expand` | **Restores the original text** from the source event referenced by a placeholder (what gets restored is the tagged original) |
-| `ctx_memory` | The shared memory store's read/write port. Reads: `get` (by id — every status; text search lives on `ctx_search` with `sources: ["memory"]`); writes: `write` / `update` / `archive` / `merge` (with MC's normalized content hashing, mutation log and authority guards in the loop throughout); `review_global` (surfaces machine/org domain candidates one by one as approval cards; publishes only on approval); `promote` (stages a single project memory instantly — a manual lane with no recurrence gate). Every action accepts `project` (absolute path or git root) to operate on another project |
+| `ctx_reduce` | Parse Magic Context tag ranges (`"3-5, 8,12-15"`) and queue them for reclaim; landing happens in the next execute band |
+| `ctx_expand` | Recover original content: by `tags` while a placeholder exists, or by `message=N` / `start`–`end` event seqs after the message was folded into a compartment |
+| `ctx_search` | Search the archive; `sources`: `memory`, `message`, `git_commit`, `primer`, `note` (omit for all). Text search over memory lives here |
+| `ctx_memory` | Read by id with `get`; write with `write / update / archive / merge`; `review_global` raises approval cards for global-domain candidates; `promote` stages a single project memory manually. Actions: `get, write, update, archive, merge, review_global, promote` |
+| `ctx_note` | Session notes / pending intentions: `write`, `read`, `update`, `dismiss`; optional declarative `surface_condition` makes a smart note that maintenance re-checks |
 
-Slash commands (`registerStatusCommand: false` disables only `ctx-status`):
+Slash commands:
 
-| Command | What it does |
+| Command | Purpose |
 |---|---|
-| `/ctx-status` | pressure / decisions / reclaim ledger / compartments / baseline / policy |
-| `/ctx-recomp` `all` \| `last:<n>` \| `<startSeq>-<endSeq>` | re-runs the historian and **replaces the stored digest in place** (ranges snap to compartments, never split; identity and landed placeholders unchanged, the next pre-step rebuilds the baseline) |
-| `/ctx-profile` `confirm` \| `reject` \| `retire` | confirm / reject / retire user-profile candidates; promotion into the shared profile happens at the next maintenance tick |
-| `/ctx-global` `add` \| `remove` \| `status` \| `promote` \| `approve` \| `reject` | the manual lane for global-domain membership and candidate approval (same gate→publish path as the approval cards, `source_type=user`) |
+| `/ctx-status` | Pressure / decisions / reclaim ledger / compartments / baseline / policy |
+| `/ctx-recomp` `all` \| `last:<n>` \| `<startSeq>-<endSeq>` | Re-run the historian and replace stored summaries in place |
+| `/ctx-profile` `confirm` \| `reject` \| `retire` | Answer the user-profile confirmation queue |
+| `/ctx-dream` `<task>` | Run a background (dreamer) task now instead of waiting for its schedule |
+| `/ctx-embed` `start` | Semantic-embedding coverage and a manual backfill tick |
+| `/ctx-flush` | Land queued drops now instead of waiting for the next execute band |
+| `/ctx-wrapup` `[messages_to_keep]` | Collapse the working history into a checkpoint before moving on |
+
+## Configuration
+
+Two ways to change configuration:
+
+- **GUI** — the Settings → Magic Context form covers the schema in `src/index.ts` (the current
+  top-level fields are listed below). Saving takes effect at the next decision point because the
+  Host reads volatile fields through live getters. One exception: `memoryEnabled` is
+  **non-volatile** because the memory lane opens its stores at mount and a change needs a
+  remount/restart. `registerCompactionEngine` likewise needs a restart to switch engines.
+- **Profile override rows** — a config object **replaces** the bundle's config wholesale; it is
+  not a deep merge. Spell out every key you want to keep.
+
+The bundle's own patch (`cordis.patch.yml`) sets only `registerCompactionEngine: false`.
+
+### Config reference (`Config` schema, `src/index.ts`)
+
+| Group | Keys (default) | Notes |
+|---|---|---|
+| Master switches | `memoryEnabled` (true, non-volatile) · `memoryLive` (true) · `machineDomainEnabled` (true) · `historianEnabled` (true) · `sessionNotices` (true) · `searchHint` (true) · `registerCompactionEngine` (false) | `memoryLive` is the volatile use switch; `memoryEnabled` opens/closes the lane at mount |
+| Maintenance | `maintenance.enabled` (true) · `intervalMs` (1800000 = 30 min) · `verifyProvider` / `verifyModel` (`''` = off / follow stored route) | TTL expiry plus optional LLM verification |
+| Historian route | `historian.provider` / `historian.model` (`''` = follow the session's routed model) | Both halves must be set to pin a pair |
+| Dreamer tunables | `dream.classifyStaleAfterMs` (14 d) · `classifyBatchSize` (16) · `verifyBatchSize` (16) · `curateDryRun` (true) · `curateSimilarityFloor` (0.92) · `curateMaxPairs` (6) · `retrospectiveWindowMs` (7 d) · `profileReviewBatch` (12) · `profileReviewMinSessions` (1) · `verifyExtraRoots` ([]) | Schedules live in the `dream_schedule` table, not in config; `curateDryRun: false` is the only value that lets curate write |
+| Observability | `journal.enabled` (true) · `journal.level` (info) · `journal.retentionDays` (30) · `journal.mirror` (true) · `tags.retentionDays` (30) | `retentionDays` has a min of 1 |
+| Policy — pressure | `executeThreshold` (65) · `executeThresholdTokens` (0) · `forceThreshold` (85; effective floor = max(85, executeThreshold+2)) · `assumedContextWindow` (256000) · `ttlMs` (300000) · `ttlRebuild` (true) · `protectedToolResults` (8) · `dropSmallResultFloor` (1024) | Migrated thresholds apply at the next decision point |
+| Policy — historian | `historianProtectedNodes` (8) · `historianMinNodes` (3) · `historianMaxSpanTokens` (0 = uncapped) · `historianTimeoutMs` (120000) · `historianMaxTokens` (8192; lower values raised to 8192) · `historianMaxTokensCeiling` (32768) · `historianAssumedWindow` (128000) · `historianMinBudgetTokens` (5000) | |
+| Policy — memory / mural | `baselineTokens` (24000) · `memoryBudgetTokens` (8000) · `memoryLimit` (0 = budget-only) · `muralCueLimit` (363) · `muralBudgetTokens` (6000) · `forceWaitReadyMs` (0) | The mural has its own token budget, separate from the project-memory budget |
+| Internal profile-JSON fields | `memory.*` (paths, domains, `embedBackfill` default true, `vectorBackfill` default true, scoring/global/profile switches), `dream` extras, `dataDir` | These stay on the detailed type in `src/dsh/config.ts` and are not all exposed by the settings form |
 
 ## UI & telemetry
 
-Both UI capabilities ride the same browser half (`src/client/index.js`, copied verbatim to
-`lib/client.js` at build time):
-
-- **Settings card on the Plugins page**: visual editing of the volatile config above;
-  saving takes effect immediately (see "Configuration").
-
-  ![Magic Context settings card on the DSH Plugins page — execute/force thresholds, scheduling window, reclaim TTL, protected results, historian minimum nodes](https://raw.githubusercontent.com/yxxyun/dsh-plugin-magic-context/main/docs/img/settings-card-top.jpg)
-
-  ![Lower half of the settings card — memory recall budget and limits, journal retention, historian and compaction toggles, verify/historian route selectors, journal switches](https://raw.githubusercontent.com/yxxyun/dsh-plugin-magic-context/main/docs/img/settings-card-bottom.jpg)
-
-- **`shell.overlay` telemetry badge + capsule panel**: collapsed state shows the occupancy
-  percentage; the panel holds two metric rows, the beat, and a **live operation record**
-  (up to 12 entries, adjacent identical operations folded as `×N`): 🧠 memory write ·
-  🔎 memory load · 🗑️ reclaim queued · 🧭 original restored · ✂️ context compacted ·
-  🗑️ context dropped · 🧭 archived-stored · 🧰 maintenance sweep · ⚠️ failure. Clicking
-  outside the panel/badge, Esc, or window blur closes it.
-
-  ![Telemetry capsule panel — live context pressure, occupancy metrics and a running record of recent reclaim and archive operations](https://raw.githubusercontent.com/yxxyun/dsh-plugin-magic-context/main/docs/img/telemetry-panel.png)
-- Data comes from the plugin's own HTTP routes (the harness's Remote event whitelist is a
-  compile-time constant; the supported seam for third-party bundles is
-  `ctx.webServer.register`):
-  - `GET /mc-telemetry/summary` — one-shot snapshot (adapter / project / health + recent
-    events)
-  - `GET /mc-telemetry/events` — SSE live tail
-- **Security**: the routes are loopback-only with no token auth, so they **emit counts and
-  one-line summaries only** — no message bodies, no file paths, no credentials.
-- **Languages**: browser-side `magic-context` namespace dictionaries (zh/en); Settings →
-  General switches instantly without a refresh; the `session-notice` rows written into the
-  session stream (model-visible) stay English constants (to avoid cached-prefix churn from
-  mid-session language switches). Mechanics in the
-  [UI telemetry contract](docs/dsh-plugin-ui-telemetry-contract.md).
+- **Settings → Magic Context** (`settings.section`, id `magic-context-dsh`) hosts both the config
+  form and the **Dashboard**. The dashboard is also its own HTTP page at `/mc-dashboard`
+  (`?embed=1` for the iframe) with tabs: Overview, Sessions, Project memory, Cache, User
+  directives, Journal. Its API is read-only telemetry: `/mc-dashboard/api/{overview,sessions,projects,cache,directives,trend,journal,models,session}`.
+- **Plugins page config card** (`plugins.bundle.config`) is the config form only.
+- **Status pill** (`conversation.composer.dock`, with `shell.overlay` as fallback): collapsed
+  text shows `MC · —` / `…` / `N err` / cache hit % / pressure / pass count. The panel shows live
+  metrics, pass state and the recent operation record.
+- **Telemetry routes** (loopback only, no token auth; counts and one-line summaries only — no
+  message bodies, file paths or credentials):
+  - `GET /mc-telemetry/summary` — one-shot snapshot
+  - `GET /mc-telemetry/events` — SSE tail
+- **Languages**: browser dictionaries for zh/en switch live with the UI language; model-visible
+  `session-notice` rows stay English constants to avoid cache-prefix churn.
 
 ## Observability & operations
 
-Desktop **does not persist `ctx.logger` output**, so the plugin writes its decisions and
-outcomes into its own append-only journal:
+DSH Desktop does not persist `ctx.logger` output, so the plugin writes its own append-only journal:
 
 - `~/.local/share/cortexkit/magic-context-dsh-poc/dsh-magic-context.db` → `journal` table
-  (structured, SQL-queryable)
-- `~/.local/share/cortexkit/magic-context-dsh-poc/activity.log` → single-line text mirror
-  (`tail`/grep friendly, auto-rotates to `.1` past 5 MiB)
+  (columns `id, at, level, kind, session_id, summary, data`)
+- `~/.local/share/cortexkit/magic-context-dsh-poc/activity.log` → single-line text mirror for
+  `tail`/grep
 
-**Privacy**: message bodies are **never logged**. Only counts, tag numbers, token
-estimates, reasons and durations; strings truncate at 300 chars, arrays cap at 20 items
-(`redactData` as the backstop).
+**Privacy**: message bodies are not logged; only counts, tag numbers, token estimates and
+reasons, with strings truncated and arrays capped.
 
-Journal coverage (by group): lifecycle (`boot` / `config-drift` / `session-first-seen`);
-reclaim & compaction (`pass` — every execute recorded, with **tokensBefore→After
-net-reclaim proof** and defer reasons, `drop-landed`, `compartment-published`/`-recomp`/
-`-guard`, `force-path`, `emergency-reclaim`, `context-pressure`); historian & baseline
-(`historian` — start/done/failed pairs with LLM usage, `baseline`, `session-notice`,
-`wire-repair`); memory (`memory-recall` / `profile-recall` / `memory-promote` /
-`memory-stats` / `vector-lane` / `search-hint` / `project-drift` / `global-review`);
-maintenance (`maintenance`); tools & engine (`tool-call` / `engine` / `error` — every
-exception swallowed fail-open).
+Journal groups include lifecycle (`boot`, `config-drift`, `session-first-seen`); reclaim and
+compaction (`pass`, `drop-landed`, `compartment-published`, `baseline`, `context-pressure`,
+`emergency-reclaim`); historian (`historian` start/done/failed with usage, `baseline`); memory
+(`memory-recall`, `profile-recall`, `memory-promote`, `vector-lane`, `search-hint`,
+`project-drift`); dream tasks (`dream-run`, `dream-<task>`); maintenance; tools and engine
+(`tool-call`, `engine`, `error`).
 
-### Operations commands
+`memory-recall` rows report `budgetTokens` + `memoryEstTokens` and `muralBudgetTokens` +
+`muralEstTokens` separately, plus their sum in `estTokens`.
 
 ```sh
 npm test               # vitest run
+npm run typecheck      # tsc --noEmit
+npm run build          # tsc build + copy client to lib/client.js
 npm run gate           # full gate: typecheck + suite + build + acceptance + memory audit + records
-npm run doctor         # read-only health report: corpus fence / event-lane heartbeat / dangling runs / embedding lane
+npm run doctor         # read-only health report
+npm run phase          # phase gate
 
 node scripts/mc-report.mjs --days 7 [--json] [--session <id>]   # journal retrospective report
-node scripts/mc-acceptance.mjs [--hours 72 --json]              # corpus acceptance, exit 1 on failure
-npm run phase          # phase gate: run one phase's suite with verdict and blind spots
+node scripts/mc-acceptance.mjs [--hours 72 --json]              # corpus acceptance
+npm run check:i18n     # UI dictionary check
 ```
 
-The retrospective report includes: stores and status, per-kind/per-day counts, key metrics
-(execute/defer ratio and reason distribution, net reclaim, historian failure rate and
-duration, emergency reclaims, tool calls), recent event details and health hints ("no
-execute pass in the window" / "historian never ran" / "errors present" / "latest journal
-event older than 24h", …).
-
 `scripts/` specialists: retrieval-weight A/B (`retrieval-eval`), S(t) ranking offline diff
-(`score-diff`), dilution & fold dashboard (`report-dilution`), domain-hit stats
-(`report-hits`), historian failure classification (`report-classify`), embedding-model
-precheck (`embedder-precheck`), reference-seed rebuild (`npm run build:seeds`),
-panel-category validation (`mc-records-check`), i18n check (`npm run check:i18n`).
+(`score-diff`), dilution report (`report-dilution`), domain-hit stats (`report-hits`),
+historian failure classification (`report-classify`), embedder precheck (`embedder-precheck`),
+reference-seed rebuild (`npm run build:seeds`), panel record validation (`mc-records-check`).
 
 ## Architecture
 
 ```
 src/
-  dsh/     # ← the ONLY directory allowed to import @deepseek-ai/* (the
-           #    anti-corruption layer). Event names, payload shapes and the
-           #    surface vocabulary all live here; a DSH upgrade touches this
-           #    directory only.
-  core/    # Neutral logic and storage: policy/stores/journal/memory-*/domains.
-           #    No DSH dependency.
-  client/  # Browser half (settings card + telemetry badge), plain JS,
-           #    copied verbatim to lib/client.js at build time.
-  index.ts # Composition root: boot probe (fail-loud) → seam listeners →
-           #    neutral stores.
+  dsh/     # ONLY directory allowed to import @deepseek-ai/* (anti-corruption layer):
+           # seams, surface lenses, historian, dreamer handlers, dashboard, telemetry
+  core/    # Host-neutral logic and storage: policy, stores, journal, memory, dream registry
+  client/  # Browser half (settings, dashboard iframe, status pill), plain JS; copied to lib/client.js
+  index.ts # Composition root: boot probe → seam listeners → neutral stores
 ```
 
-Isolation discipline (DSH is in developer preview; breaking changes are expected — this
-package's structural answer):
-
-- **Fail-loud capability probing**: `probeDshSeams` validates seam availability at boot and
-  throws when absent — never silently pretends to manage context;
-- **Version fences**: the adapter DB schema chain is at **v10** (forward migrations; a
-  newer DB refuses to open); the **own corpus** `memories.db` inherits the **v95** starting
-  point (switched 2026-10-13, numbering owned by this plugin; `MEMORY_SCHEMA_MAX_VERSION`
-  guards the migration line) — beyond it, reads refuse and writes degrade to read-only
-  with a loud warning;
-- **Tests as probes**: the integration tests double as seam-contract tests — rerun after a
-  DSH upgrade and breakage localizes to `src/dsh/`;
-- **Two-database layout**:
-  - **Adapter DB** `~/.local/share/cortexkit/magic-context-dsh-poc/dsh-magic-context.db`
-    (tags / usage / pending_drops / compartments / baseline / domains / queues / journal…,
-    schema v10);
-  - **Own corpus** `~/.local/share/cortexkit/magic-context-dsh-poc/memories.db` (project
-    memories + global-domain rows + profile + vectors; the legacy `context.db` is sealed
-    and unread — the 2026-10-13 hard split; the upstream relationship is feature-following
-    only, no storage-compat duty);
-- **Upstream parity ledger**: effective-behavior alignment and deliberate differences
-  against the OpenCode / Pi adapters are tracked in [PARITY.md](PARITY.md) (aligned /
-  host-imposed / intentional verdicts, each citing host files).
-
-## Documentation index
-
-(The linked documents are written in Chinese.)
-
-**Contracts**: [memory write](docs/dsh-plugin-memory-write-contract.md) ·
-[memory promotion](docs/dsh-plugin-memory-promotion-contract.md) ·
-[memory acceptance](docs/dsh-plugin-memory-acceptance.md) ·
-[config UI](docs/dsh-plugin-config-ui-contract.md) ·
-[UI telemetry](docs/dsh-plugin-ui-telemetry-contract.md) ·
-[upgrade follow-up](docs/dsh-plugin-upgrade-followup.md) ·
-[hooks coverage](docs/dsh-plugin-hooks-coverage-2026-10-08.md)
-
-**Design decisions**: [port feasibility (seam map)](docs/dsh-port-feasibility-2026-10-06.md) ·
-[platform takeover & global domains](docs/dsh-plugin-platform-takeover-and-global-domains-2026-10-09.md) ·
-[dreamer vector decision](docs/dsh-plugin-dreamer-vector-decision-2026-10-08.md) ·
-[memory mechanisms inventory](docs/memory-mechanisms-inventory-2026-10-09.md) ·
-[upstream source analysis](docs/upstream-source-analysis-2026-10-09.md) ·
-[global-domain source finding](docs/global-domain-source-finding-2026-10-10.md) ·
-[memory architecture challenge](docs/memory-architecture-challenge-2026-10-10.md)
-
-**Retrospectives & runbooks**: [test design audit](docs/dsh-plugin-test-design-audit-2026-10-07.md) ·
-[operations runbook](docs/dsh-plugin-operations-runbook-2026-10-10.md) ·
-[surface write audit](docs/dsh-surface-write-audit-2026-10-09.md) ·
-[local embedding runtime audit](docs/local-embedding-runtime-audit-2026-10-15.md)
-
-**Reports**: [dreamer token usage](docs/reports/dreamer-token-usage.md) ·
-[memory solutions comparison](docs/reports/memory-solutions-comparison.md)
+- **Two SQLite databases** in `~/.local/share/cortexkit/magic-context-dsh-poc/`:
+  - `dsh-magic-context.db` — adapter store, **schema v22** (tags, usage, pending drops,
+    compartments, baseline state, domains, dream schedule, journal, …)
+  - `memories.db` — own corpus, starts from inherited **v95** numbering
+    (`MEMORY_SCHEMA_MAX_VERSION = 95`); project memories, global-domain rows, profile,
+    embeddings. No storage compatibility with upstream `context.db`.
+- **Host seams**: `agent/pre-step`, `agent/request-error`, `tools`, `commands`, `webServer`,
+  settings slots; DSH 0.3 service injection is honoured (tools register inside `ctx.inject`).
+- **Upstream parity ledger**: [PARITY.md](PARITY.md) tracks the effective-behavior contract
+  against OpenCode/Pi (aligned / host-imposed / intentional), baseline **v0.49.141** (sweep in
+  §F); [ALIGNMENT.md](ALIGNMENT.md) holds the longer dreamer/transport notes.
+- **Tool surface**: the same five tools upstream exposes. `ctx_memory` actions are
+  `get, write, update, archive, merge, review_global, promote`; `list` and `search` are not
+  offered (text search moved to `ctx_search` with `sources: ["memory"]`).
 
 ## Known limits
 
-- Historian triggering and budgeting use **chars/4 estimates**, not a real tokenizer
-  (retrieval vectorization does use a real one); the four-tier digest is produced in **one
-  call** (MC accumulates across calls);
-- `review_global` approval cards must be raised inside an agent turn; headless without a
-  responder it refuses explicitly with zero state change;
-- A journal that was off at mount needs a restart to turn on at runtime (all other
-  journal / threshold changes apply immediately);
-- Desktop does not persist the harness logger — observability rests entirely on the
-  self-kept journal.
+- **Three functional gaps remain open** (PARITY.md §C2): mural is rendered as text rather than
+  the upstream 1092×1092 PNG (PNG needs a vision-capable route and `AttachmentStore` image
+  attachments); `search-rerank` is not ported; past-conversation semantic search (history chunk
+  embeddings) is not ported — message search uses the host's FTS.
+- Token estimates come from a per-character-class estimator plus measured fixed overhead, not a
+  per-model tokenizer; images are not token-costed.
+- Dreamer tool-loop transport is **5 / 7** upstream `requiresTools` lanes (`curate`, `retrospective`
+  run on the host-evidence path).
+- `review_global` approval cards must be raised inside an agent turn; a headless run refuses
+  without state change.
+- Compaction takeover is off by default; keeping the host `compaction-basic` is the shipped mode.
+- DSH is in preview; the pinned host line for this repository is `0.3.0-rc.1`.
 
-## Contributing
+## Contributing & docs
 
-- Contributing guide: [CONTRIBUTING.md](CONTRIBUTING.md) (environment, code conventions,
-  PR flow)
-- Security reports go through the private channel: [SECURITY.md](SECURITY.md)
-- Code of conduct: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
-- Changelog: [CHANGELOG.md](CHANGELOG.md)
+- [CONTRIBUTING.md](CONTRIBUTING.md) — environment, conventions, release
+- [SECURITY.md](SECURITY.md) — private vulnerability reports
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+- [CHANGELOG.md](CHANGELOG.md)
 
-This repo uses npm as its only package manager (`package-lock.json` is the truth); CI runs
-typecheck → test → build → check:i18n on Node 22.x / 24.x.
+Contract and design docs (mostly Chinese): [memory write](docs/dsh-plugin-memory-write-contract.md),
+[memory promotion](docs/dsh-plugin-memory-promotion-contract.md),
+[memory acceptance](docs/dsh-plugin-memory-acceptance.md),
+[config UI](docs/dsh-plugin-config-ui-contract.md),
+[UI telemetry](docs/dsh-plugin-ui-telemetry-contract.md),
+[upgrade follow-up](docs/dsh-plugin-upgrade-followup.md),
+[operations runbook](docs/dsh-plugin-operations-runbook-2026-10-10.md),
+[test design audit](docs/dsh-plugin-test-design-audit-2026-10-07.md),
+[local embedding runtime audit](docs/local-embedding-runtime-audit-2026-10-15.md),
+[PARITY.md](PARITY.md), [ALIGNMENT.md](ALIGNMENT.md).
+
+CI runs `npm ci` → `npm run typecheck` → `npm test` → `npm run build` → `npm run check:i18n` on
+Node 22.x and 24.x. Only `package-lock.json` (npm) is authoritative.
 
 ## Provenance & license
 
-- **magic-context** (MIT © 2025 Ufuk Altinok): the derivative origin of this repo.
-  Extracted from upstream tag v0.46.0 (`651c105a9`); the adapter's own commits were
-  replayed verbatim from `e34eda955` (2026-10-08) on the local `dsh` branch.
-- **DeepSeek Harness** (MIT): consumed as a dependency, not vendored. Code written against
-  0.2.1-rc.1 (checkout `1600d8a1e`, npm dist-tag `next`; note their `latest` tag trails a
-  release line — exact pins are the devDependencies).
-- Vendored third-party: `vendor/onnx/` (onnxruntime-web WASM subset, MIT © Microsoft),
-  `tests/helpers/mock-adapter.ts` (DSH test tree, verbatim). Details in [NOTICE](NOTICE);
+- **magic-context** (MIT © 2025 Ufuk Altinok): the derivative origin. Early code was extracted
+  from upstream tag v0.46.0 (`651c105a9`) and the adapter's commits replayed from `e34eda955`;
+  the parity target is now **v0.49.141** (`3fce18ff2`). See [NOTICE](NOTICE).
+- **DeepSeek Harness** (MIT): consumed as a dependency. This line targets **0.3.0-rc.1**
+  (devDependencies are pinned to that release line).
+- Vendored: `vendor/onnx/` (onnxruntime-web WASM subset, MIT © Microsoft),
+  `tests/helpers/mock-adapter.ts` (DSH test tree, verbatim). Details in [NOTICE](NOTICE),
   license in [LICENSE](LICENSE).
