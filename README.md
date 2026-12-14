@@ -1,6 +1,6 @@
 # dsh-plugin-magic-context — Magic Context adapter for DeepSeek Harness
 
-[![CI](https://github.com/wk544863858/dsh-plugin-magic-context/actions/workflows/ci.yml/badge.svg)](https://github.com/wk544863858/dsh-plugin-magic-context/actions/workflows/ci.yml)
+[![CI](https://github.com/yxxyun/dsh-plugin-magic-context/actions/workflows/ci.yml/badge.svg)](https://github.com/yxxyun/dsh-plugin-magic-context/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/dsh-plugin-magic-context)](https://www.npmjs.com/package/dsh-plugin-magic-context)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.19-brightgreen.svg)](package.json)
@@ -105,7 +105,7 @@ signatures); see the "Releasing" section of [CONTRIBUTING](CONTRIBUTING.md).
 ### From source (development)
 
 ```bash
-git clone https://github.com/wk544863858/dsh-plugin-magic-context
+git clone https://github.com/yxxyun/dsh-plugin-magic-context
 cd dsh-plugin-magic-context
 npm install
 npm run build     # tsc → lib/ (multi-file ESM) + browser half copied to lib/client.js
@@ -215,9 +215,9 @@ Both UI capabilities ride the same browser half (`src/client/index.js`, copied v
 - **Settings card on the Plugins page**: visual editing of the volatile config above;
   saving takes effect immediately (see "Configuration").
 
-  ![Magic Context settings card on the DSH Plugins page — execute/force thresholds, scheduling window, reclaim TTL, protected results, historian minimum nodes](https://raw.githubusercontent.com/wk544863858/dsh-plugin-magic-context/main/docs/img/settings-card-top.jpg)
+  ![Magic Context settings card on the DSH Plugins page — execute/force thresholds, scheduling window, reclaim TTL, protected results, historian minimum nodes](https://raw.githubusercontent.com/yxxyun/dsh-plugin-magic-context/main/docs/img/settings-card-top.jpg)
 
-  ![Lower half of the settings card — memory recall budget and limits, journal retention, historian and compaction toggles, verify/historian route selectors, journal switches](https://raw.githubusercontent.com/wk544863858/dsh-plugin-magic-context/main/docs/img/settings-card-bottom.jpg)
+  ![Lower half of the settings card — memory recall budget and limits, journal retention, historian and compaction toggles, verify/historian route selectors, journal switches](https://raw.githubusercontent.com/yxxyun/dsh-plugin-magic-context/main/docs/img/settings-card-bottom.jpg)
 
 - **`shell.overlay` telemetry badge + capsule panel**: collapsed state shows the occupancy
   percentage; the panel holds two metric rows, the beat, and a **live operation record**
@@ -226,7 +226,7 @@ Both UI capabilities ride the same browser half (`src/client/index.js`, copied v
   🗑️ context dropped · 🧭 archived-stored · 🧰 maintenance sweep · ⚠️ failure. Clicking
   outside the panel/badge, Esc, or window blur closes it.
 
-  ![Telemetry capsule panel — live context pressure, occupancy metrics and a running record of recent reclaim and archive operations](https://raw.githubusercontent.com/wk544863858/dsh-plugin-magic-context/main/docs/img/telemetry-panel.png)
+  ![Telemetry capsule panel — live context pressure, occupancy metrics and a running record of recent reclaim and archive operations](https://raw.githubusercontent.com/yxxyun/dsh-plugin-magic-context/main/docs/img/telemetry-panel.png)
 - Data comes from the plugin's own HTTP routes (the harness's Remote event whitelist is a
   compile-time constant; the supported seam for third-party bundles is
   `ctx.webServer.register`):

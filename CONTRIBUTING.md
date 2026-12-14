@@ -20,7 +20,7 @@
 ## 准备
 
 ```bash
-git clone https://github.com/wk544863858/dsh-plugin-magic-context.git
+git clone https://github.com/yxxyun/dsh-plugin-magic-context.git
 cd dsh-plugin-magic-context
 npm install
 ```

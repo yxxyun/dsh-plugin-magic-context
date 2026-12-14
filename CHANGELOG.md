@@ -312,7 +312,7 @@ npm Trusted Publishing（OIDC）：仓库不再保存任何 npm 凭据，发布�
 - 插件数据目录沿用上游命名空间（`~/.local/share/cortexkit/magic-context-dsh-poc/`）以保持出处
   连续，自 2026-10-13 起与上游 MC 数据库分家，插件自有 `memories.db` 无共享兼容义务。
 
-[Unreleased]: https://github.com/wk544863858/dsh-plugin-magic-context/compare/v0.10.1...HEAD
-[0.10.1]: https://github.com/wk544863858/dsh-plugin-magic-context/compare/v0.10.0...v0.10.1
-[0.10.0]: https://github.com/wk544863858/dsh-plugin-magic-context/compare/v0.9.0...v0.10.0
-[0.9.0]: https://github.com/wk544863858/dsh-plugin-magic-context/releases/tag/v0.9.0
+[Unreleased]: https://github.com/yxxyun/dsh-plugin-magic-context/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/yxxyun/dsh-plugin-magic-context/compare/v0.10.0...v0.10.1
+[0.10.0]: https://github.com/yxxyun/dsh-plugin-magic-context/compare/v0.9.0...v0.10.0
+[0.9.0]: https://github.com/yxxyun/dsh-plugin-magic-context/releases/tag/v0.9.0

@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         > 你提交的内容是公开的。请不要在这里贴密钥、私人会话内容或本机绝对路径。
-        > 安全问题请走 [SECURITY.md](https://github.com/wk544863858/dsh-plugin-magic-context/blob/main/SECURITY.md)。
+        > 安全问题请走 [SECURITY.md](https://github.com/yxxyun/dsh-plugin-magic-context/blob/main/SECURITY.md)。
         > 中文或英文都可以，English is welcome too。
 
   - type: textarea

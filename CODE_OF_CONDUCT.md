@@ -60,7 +60,7 @@ representative at an online or offline event.
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported to the maintainer via GitHub
-([@wk544863858](https://github.com/wk544863858)), who is responsible for
+([@yxxyun](https://github.com/yxxyun)), who is responsible for
 enforcement. All complaints will be reviewed and investigated promptly and
 fairly.
 

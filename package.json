@@ -14,13 +14,13 @@
     "ai-agent",
     "typescript"
   ],
-  "homepage": "https://github.com/wk544863858/dsh-plugin-magic-context#readme",
+  "homepage": "https://github.com/yxxyun/dsh-plugin-magic-context#readme",
   "bugs": {
-    "url": "https://github.com/wk544863858/dsh-plugin-magic-context/issues"
+    "url": "https://github.com/yxxyun/dsh-plugin-magic-context/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/wk544863858/dsh-plugin-magic-context.git"
+    "url": "git+https://github.com/yxxyun/dsh-plugin-magic-context.git"
   },
   "type": "module",
   "license": "MIT",
