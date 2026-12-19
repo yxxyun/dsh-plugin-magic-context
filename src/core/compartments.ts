@@ -699,13 +699,17 @@ function asFactArray(value: unknown): MemoryFact[] {
   for (const item of value) {
     if (typeof item === 'string') {
       const content = item.trim()
-      if (content.length > 0) facts.push({ category: '', content })
+      // Same markup guard as the envelope path: a JSON-mode answer can carry
+      // the same XML fragments (`<events>`, `output>`, `</primer_candidates></`)
+      // as fact strings, and they used to pass straight through (measured
+      // 2026-12-09 §C7). This path had no filter at all.
+      if (content.length > 0 && isProseLine(content)) facts.push({ category: '', content })
       continue
     }
     if (item !== null && typeof item === 'object') {
       const record = item as Record<string, unknown>
       const content = typeof record.content === 'string' ? record.content.trim() : ''
-      if (content.length === 0) continue
+      if (content.length === 0 || !isProseLine(content)) continue
       const category = typeof record.category === 'string' ? record.category.trim() : ''
       facts.push({ category, content })
     }
@@ -885,8 +889,13 @@ function tagEnd(text: string, start: number): number {
 
 /**
  * Every `<name …>…</name>` block, LENIENT about the close tag: a missing
- * `</name>` runs to the next opening tag of the same name, or to the end of the
- * text (golden case 0: "mismatched and missing tier closes stay lenient").
+ * `</name>` runs to the next opening tag of the same name. An opener with
+ * neither a close tag nor a later opener is SKIPPED rather than run to the end
+ * of the text: the old tail-to-end fallback swallowed every following section
+ * (`<events>`, `<primer_candidates>`, `</output>`) into the block, and that is
+ * how XML fragments reached the fact lane on 2026-12-09 and 2026-12-16.
+ * Upstream `paired_elements` (`historian_validate.rs:1595-1613`) does the same:
+ * `None => pos = whole.start() + 1`.
  */
 export function scanTagBlocks(text: string, name: string): TagBlock[] {
   const blocks: TagBlock[] = []
@@ -912,6 +921,11 @@ export function scanTagBlocks(text: string, name: string): TagBlock[] {
       const nextOpen = rest.slice(1).search(new RegExp(`<\\s*${name}(?=[\\s/>])`, 'i'))
       if (closeMatch !== null && closeMatch.index !== undefined) bodyEnd = bodyStart + closeMatch.index
       else if (nextOpen !== -1) bodyEnd = bodyStart + 1 + nextOpen
+      else {
+        // Unclosed opener: not a block. Never let it stretch to the end.
+        cursor = openEnd + 1
+        continue
+      }
     }
     blocks.push({
       name: split.name,
@@ -979,6 +993,9 @@ function isProseLine(line: string): boolean {
   // remove, i.e. malformed markup rather than a quoted comparison.
   if (/[<>]/.test(text) && /^\s*<\/?[A-Za-z_]/.test(text)) return false
   if (/<\/?[A-Za-z_][\w-]*\s*$/.test(text)) return false
+  // A close tag whose leading `<` was lost (`output>`) is still a tag fragment,
+  // never a standalone statement.
+  if (/^[A-Za-z_][\w-]*\s*>$/.test(text)) return false
   const bare = text.replace(/[<>/\s]/g, '')
   if ((FACT_CATEGORIES as readonly string[]).includes(bare)) return false
   return true
@@ -1191,19 +1208,17 @@ export function parseHistorianEnvelope(text: string): CompartmentDraft {
   const sideText = first.inner.length === 0 ? text : text.split(first.inner).join('\n')
   const factsBlock = scanTagBlocks(sideText, 'facts')[0]
   const facts: Array<{ category: string; content: string }> = []
-  const isStrayMarkupLine = (line: string): boolean => {
-    const trimmed = line.trim()
-    if (/^<\/?[A-Za-z_][\w-]*\s*\/?>?$/.test(trimmed)) return true
-    const bare = trimmed.replace(/[<>/\s]/g, '')
-    return (FACT_CATEGORIES as readonly string[]).includes(bare)
-  }
   const pushFacts = (category: string, raw: string): void => {
     // No blanket tag stripping here: a fact line may QUOTE a tag
     // (`Real fact mentioning </compartment> as text.`, golden case 5) and
-    // stripping would silently eat the quote. Drop only bare markup/category
-    // lines (e.g. a stray `</CONFIG_VALUES>` leaking inside `<ARCHITECTURE>`).
+    // stripping would silently eat the quote. Every line still has to pass
+    // `isProseLine`, the same filter the catch-all uses: a matched category
+    // block can carry a nested `<events>`/`<summary>`/`<primer …>`/`output>`
+    // dump when the model forgets to close the block (measured 2026-12-09
+    // §C7: 15 fragments; 2026-12-16 §C4: 3). Filtering only bare single-tag
+    // lines let those mixed lines through.
     for (const line of linesOf(raw)) {
-      if (!isStrayMarkupLine(line)) facts.push({ category, content: line })
+      if (isProseLine(line)) facts.push({ category, content: line })
     }
   }
   if (factsBlock !== undefined) {
@@ -1226,8 +1241,18 @@ export function parseHistorianEnvelope(text: string): CompartmentDraft {
     // `dropped_fact_blocks`) so the loss is visible. `isProseLine` is that same
     // rule expressed as a filter: anything still shaped like markup, or equal to
     // a category name, is not a fact.
+    //
+    // Non-category elements are cut WITH their bodies before the catch-all:
+    // when a malformed envelope leaves `<events>`/`<primer_candidates>` inside
+    // the `<facts>` block, their prose (`<summary>…</summary>`, `<primer …>`)
+    // would otherwise survive tag stripping and be re-read as uncategorized
+    // facts. Only text the model wrote directly under `<facts>` is prose.
     if (facts.length === 0) {
-      for (const line of linesOf(factsBlock.inner.replace(/<[^>]*>/g, ' '))) {
+      const factsScope = factsBlock.inner.replace(
+        /<\s*(?!(?:PROJECT_RULES|ARCHITECTURE|CONSTRAINTS|CONFIG_VALUES|NAMING)\b)([A-Za-z_][\w-]*)(?=[\s/>])[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi,
+        ' ',
+      )
+      for (const line of linesOf(factsScope.replace(/<[^>]*>/g, ' '))) {
         if (isProseLine(line)) facts.push({ category: 'CONSTRAINTS', content: line })
       }
     }

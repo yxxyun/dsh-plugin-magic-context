@@ -22,6 +22,7 @@
 const PHASE_BASE = [
   'tests/phase-map.spec.ts',
   'tests/historian-fact-noise.spec.ts',
+  'tests/historian-fact-markup.spec.ts',
   'tests/memory-taxonomy-prompts.spec.ts',
   'tests/curate-category-rotation.spec.ts',
   'tests/dream-schedule-fairness.spec.ts',
