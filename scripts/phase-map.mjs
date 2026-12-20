@@ -268,6 +268,13 @@ const PHASE_BASE = [
   // bubble width, and one pointer handler family (the duplicate mouse pair made
   // the whole window flicker). Baseline: it pins shipped behaviour, not new work.
   'tests/client-hover-tooltip.spec.ts',
+  // The expanded panel is `position: fixed`, so it must portal out of the
+  // composer dock too: the dock lives inside `.composerSeat`, which carries
+  // `will-change: transform` and becomes the containing block for fixed
+  // descendants. Without the portal the viewport offsets are reinterpreted
+  // against the seat and opening the right sidebar pushes the panel off the
+  // column, clipping it.
+  'tests/client-panel-portal.spec.ts',
   // The drop queue's lifetime contract: a row goes when its session does, not on a
   // timer, and an empty sessions scan never authorizes a delete. Baseline: it pins
   // behaviour that shipped before this file existed.

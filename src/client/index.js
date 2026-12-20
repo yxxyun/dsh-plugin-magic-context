@@ -165,6 +165,19 @@ window.__ModuleLoader__.load({
     /** The official dark tooltip bubble (side top, 200ms delay) — same skin as the context meter's. */
     const Tooltip = typeof ui.Tooltip === 'function' ? ui.Tooltip : undefined
 
+    /**
+     * The shell's shared `react-dom` (provided by the ui-react boot row, the
+     * same way `react` is). Guarded like `ui` above: a module table without it
+     * keeps the badge working, only the expanded panel stays inline.
+     */
+    let ReactDOM = {}
+    try {
+      ReactDOM = require('react-dom') || {}
+    } catch (error) {
+      ReactDOM = {}
+    }
+    const createPortal = typeof ReactDOM.createPortal === 'function' ? ReactDOM.createPortal : undefined
+
     /* ------------------------------------------------------------------ *
      * The editable settings surface
      * ------------------------------------------------------------------ */
@@ -2528,10 +2541,26 @@ window.__ModuleLoader__.load({
         }, t('records.foot')),
       ])
 
+      // The panel is `position: fixed`, but the composer dock is rendered inside
+      // the shell's `.composerSeat`, which carries `will-change: transform`
+      // (installed `ConversationRoot.module.css`, active phase:
+      // "makes the seat the containing block for fixed-position descendants, so
+      // every fixed overlay inside the composer (tooltips, menus, panels) must
+      // portal to the document body"). Without the portal the viewport-based
+      // offsets from `anchorAbove` are reinterpreted against that seat: with
+      // the right sidebar open the conversation column narrows, the offset
+      // pushes the panel sideways and the column clips it. Portal to the body
+      // so `position: fixed` means the viewport again; fall back inline when
+      // the shell provides no react-dom (or a DOM-less test runs the factory).
+      const canPortal = createPortal !== undefined
+        && typeof document !== 'undefined'
+        && document.body !== null && document.body !== undefined
+      const panelOut = canPortal ? createPortal(panel, document.body) : panel
+
       return placement === 'overlay'
         ? el('div', {
           style: { position: 'fixed', right: 12, bottom: 10, zIndex: 40, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', pointerEvents: 'none' },
-        }, [panel, pill])
+        }, [panelOut, pill])
         : el('div', {
           style: {
             display: 'inline-flex',
@@ -2541,7 +2570,7 @@ window.__ModuleLoader__.load({
             fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 1px)',
             lineHeight: 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))',
           },
-        }, [panel, pill])
+        }, [panelOut, pill])
     }
 
     /**
