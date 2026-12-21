@@ -82,6 +82,12 @@ chore(deps): 升级 vitest
 
 ## 发布（维护者）
 
+> **包名占用提示（2026-12-21）**：npm 上的 `dsh-plugin-magic-context` 属于原作者仓库
+> `wk544863858/dsh-plugin-magic-context`（latest 0.11.4），本线不能在该名称下发布，现有
+> tag 工作流会在 `npm publish` 一步失败。打 tag 前先按 [docs/publishing.md](docs/publishing.md)
+> 选定并改好新包名（推荐 `@yxxyun/dsh-plugin-magic-context`），并在 npmjs.com 为新包配置
+> Trusted Publisher。
+
 发布由 **tag 推送**触发，不需要也不应该手动跑 `npm publish`：`.github/workflows/release.yml`
 在 `v*` tag 上先过三道护栏（tag 名 == `package.json` 版本、tag 提交在 `main` 上、版本未发布过），
 再跑完整门禁并执行 `npm publish --provenance`。
@@ -91,7 +97,8 @@ chore(deps): 升级 vitest
    `package-lock.json`，生成提交与 annotated tag）。
 3. `git push --follow-tags`，等 Actions 里的 **Release** 工作流跑完。
 4. 在 npm 页面确认新版本带 **provenance** 徽章，并用临时 DSH profile 冒烟：
-   `dsh plugin --profile <tmp> add dsh-plugin-magic-context@x.y.z`。
+   `dsh plugin --profile <tmp> add <新包名>@x.y.z`（新版本发布 24 小时内 pnpm 可能跳过，
+   必须写明确版本号，见 docs/publishing.md）。
 
 认证走 npm Trusted Publishing（OIDC），仓库里**不存长期 token**。0.10.0 首发布用了一次性
 `NPM_TOKEN` secret（npm 不支持为尚不存在的包预配置 trusted publisher，必须先有包体才能绑定）；
@@ -120,11 +127,11 @@ chore(deps): 升级 vitest
 Short version — the Chinese section above is authoritative.
 
 - **Prerequisites**: Node.js >= 22.19 (built-in `node:sqlite`; no native modules), **npm**
-  (`package-lock.json` is canonical), DSH 0.2.x.
+  (`package-lock.json` is canonical), DSH `^0.3.0-rc.4`.
 - **Setup**: `git clone … && npm install`. Do not regenerate the lockfile with pnpm/yarn.
-- **Commands**: `npm run typecheck`, `npm test` (vitest, 73 specs / 770 tests),
-  `npm run build`, `npm run check:i18n`, and `npm run gate` for the full local gate.
-  Run `gate` (or at least typecheck + test + build + check:i18n) before opening a PR.
+- **Commands**: `npm run typecheck`, `npm test` (vitest), `npm run build`, `npm run check:i18n`,
+  and `npm run gate` for the full local gate. Run `gate` (or at least typecheck + test +
+  build + check:i18n) before opening a PR.
 - **Conventions**:
   - Only `src/dsh/` may import `@deepseek-ai/*`; `src/core/` stays host-neutral.
   - Tests are **contract probes**: a spec states the behavior contract, and fakes must mirror
@@ -133,10 +140,13 @@ Short version — the Chinese section above is authoritative.
   - Conventional Commits, English type + Chinese subject; keep diffs focused.
 - **PRs**: branch from `main`, fill the PR template, link the issue, keep CI green.
   DCO is not required; signed commits are welcome but not required.
-- **Releases** (maintainers): push a `v*` tag (`npm version minor -m "chore(release): %s"` then
-  `git push --follow-tags`). `.github/workflows/release.yml` validates the tag, runs the gate and
-  publishes with provenance through npm Trusted Publishing (OIDC). Never `npm publish` by hand;
-  keep `CHANGELOG.md` current before tagging.
+- **Releases** (maintainers): first pick an unclaimed npm package name and update it in
+  `package.json` / `cordis.patch.yml`; the npm name `dsh-plugin-magic-context` belongs to
+  `wk544863858`'s package, so the current tag workflow would fail at publish. See
+  [docs/publishing.md](docs/publishing.md). Then push a `v*` tag (`npm version minor -m "chore(release): %s"`
+  then `git push --follow-tags`). `.github/workflows/release.yml` validates the tag, runs the
+  gate and publishes with provenance through npm Trusted Publishing (OIDC). Never `npm publish`
+  by hand; keep `CHANGELOG.md` current before tagging.
 - **No secrets or personal data in commits** (keys, tokens, cookies, private conversation text,
   real memory DBs, absolute local paths). Report vulnerabilities privately — see [SECURITY.md](SECURITY.md).
 - **Contact**: GitHub Issues only (bug / feature templates). No email, Discord or Slack channel.

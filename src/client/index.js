@@ -720,6 +720,7 @@ window.__ModuleLoader__.load({
      */
     function makeCard(scope, catalog) {
       return function MagicContextCard(props) {
+        const t = props !== undefined && typeof props.t === 'function' ? props.t : REFERENCE_T
         const [, setRevision] = useState(0)
         const drafts = useRef(new Map())
         const [saving, setSaving] = useState(false)
@@ -923,10 +924,10 @@ window.__ModuleLoader__.load({
           // an unexplained empty row next to "provider" reads as a broken form
           // rather than as a directory that could not be read.
           const why = catalogState.status === 'error'
-            ? '模型目录读取失败（' + (catalogState.error === null ? '未知原因' : catalogState.error) + '），可手填'
+            ? t('catalog.error', { reason: catalogState.error === null ? t('catalog.unknown') : catalogState.error })
             : catalogState.status === 'unsupported'
-              ? '当前宿主没有模型目录接口，可手填'
-              : '正在读取模型目录…'
+              ? t('catalog.unsupported')
+              : t('catalog.loading')
           const hint = spec.hint === undefined || spec.hint === '' ? why : spec.hint + ' · ' + why
           if (usePrimitives && SettingsValueField !== undefined) {
             return el(SettingsValueField, {
@@ -1489,6 +1490,12 @@ window.__ModuleLoader__.load({
         'records.count': '近 {n} 项',
         'records.foot': '悬停条目看详情 · /ctx-status 看全量',
         'records.beats': '节拍: {beats}',
+        // Model catalog fallback reasons + render boundary.
+        'catalog.error': '模型目录读取失败（{reason}），可手填',
+        'catalog.unknown': '未知原因',
+        'catalog.unsupported': '当前宿主没有模型目录接口，可手填',
+        'catalog.loading': '正在读取模型目录…',
+        'panel.renderFailed': '面板渲染失败',
         // Slot labels (ledger rows the shell projects).
         'title': 'Magic Context',
         'section.tab.config': '配置',
@@ -1588,6 +1595,11 @@ window.__ModuleLoader__.load({
         'records.count': 'last {n}',
         'records.foot': 'Hover a row for detail · /ctx-status for the full ledger',
         'records.beats': 'Beats: {beats}',
+        'catalog.error': 'Model directory could not be read ({reason}); type it manually.',
+        'catalog.unknown': 'unknown reason',
+        'catalog.unsupported': 'This host exposes no model directory; type it manually.',
+        'catalog.loading': 'Loading the model directory…',
+        'panel.renderFailed': 'Panel failed to render',
         'title': 'Magic Context',
         'section.tab.config': 'Settings',
         'section.tab.dashboard': 'Dashboard',
@@ -2850,7 +2862,7 @@ window.__ModuleLoader__.load({
                 'data-dsh-mc-render-error': '',
                 style: { padding: '12px 14px', fontSize: 12.5, lineHeight: 1.5, color: 'var(--dsw-alias-label-primary, inherit)' },
               },
-                el('div', { style: { fontWeight: 600, marginBottom: 4 } }, '面板渲染失败'),
+                el('div', { style: { fontWeight: 600, marginBottom: 4 } }, t('panel.renderFailed')),
                 el('div', { style: { fontFamily: 'monospace', fontSize: 11.5, opacity: 0.85, whiteSpace: 'pre-wrap' } },
                   String(this.state.error && this.state.error.message ? this.state.error.message : this.state.error)))
             }

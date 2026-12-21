@@ -3,7 +3,7 @@
 [![CI](https://github.com/yxxyun/dsh-plugin-magic-context/actions/workflows/ci.yml/badge.svg)](https://github.com/yxxyun/dsh-plugin-magic-context/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.19-brightgreen.svg)](package.json)
-[![DeepSeek Harness](https://img.shields.io/badge/DSH-0.3.0--rc.1-blue.svg)](package.json)
+[![DeepSeek Harness](https://img.shields.io/badge/DSH-0.3.0--rc.4-blue.svg)](package.json)
 
 > [English](README.md) | **简体中文**
 
@@ -12,14 +12,15 @@
 m[0]/m[1] 基线。
 
 本仓库是 **yxxyun 的独立线**（`github.com/yxxyun/dsh-plugin-magic-context`），2026-12-15 已脱离
-原 fork 网络。对齐账本跟进到 Magic Context **v0.49.141**，宿主基线 **DSH 0.3.0-rc.1**。本提交
-状态：adapter **0.11.1**、自有 store **schema v22**、**205 个测试文件 / 1,984 个用例**。
+原 fork 网络。对齐账本跟进到 Magic Context **v0.49.141**，宿主基线 **DSH 0.3.0-rc.4**。本提交
+状态：adapter **0.12.0**、自有 store **schema v22**、**207 个测试文件 / 1,997 个用例**。
 
 > **请从本仓库安装，不要从 npm registry 安装。** npm 上的同名包
-> `dsh-plugin-magic-context` 目前指向原作者仓库（`wk544863858/dsh-plugin-magic-context`，
-> 0.11.4），不含本线改动。
+> `dsh-plugin-magic-context` 目前属于原作者仓库（`wk544863858/dsh-plugin-magic-context`，
+> 0.11.4），不含本线改动。本线尚未以自己的 npm 包名发布；发布渠道、命名约束与发版步骤见
+> [docs/publishing.md](docs/publishing.md)。
 
-需要 **Node ≥ 22.19**（CI 覆盖 22.x / 24.x）以及 **DSH `^0.3.0-rc.1`** 宿主。
+需要 **Node ≥ 22.19**（CI 覆盖 22.x / 24.x）以及 **DSH `^0.3.0-rc.4`** 宿主。
 
 ## 安装
 
@@ -189,8 +190,8 @@ src/
 - **两个 SQLite 库**，都在 `~/.local/share/cortexkit/magic-context-dsh-poc/`：
   - `dsh-magic-context.db` — 适配器库，**schema v22**（tags、usage、pending drops、compartments、
     baseline state、domains、dream schedule、journal 等）
-  - `memories.db` — 自有语料库，从继承的 **v95** 续号（`MEMORY_SCHEMA_MAX_VERSION = 95`）：项目记忆、
-    全域行、画像、向量。与上游 `context.db` 无存储兼容义务。
+  - `memories.db` — 自有语料库，**schema v96**（`MEMORY_SCHEMA_MAX_VERSION = 96`，在继承的
+    v95 续号上加了 v96 一步）：项目记忆、全域行、画像、向量。与上游 `context.db` 无存储兼容义务。
 - **宿主接缝**：`agent/pre-step`、`agent/request-error`、`tools`、`commands`、`webServer`、设置槽位；
   遵循 DSH 0.3 的服务注入（工具在 `ctx.inject` 内注册）。
 - **上游对齐账本**：[PARITY.md](PARITY.md) 记录与 OpenCode/Pi 的有效行为契约（aligned /
@@ -210,11 +211,12 @@ src/
   host-evidence）。
 - `review_global` 审批卡必须在 agent 轮内触发；headless 无审答器时明确拒绝、零状态变更。
 - 压缩接管默认关闭；随发包保持宿主 `compaction-basic` 原位。
-- DSH 处于 preview；本仓库钉住的宿主线是 `0.3.0-rc.1`。
+- DSH 处于 preview；本线声明 `engines.dsh: ^0.3.0-rc.4`，并在 DSH `0.3.0-rc.4` 上验证。
 
 ## 贡献与文档
 
 - [CONTRIBUTING.md](CONTRIBUTING.md) — 环境、约定、发布
+- [docs/publishing.md](docs/publishing.md) — npm 状态与各插件市场提交渠道
 - [SECURITY.md](SECURITY.md) — 私密漏洞报告
 - [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 - [CHANGELOG.md](CHANGELOG.md)
@@ -238,7 +240,7 @@ CI 在 Node 22.x 与 24.x 上执行 `npm ci` → `npm run typecheck` → `npm te
 - **magic-context**（MIT © 2025 Ufuk Altinok）：衍生来源。早期代码抽取自上游 tag v0.46.0
   （`651c105a9`），适配器自有提交从 `e34eda955` 重放；当前对齐目标为 **v0.49.141**（`3fce18ff2`）。
   见 [NOTICE](NOTICE)。
-- **DeepSeek Harness**（MIT）：以依赖消费。本线目标 **0.3.0-rc.1**，devDependencies 精确钉在
-  这条发布线。
+- **DeepSeek Harness**（MIT）：以依赖消费。本线目标 **0.3.0-rc.4**（`engines.dsh: ^0.3.0-rc.4`；
+  devDependencies 仍精确钉在 0.3.0-rc.1 发布线）。
 - 内嵌：`vendor/onnx/`（onnxruntime-web WASM 子集，MIT © Microsoft）、
   `tests/helpers/mock-adapter.ts`（DSH 测试树原样）。明细见 [NOTICE](NOTICE)，许可见 [LICENSE](LICENSE)。

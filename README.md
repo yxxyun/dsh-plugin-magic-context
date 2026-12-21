@@ -3,7 +3,7 @@
 [![CI](https://github.com/yxxyun/dsh-plugin-magic-context/actions/workflows/ci.yml/badge.svg)](https://github.com/yxxyun/dsh-plugin-magic-context/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.19-brightgreen.svg)](package.json)
-[![DeepSeek Harness](https://img.shields.io/badge/DSH-0.3.0--rc.1-blue.svg)](package.json)
+[![DeepSeek Harness](https://img.shields.io/badge/DSH-0.3.0--rc.4-blue.svg)](package.json)
 
 > **English** | [简体中文](README.zh-CN.md)
 
@@ -13,14 +13,16 @@ four-tier digests, reversible context reclaim, and a cache-aware m[0]/m[1] basel
 
 This is the **yxxyun standalone line** (`github.com/yxxyun/dsh-plugin-magic-context`). It was
 detached from the original fork network on 2026-12-15; the upstream parity ledger is tracked
-against Magic Context **v0.49.141** and the host against **DSH 0.3.0-rc.1**. State at this
-commit: adapter **0.11.1**, own store **schema v22**, **205 spec files / 1,984 tests**.
+against Magic Context **v0.49.141** and the host against **DSH 0.3.0-rc.4**. State at this
+commit: adapter **0.12.0**, own store **schema v22**, **207 spec files / 1,997 tests**.
 
 > **Install from this repository, not from npm.** The npm package name
-> `dsh-plugin-magic-context` currently resolves to the original author's repository
+> `dsh-plugin-magic-context` belongs to the original author's repository
 > (`wk544863858/dsh-plugin-magic-context`, 0.11.4) and does not contain this line's changes.
+> This line has not been published under its own npm name yet; channels, naming constraints
+> and the release steps are in [docs/publishing.md](docs/publishing.md).
 
-Requires **Node ≥ 22.19** (CI covers 22.x and 24.x) and a **DSH `^0.3.0-rc.1`** host.
+Requires **Node ≥ 22.19** (CI covers 22.x and 24.x) and a **DSH `^0.3.0-rc.4`** host.
 
 ## Install
 
@@ -199,8 +201,8 @@ src/
 - **Two SQLite databases** in `~/.local/share/cortexkit/magic-context-dsh-poc/`:
   - `dsh-magic-context.db` — adapter store, **schema v22** (tags, usage, pending drops,
     compartments, baseline state, domains, dream schedule, journal, …)
-  - `memories.db` — own corpus, starts from inherited **v95** numbering
-    (`MEMORY_SCHEMA_MAX_VERSION = 95`); project memories, global-domain rows, profile,
+  - `memories.db` — own corpus, **schema v96** (`MEMORY_SCHEMA_MAX_VERSION = 96`, inherited
+    v95 numbering plus the v96 step); project memories, global-domain rows, profile,
     embeddings. No storage compatibility with upstream `context.db`.
 - **Host seams**: `agent/pre-step`, `agent/request-error`, `tools`, `commands`, `webServer`,
   settings slots; DSH 0.3 service injection is honoured (tools register inside `ctx.inject`).
@@ -224,11 +226,13 @@ src/
 - `review_global` approval cards must be raised inside an agent turn; a headless run refuses
   without state change.
 - Compaction takeover is off by default; keeping the host `compaction-basic` is the shipped mode.
-- DSH is in preview; the pinned host line for this repository is `0.3.0-rc.1`.
+- DSH is in preview; this line declares `engines.dsh: ^0.3.0-rc.4` and is verified on DSH
+  `0.3.0-rc.4`.
 
 ## Contributing & docs
 
 - [CONTRIBUTING.md](CONTRIBUTING.md) — environment, conventions, release
+- [docs/publishing.md](docs/publishing.md) — npm status and plugin-market submission channels
 - [SECURITY.md](SECURITY.md) — private vulnerability reports
 - [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 - [CHANGELOG.md](CHANGELOG.md)
@@ -252,8 +256,8 @@ Node 22.x and 24.x. Only `package-lock.json` (npm) is authoritative.
 - **magic-context** (MIT © 2025 Ufuk Altinok): the derivative origin. Early code was extracted
   from upstream tag v0.46.0 (`651c105a9`) and the adapter's commits replayed from `e34eda955`;
   the parity target is now **v0.49.141** (`3fce18ff2`). See [NOTICE](NOTICE).
-- **DeepSeek Harness** (MIT): consumed as a dependency. This line targets **0.3.0-rc.1**
-  (devDependencies are pinned to that release line).
+- **DeepSeek Harness** (MIT): consumed as a dependency. This line targets **0.3.0-rc.4**
+  (`engines.dsh: ^0.3.0-rc.4`; devDependencies stay pinned to the 0.3.0-rc.1 release line).
 - Vendored: `vendor/onnx/` (onnxruntime-web WASM subset, MIT © Microsoft),
   `tests/helpers/mock-adapter.ts` (DSH test tree, verbatim). Details in [NOTICE](NOTICE),
   license in [LICENSE](LICENSE).

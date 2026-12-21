@@ -1,0 +1,6 @@
+url: https://github.com/yxxyun/dsh-plugin-magic-context
+name: yxxyun/dsh-plugin-magic-context
+category: memory
+description:
+  en: Reversible context reclaim, an out-of-band historian, a cache-aware memory baseline, and a project-memory corpus for DeepSeek Harness.
+  zh: 为 DeepSeek Harness 提供可逆上下文回收、带外 historian、缓存感知记忆基线与项目记忆语料库。

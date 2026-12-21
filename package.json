@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-magic-context",
-  "version": "0.11.1",
+  "version": "0.12.0",
   "description": "Magic Context for DeepSeek Harness: reversible context reclaim, an out-of-band historian, an m[0]/m[1] baseline, project memories in the plugin's own corpus, and the compaction seam.",
   "keywords": [
     "deepseek-harness",
@@ -27,7 +27,7 @@
   "author": "wukai",
   "engines": {
     "node": ">=22.19",
-    "dsh": "^0.3.0-rc.1"
+    "dsh": "^0.3.0-rc.4"
   },
   "main": "lib/index.js",
   "exports": {
@@ -45,6 +45,7 @@
     "vendor",
     "cordis.patch.yml",
     "README.md",
+    "CHANGELOG.md",
     "NOTICE",
     "LICENSE",
     "locale/*.json",

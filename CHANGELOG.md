@@ -10,7 +10,9 @@
 
 ## [Unreleased]
 
-**m[1] 终于有了自己的节点（schema v22），soft refresh 不再重写缓存前缀。**
+## [0.12.0] - 2026-12-22
+
+**面板不再被右侧边栏裁切；m[1] 有了自己的节点，soft refresh 不再重写缓存前缀。**
 
 `m[0]`/`m[1]` 的「两个锚点」在这台机器上从未成立：`deltaTarget` 找最后一个普通 user
 节点，而 surface 只有一个，`deltaTarget.seq === target.seq`，于是每次 delta 变化都重写携带
@@ -21,6 +23,11 @@ provider 缓存仍然活着时（距上次响应 < 5 分钟，下一步 input > 
 
 ### Fixed
 
+- **展开面板 portal 到 `document.body`**（`src/client/index.js`）。DSH 的 `.composerSeat` 在活跃
+  对话阶段带 `will-change: transform`，成为 fixed 后代的包含块；面板按视口计算 `right`/`bottom`
+  却渲染在输入框停靠栏内，右侧边栏打开后对话列变窄，面板被推离原位并被裁剪。宿主样式注释明确
+  要求 composer 内的 fixed 浮层都 portal 到 body，官方统计胶囊也如此。缺少 `react-dom` 时回退
+  为内联渲染。
 - **m[1] 改为尾部追加的 notice 节点**。`baseline_state.delta_node_seq`（v22 新列）记住
   它的 seq；`magicContextSource` 的 `form: 'notice'` 让宿主渲染成折叠的通知行而不是用户
   气泡，同时仍是 model-visible 的 user-role 消息。delta 变化只替换这一条，`m[0]` 一个字节
@@ -312,7 +319,8 @@ npm Trusted Publishing（OIDC）：仓库不再保存任何 npm 凭据，发布�
 - 插件数据目录沿用上游命名空间（`~/.local/share/cortexkit/magic-context-dsh-poc/`）以保持出处
   连续，自 2026-10-13 起与上游 MC 数据库分家，插件自有 `memories.db` 无共享兼容义务。
 
-[Unreleased]: https://github.com/yxxyun/dsh-plugin-magic-context/compare/v0.10.1...HEAD
+[Unreleased]: https://github.com/yxxyun/dsh-plugin-magic-context/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/yxxyun/dsh-plugin-magic-context/compare/v0.11.1...v0.12.0
 [0.10.1]: https://github.com/yxxyun/dsh-plugin-magic-context/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/yxxyun/dsh-plugin-magic-context/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/yxxyun/dsh-plugin-magic-context/releases/tag/v0.9.0

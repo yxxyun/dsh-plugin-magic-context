@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Magic context",
-    "description": "在回收上下文的同时保留它：最早的工具结果与轮次先被打上标记，再从请求里移除，但仍可通过 ctx_expand 读回；独立运行的 historian 把剩下的内容折叠成 compartment；项目记忆存放在插件自己的语料库里，用 ctx_memory 与 ctx_search 访问。输入框下方的 Magic Context 胶囊与右侧栏的 Magic Context 面板展示回收结果；设置在「设置 → 插件 → Magic context」。关掉插件后由调节器自带的压缩接管。"
+    "description": "在回收上下文的同时保留它：工具结果与轮次先被打上 §N§ 标记，ctx_reduce 只排队，下一次回收段把它们换成占位符，ctx_expand 可恢复原文；带外 historian 把较早轮次折叠成 compartment；项目记忆存放在插件自己的本地 SQLite 语料库中，用 ctx_memory、ctx_note 与 ctx_search 访问。输入框下方停靠栏的 MC 状态胶囊可打开 Magic Context 面板；设置与只读仪表板位于「设置 → Magic Context」。historian 与后台记忆任务会把用于摘要的对话片段通过你配置的模型路由发出额外请求；插件状态保存在 ~/.local/share/cortexkit/magic-context-dsh-poc/ 下的本地 SQLite 文件中。关闭插件后不再注入或发起模型请求，由宿主自带的压缩接管，已有数据保留。"
   }
 }
