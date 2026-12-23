@@ -100,7 +100,9 @@ export function pickManualSpan(
   keep?: number,
 ): SurfaceNode[] {
   const covered = stores.coveredSeqs(sessionId)
-  const baselineNodeSeq = stores.baselineState(sessionId)?.nodeSeq
+  const baseline = stores.baselineState(sessionId)
+  const baselineNodeSeq = baseline?.nodeSeq
+  const deltaNodeSeq = baseline?.deltaNodeSeq
   const skippable = (node: SurfaceNode): boolean =>
     node.role === 'system'
     || node.seq === baselineNodeSeq
@@ -117,9 +119,38 @@ export function pickManualSpan(
   if (start >= nodes.length) return []
   const protect = Math.max(0, keep ?? policy.historianProtectedNodes)
   let cut = Math.max(start, nodes.length - protect)
-  while (cut > start && (nodes[cut] as SurfaceNode | undefined)?.role === 'tool') cut -= 1
-  const slice = nodes.slice(start, cut).filter(node => node.sourceKind !== 'magic-context')
-  return slice.length >= Math.max(2, policy.historianMinNodes) ? slice : []
+  // BOTH edges are pulled to a tool-pairing boundary, exactly as
+  // `selectHistorianRange` does: never CLOSE on a `tool` result (its assistant
+  // tool-call would be inside the span while the result stayed out) and never
+  // close on an assistant that REQUESTED tools. Missing the second half was a
+  // real defect here: the digest was produced and then the replacement stranded
+  // a `tool_use` with no result, which every strict provider rejects.
+  for (;;) {
+    while (cut > start && (nodes[cut] as SurfaceNode | undefined)?.role === 'tool') cut -= 1
+    if (cut > start && (nodes[cut - 1] as SurfaceNode | undefined)?.hasToolCalls === true) {
+      cut -= 1
+      continue
+    }
+    break
+  }
+  // The replacement covers a POSITIONAL range: the host shadows every surface
+  // node between its endpoints, not the subset this picker selected
+  // (`assertSourceEventReferences` — host `session/src/surface.ts:348`, fed by
+  // `replacementRange` at `session-store/src/surface.ts:107-111`). Returning only
+  // the conversation subset left adapter-authored nodes inside the window
+  // (compartment placeholders, baselines, notices) out of `sourceEventSeqs` and
+  // the host threw `missing ...` — live 2026-12-23 on 54 nodes, which is why
+  // `/ctx-wrapup` never worked on a session that had published anything.
+  const window = nodes.slice(start, cut)
+  if (window.length === 0) return []
+  // m[0] and the m[1] delta anchor stay off the wire: folding either into a
+  // checkpoint leaves `baseline_state` pointing at a shadowed seq, and the next
+  // refresh then rewrites an unrelated node — the hazard the publish lane
+  // already guards by deferring when its range reaches m[0]. Refuse the whole
+  // span rather than publish a partial one, so the caller reports "nothing".
+  if (window.some(node => node.seq === baselineNodeSeq || node.seq === deltaNodeSeq)) return []
+  const slice = window.filter(node => node.sourceKind !== 'magic-context')
+  return slice.length >= Math.max(2, policy.historianMinNodes) ? window : []
 }
 
 /**
@@ -149,6 +180,13 @@ export async function writeManualCheckpoint(
   const sessionId = input.session.id
   const generationRoute = deps.activeRoute?.() ?? deps.route
   const systemSeq = enumerateSurfaceNodes(input.session).find(node => node.role === 'system')?.seq
+  // The digest reads CONVERSATION only, while the replacement covers the whole
+  // positional range it was picked from. The two are different sets on purpose:
+  // `pickManualSpan` returns the range (the host shadows all of it), and an
+  // adapter-authored node inside it — a `[compacted §Cn§]` placeholder, a
+  // baseline, a notice — is not material to summarize, but it IS material to
+  // shadow, or the host rejects the replacement.
+  const digestNodes = input.nodes.filter(node => node.sourceKind !== 'magic-context')
   const draft = await callHistorian(
     {
       policy,
@@ -162,7 +200,7 @@ export async function writeManualCheckpoint(
     {
       sessionId,
       session: input.session,
-      nodes: input.nodes,
+      nodes: digestNodes,
       trigger: 'manual',
       ...generationRoute === undefined ? {} : { route: generationRoute },
       ...input.signal === undefined ? {} : { signal: input.signal },

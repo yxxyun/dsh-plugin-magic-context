@@ -101,9 +101,26 @@ function makeSession(): {
   ): { seq: number } => {
     replaceGeneration += 1
     const seq = nextSeq
+    // Host parity: a replace shadows every node in the POSITIONAL range, and the
+    // cited `sourceEventSeqs` must cover all of them
+    // (`assertSourceEventReferences` + `replacementRange` in dsh-session-store).
+    // Without this assertion the fake accepted ranges the real host refuses,
+    // which is how the `/ctx-wrapup` defect shipped green.
+    const op = options?.surfaceOp
+    if (op !== undefined && op.op === 'replace') {
+      const startIdx = nodes.indexOf(op.startSeq)
+      const endIdx = nodes.indexOf(op.endSeq)
+      if (startIdx === -1) throw new Error(`surface replace: start seq ${op.startSeq} not found in surface`)
+      if (endIdx === -1) throw new Error(`surface replace: end seq ${op.endSeq} not found in surface`)
+      const shadowed = nodes.slice(startIdx, endIdx + 1)
+      const cited = new Set(options?.sourceEventSeqs ?? [])
+      const missing = shadowed.filter(nodeSeq => !cited.has(nodeSeq))
+      if (missing.length > 0) {
+        throw new Error(`surface replace: sourceEventSeqs must include every shadowed surface node; missing ${missing.join(', ')}`)
+      }
+    }
     nextSeq += 1
     events.push({ seq, type, data, ...options === undefined ? {} : options })
-    const op = options?.surfaceOp
     if (op !== undefined && op.op === 'replace') {
       for (let index = nodes.length - 1; index >= 0; index -= 1) {
         const current = nodes[index] as number
@@ -220,6 +237,66 @@ describe('pickManualSpan', () => {
     const nodes = [node(1, 'user', 'q1'), node(2, 'assistant', 'a1')]
     expect(pickManualSpan(nodes, stores, 'ses-wrapup', policy)).toEqual([])
   })
+
+  it('keeps adapter-authored nodes INSIDE the window in the returned span', () => {
+    // Live 2026-12-23: `/ctx-wrapup` threw `missing 126886, ...` on 54 nodes and
+    // every attempt failed. The replacement covers a positional range, so a node
+    // the host will shadow must be in the span even when it is not conversation:
+    // a compartment placeholder or a baseline in the middle of the window.
+    const stores = tempStores('mc-wrapup-interior-')
+    const nodes = [
+      node(1, 'user', 'q1'),
+      node(2, 'assistant', 'a1'),
+      node(3, 'user', '[compacted §C4§]', { sourceKind: 'magic-context' }),
+      node(4, 'user', 'q2'),
+      node(5, 'assistant', 'a2'),
+      node(6, 'user', 'q3'),
+    ]
+    const span = pickManualSpan(nodes, stores, 'ses-wrapup', policy, 0)
+    expect(span.map(item => Number(item.seq))).toEqual([1, 2, 3, 4, 5, 6])
+  })
+
+  it('never closes the span on an assistant that requested tools', () => {
+    // The digest used to end on the `tool-call` message and the replacement then
+    // stranded a `tool_use` with no result, which strict providers reject. The
+    // shape that triggers it is the documented one: a drop placeholder
+    // re-sequences the result to the surface tail, so the request sits inside
+    // the window while its result does not.
+    const stores = tempStores('mc-wrapup-outbound-')
+    const nodes = [
+      node(1, 'user', 'q1'),
+      node(2, 'assistant', 'a1'),
+      node(3, 'user', 'q2'),
+      node(4, 'assistant', 'a2', { hasToolCalls: true, toolCallIds: ['call-1'] }),
+      node(5, 'assistant', 'a3'),
+      node(6, 'user', 'q3'),
+      node(7, 'tool', 'tool output', { toolCallId: 'call-1' }),
+    ]
+    // keep=3 puts the naive cut right after the tool-call message (index 4); the
+    // picker must walk back to index 3 so the request stays off the wire.
+    const span = pickManualSpan(nodes, stores, 'ses-wrapup', policy, 3)
+    expect(span.map(item => Number(item.seq))).toEqual([1, 2, 3])
+  })
+
+  it('refuses a window that reaches the m[0] or m[1] anchor', () => {
+    const stores = tempStores('mc-wrapup-anchor-')
+    stores.saveBaselineState({
+      sessionId: 'ses-wrapup',
+      epoch: 3,
+      nodeSeq: 2,
+      deltaNodeSeq: 3,
+      frozenAt: Date.now(),
+      updatedAt: Date.now(),
+    })
+    const nodes = [
+      node(1, 'user', 'q1'),
+      node(2, 'user', 'BASELINE', { sourceKind: 'magic-context' }),
+      node(3, 'user', 'DELTA', { sourceKind: 'magic-context' }),
+      node(4, 'assistant', 'a1'),
+      node(5, 'user', 'q2'),
+    ]
+    expect(pickManualSpan(nodes, stores, 'ses-wrapup', policy, 0)).toEqual([])
+  })
 })
 
 describe('writeManualCheckpoint', () => {
@@ -274,6 +351,45 @@ describe('writeManualCheckpoint', () => {
     expect(text).toContain('§checkpoint§')
     expect(text).toContain('WRAPUP-P1')
     expect(text).toContain('the wire keeps §checkpoint§')
+  })
+
+  it('cites an adapter node that sits inside the replaced range', async () => {
+    // The 2026-12-23 live failure, reduced: a `[compacted §Cn§]` placeholder sits
+    // between two conversations. The host shadows it positionally, so the
+    // replacement must cite it even though the digest does not read it. Before
+    // the fix this threw `missing <seq>` and `/ctx-wrapup` never completed.
+    const stores = tempStores('mc-wrapup-interior-write-')
+    const fake = makeSession()
+    const seqs = [
+      fake.push('user/message', { id: 'u1', role: 'user', content: [{ type: 'text', text: 'q1' }] }),
+      fake.push('user/message', {
+        id: 'c4',
+        role: 'user',
+        content: [{ type: 'text', text: '[compacted §C4§]' }],
+        source: { kind: 'magic-context' },
+      }),
+      fake.push('user/message', { id: 'u2', role: 'user', content: [{ type: 'text', text: 'q2' }] }),
+      fake.push('assistant/message', { message: { id: 'a2', role: 'assistant', content: [{ type: 'text', text: 'a2' }] } }),
+    ]
+    const nodes = [
+      node(seqs[0]!, 'user', 'q1'),
+      node(seqs[1]!, 'user', '[compacted §C4§]', { sourceKind: 'magic-context' }),
+      node(seqs[2]!, 'user', 'q2'),
+      node(seqs[3]!, 'assistant', 'a2'),
+    ]
+    const scripted = scriptLlm([DIGEST])
+    const result = await writeManualCheckpoint(
+      { stores, policy, logger: noopLogger, llm: scripted.llm, route: { provider: 'test', model: 'test' } },
+      { session: fake.session, nodes, sourceCommandId: 'ctx-wrapup' },
+    )
+    // The range covers all four nodes; the digest read only the three ordinary
+    // conversation nodes, so the placeholder is not asked to the model.
+    expect(result.shadowedSeqs).toEqual([seqs[0], seqs[1], seqs[2], seqs[3]])
+    const replacement = fake.events().find(event => event.surfaceOp !== undefined) as FakeEvent
+    expect(replacement.sourceEventSeqs).toEqual([seqs[0], seqs[1], seqs[2], seqs[3]])
+    const sent = JSON.stringify(scripted.calls.at(-1)?.messages ?? [])
+    expect(sent).toContain('q1')
+    expect(sent).not.toContain('[compacted §C4§]')
   })
 
   it('propagates a historian failure instead of writing a half checkpoint', async () => {
