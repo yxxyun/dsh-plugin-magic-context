@@ -75,6 +75,7 @@ import { ReduceNudgeTracker } from './dsh/reduce-guidance.ts'
 import { registerCtxStatusCommand } from './dsh/status-command.ts'
 import { registerCtxRecompCommand } from './dsh/recomp.ts'
 import { registerCtxFlushCommand } from './dsh/flush-command.ts'
+import { registerCtxSessionSwitchCommands } from './dsh/session-switch.ts'
 import { registerCtxDreamCommand } from './dsh/dream-command.ts'
 import { registerCtxEmbedCommand } from './dsh/embed-command.ts'
 import { registerCtxWrapupCommand } from './dsh/wrapup.ts'
@@ -971,6 +972,10 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
     let tag: number
     try {
       if (adapterDisposed || stores.closed === true) return decision
+      // A muted session gets no tags: the handle exists only to feed ctx_reduce /
+      // ctx_expand, and a user who switched the adapter off for this conversation
+      // asked for it to leave no traces on the wire either.
+      if (stores.isSessionMuted?.(sessionId) === true) return decision
       tag = ensureTag(stores, sessionId, { kind: 'tool-result', callId: exec.callId })
     } catch (error) {
       journal?.warn('tool-call', `tag allocation failed; result left untagged: ${errText(error)}`, {
@@ -1287,6 +1292,13 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
   }
   if (config.registerStatusCommand !== false) {
     registerCtxStatusCommand(ctx, { stores, policy: activePolicy })
+    // `/ctx-off` / `/ctx-on`: the only per-session switch in the adapter. Rides
+    // the same gate as the other commands because it needs nothing else — the
+    // mute is a store row, and the pre-step band reads it independently.
+    registerCtxSessionSwitchCommands(ctx, {
+      stores,
+      ...journal === undefined ? {} : { journal },
+    })
     // Recomp rides the same gate: it needs the same seams as the historian, and
     // its handler refuses with a readable message when the LLM is absent or the
     // historian is switched off.

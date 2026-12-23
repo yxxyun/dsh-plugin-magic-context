@@ -114,6 +114,23 @@ export function registerCtxStatusCommand(ctx: Context, deps: StatusDeps): void {
       }
       const lines = [
         'Magic Context (dsh adapter) — status',
+        // First line after the header, because a muted session explains every
+        // number below it: the counters are frozen at whatever they were when the
+        // session went quiet, and reading them as live would be a misdiagnosis.
+        ...(() => {
+          const mute = deps.stores.sessionMute(sessionId)
+          if (mute?.mutedAt !== undefined) {
+            return [
+              `- session: OFF (/ctx-off at ${new Date(mute.mutedAt).toISOString()}`
+                + `${mute.reason === undefined ? '' : `, reason: ${mute.reason}`})`
+                + ' — nothing below is being updated',
+            ]
+          }
+          if (mute?.resumeEpoch !== undefined) {
+            return [`- session: resuming (was off since ${new Date(mute.resumeEpoch).toISOString()}), the prefix re-aligns on the next pass`]
+          }
+          return []
+        })(),
         `- usage: ${latest === undefined
           ? 'no response recorded yet'
           : `${pressure === undefined ? '?' : pressure.toFixed(1)}% of ${String(pressureWindow)} tokens`

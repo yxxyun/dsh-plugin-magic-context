@@ -315,6 +315,10 @@ const PHASE_BASE = [
   // point the port could only reach by adopting the adapter as its compaction
   // engine. Gated here because it adds a command to the baseline surface.
   'tests/wrapup.spec.ts',
+  // /ctx-off + /ctx-on: the ONLY per-session switch in the adapter (every other
+  // one is profile-wide). Gated here because it adds commands to the baseline
+  // surface and a schema-v23 table the pre-step reads on every step.
+  'tests/session-switch.spec.ts',
   'tests/embedding-wasm.spec.ts',
   'tests/emergency-drop.spec.ts',
   'tests/historian-chunking.spec.ts',

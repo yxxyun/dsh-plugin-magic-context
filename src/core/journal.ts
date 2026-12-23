@@ -127,6 +127,13 @@ export type JournalKind =
    *  failures — a lane that only reports proposals cannot be told apart from one
    *  whose target files do not exist. */
   | 'dream-maintain-docs'
+  /** One `/ctx-off` or `/ctx-on`: which session changed state and why.
+   *
+   *  Its own kind because a session that went quiet is otherwise indistinguishable
+   *  from one whose passes all deferred: every later gap in that session's journal
+   *  is explained by this row, and answering "why did Magic Context stop working
+   *  here" must not require reading the config or guessing. */
+  | 'session-mute'
   | 'error'
 
 export interface JournalEntry {

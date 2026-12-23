@@ -195,6 +195,17 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
       }
       return decision
     }
+    // Per-session opt-out (`/ctx-off`). Checked HERE, before every band below,
+    // because a partial mute would be the worst of both worlds: recall switched
+    // off while the baseline still folds the prefix means paying the rewrite cost
+    // of a feature and getting none of its benefit.
+    //
+    // The check is a primary-key lookup on a table that is empty unless someone
+    // asked for it, and it FAILS OPEN: an unreadable store must not silence a
+    // session that was never muted (`sessionMute` swallows the read error). A
+    // store without the method at all (an older composition, or a test double)
+    // reads as not muted for the same reason.
+    if (deps.stores.isSessionMuted?.(sessionId) === true) return decision
     // Admission stamps NOTHING — deliberately. The reclaim lanes (ctx_reduce /
     // ctx_expand, drop landing, emergency reclaim) resolve tags against surface
     // TOOL RESULTS only, so a handle on a user message or on a host-injected
@@ -638,6 +649,13 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
           policy,
           logger: ctx.logger,
           pass,
+          // Reached only when the session is NOT muted (the mute gate returns
+          // earlier), so a live `resume_epoch` here means the baseline has not
+          // folded past the quiet stretch yet. `refreshBaseline` compares it
+          // against `frozenAt` and decides.
+          ...stores.sessionMute(sessionId)?.resumeEpoch === undefined
+            ? {}
+            : { mutedBeforeBaselineAt: stores.sessionMute(sessionId)?.resumeEpoch as number },
           ...latest === undefined ? {} : { lastResponseAt: latest.recordedAt },
           ...latestSystemPromptFingerprint === undefined
             ? {}

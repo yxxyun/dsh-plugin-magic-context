@@ -116,6 +116,19 @@ export interface ManagementPassInput {
    * for a second rewrite of the same prefix 20–30 s early.
    */
   readonly historianBusy?: boolean
+  /**
+   * Epoch ms this session was muted with `/ctx-off`, when the BASELINE was frozen
+   * before that moment.
+   *
+   * The resume fold: a session that ran quiet for a day still carries a prefix
+   * frozen before the mute, and reusing it would describe a conversation the user
+   * moved past — with every memory that changed meanwhile missing. One HARD on
+   * the first pass after `/ctx-on` is the honest cost of having been away, and it
+   * is the same argument as `render-epoch`: cached bytes that came from a
+   * different situation cannot be kept just because they are bytes. Undefined
+   * means "nothing was muted, or the current baseline is already newer".
+   */
+  readonly mutedBeforeBaselineAt?: number
   /** The historian's seam; omitted disables historian firing (tests, hosts). */
   readonly historian?: {
     readonly llm: HistorianLlm
@@ -658,6 +671,14 @@ function refreshBaseline(
         ? true
         : previous.profileM0Digest !== profile.digest
   )
+  // Resume fold: the session was muted with `/ctx-off` and the baseline predates
+  // the mute, so the frozen prefix describes a situation that no longer holds.
+  // Compared against `frozenAt` rather than tracked with a one-shot flag, so it
+  // stays true across a restart that lands between the two.
+  const mutedBeforeBaselineAt = input.mutedBeforeBaselineAt
+  const resumeFromMute = previous !== undefined
+    && mutedBeforeBaselineAt !== undefined
+    && previous.frozenAt < mutedBeforeBaselineAt
   // The idle-TTL rebuild (policy.ttlRebuild). Off ⇒ the pass only lands queued
   // work.
   //
@@ -694,7 +715,7 @@ function refreshBaseline(
   const ttlFold = input.policy.ttlRebuild === true
     && input.pass.reason === 'cache-ttl-idle'
     && responseSinceFold
-  const hard = ttlFold || previous === undefined || routeChanged || memoriesChanged || epochChanged || cursorUpgrade || profileChanged || renderEpochChanged || systemHashChanged
+  const hard = ttlFold || previous === undefined || routeChanged || memoriesChanged || epochChanged || cursorUpgrade || profileChanged || renderEpochChanged || systemHashChanged || resumeFromMute
   // WHY, not just whether. Reading it back out of the journal used to need a
   // database query and a guess, because only `mode: 'hard'` was recorded while
   // nine conditions can produce it.
@@ -715,6 +736,7 @@ function refreshBaseline(
     ...memoriesChanged ? ['memories-digest'] : [],
     ...profileChanged ? ['profile-changed'] : [],
     ...cursorUpgrade ? ['cursor-upgrade'] : [],
+    ...resumeFromMute ? ['resume-from-mute'] : [],
   ]
   // The leading reason, kept as its own field: existing queries read
   // `hardReason`, and the first element is the one they were already getting.
@@ -957,6 +979,18 @@ function refreshBaseline(
       ? {}
       : { systemHash: (input.systemHash ?? previous?.systemHash)! },
   })
+  // The resume fold has been paid for: clear the marker or every later pass would
+  // fold again. Only a HARD that actually ran consumes it — a pass that found the
+  // baseline already current (`frozenAt >= mute moment`) leaves it alone, though
+  // that case cannot reach here (it is not HARD by this reason).
+  if (resumeFromMute) {
+    try {
+      input.stores.clearSessionResume(input.sessionId, Date.now())
+    } catch {
+      // A marker that fails to clear re-folds once more; it must never fail the
+      // turn that just spent a HARD on it.
+    }
+  }
   input.journal?.info(
     'baseline',
     // Name WHICH region moved. The journal used to say "soft refresh" whether the

@@ -729,9 +729,9 @@ describe('baseline rendering: the delta lane stays inside m[1] (A7)', () => {
 describe('adapter store: the per-session mutation cursor (schema v6)', () => {
   it('round-trips the cursor and the epoch fingerprint', () => {
     const dataDir = tempDir('mc-delta-store-')
-    // v21 added `curate_refusals` and `model_failure_streak`; this pin is about the
-    // cursor table surviving the chain, so it moves with every migration.
-    expect(SCHEMA_VERSION).toBe(22)
+    // v23 added `session_mute`; this pin is about the cursor table surviving the
+    // chain, so it moves with every migration.
+    expect(SCHEMA_VERSION).toBe(23)
     const stores = openStores(dataDir)
     try {
       stores.saveBaselineState({
@@ -812,7 +812,7 @@ describe('adapter store: the per-session mutation cursor (schema v6)', () => {
     const check = new DatabaseSync(dbPath, { readOnly: true })
     try {
       const version = check.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string }
-      expect(version.value).toBe('22')
+      expect(version.value).toBe('23')
       const names = new Set(
         (check.prepare('PRAGMA table_info(baseline_state)').all() as Array<{ name: string }>).map(row => row.name),
       )

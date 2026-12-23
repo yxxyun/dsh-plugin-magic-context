@@ -23,7 +23,7 @@ import { openCompartmentLease, type CompartmentLease, type LeaseDatabase } from 
 import { openDreamLease, type DreamLease, type DreamLeaseOptions } from './dream-lease.ts'
 import type { TagRecord, TagTarget, UsageRecord } from './types.ts'
 
-export const SCHEMA_VERSION = 22
+export const SCHEMA_VERSION = 23
 
 /** The m[0]/m[1] baseline identity for one session. */
 export interface BaselineState {
@@ -366,6 +366,29 @@ export interface AdapterStores {
   getDrainState(sessionId: string): DrainStateRow
   /** Persist drain accounting. Upsert — one row per session, last writer wins. */
   putDrainState(sessionId: string, state: DrainStateRow): void
+  /**
+   * Whether this ONE session has Magic Context switched off (`/ctx-off`).
+   *
+   * The per-session counterpart of `memoryLive` / `historianEnabled`: those are
+   * profile-wide, and the only way to stop the adapter inside one conversation
+   * used to be switching it off for every conversation.
+   *
+   * A missing row reads as "not muted" — muted is the exceptional state, and a
+   * session the user never touched must behave exactly as before.
+   */
+  isSessionMuted(sessionId: string): boolean
+  /** The full mute row, for the resume fold and the status line. */
+  sessionMute(sessionId: string): SessionMuteRow | undefined
+  /** Mute or un-mute one session. Un-muting keeps the resume marker for one fold. */
+  setSessionMuted(sessionId: string, muted: boolean, now: number, reason?: string): void
+  /**
+   * Consume the resume marker once the baseline has folded past the mute moment.
+   *
+   * Called by the pass that paid for the resume fold; leaving the marker set
+   * would fold on EVERY later pass, which is the cache regression this adapter
+   * has spent months removing.
+   */
+  clearSessionResume(sessionId: string, now: number): void
   queueDrop(sessionId: string, tagNumber: number, now: number): void
   /** Pending (not yet landed) drop tag numbers, oldest first. */
   listPendingDrops(sessionId: string): number[]
@@ -1332,6 +1355,40 @@ const MIGRATIONS: readonly Migration[] = [
       db.exec('ALTER TABLE baseline_state ADD COLUMN delta_node_seq INTEGER')
     },
   },
+  {
+    // v23: per-session opt-out.
+    //
+    // Every switch in this adapter was global: one profile, one config, and the
+    // only way to stop Magic Context inside ONE conversation was to switch it off
+    // for all of them. `/ctx-off` and `/ctx-on` need somewhere to remember the
+    // answer per session, and it has to survive a restart — a user who turns the
+    // adapter off for a conversation expects it to still be off tomorrow.
+    //
+    // Deliberately one narrow table rather than columns on an existing row: a
+    // muted session must be identifiable without the pass/baseline machinery
+    // having ever run for it (a brand-new conversation can be muted on its first
+    // turn), and `baseline_state` only exists once a baseline landed.
+    //
+    // `resume_epoch` is the MUTING moment, kept after the un-mute so the resume
+    // fold has something to compare against. `/ctx-on` clears `muted_at` and
+    // leaves `resume_epoch` set; the baseline refresher consumes it once and
+    // clears it. Without the second column the un-mute would delete the only
+    // record of when the session went quiet, and the first pass after `/ctx-on`
+    // would reuse a prefix frozen before it — describing a conversation the user
+    // has already moved past.
+    version: 23,
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS session_mute(
+          session_id TEXT PRIMARY KEY,
+          muted_at INTEGER,
+          resume_epoch INTEGER,
+          reason TEXT,
+          updated_at INTEGER NOT NULL
+        );
+      `)
+    },
+  },
 ]
 
 /**
@@ -1369,6 +1426,31 @@ export const EMPTY_DRAIN_STATE: DrainStateRow = {
   spentTokens: 0,
   latchActiveSince: 0,
   failureAt: 0,
+}
+
+/**
+ * One session's opt-out row (`/ctx-off`).
+ *
+ * `mutedAt` is the moment the session went quiet, and it is what makes
+ * `/ctx-on` safe: the baseline refresher folds the frozen prefix once when
+ * `frozenAt < mutedAt`, because everything frozen before the mute may describe a
+ * prompt the user has since moved past.
+ */
+export interface SessionMuteRow {
+  readonly sessionId: string
+  /** Epoch ms the session went quiet; undefined once `/ctx-on` ran. */
+  readonly mutedAt?: number
+  /**
+   * The mute moment that the baseline has not yet folded past, or undefined.
+   *
+   * Set by `/ctx-off`, cleared by the pass that folds the resume (or by
+   * `/ctx-on` when there is no baseline to fold). This is what survives the
+   * un-mute, so `/ctx-on` can still tell the refresher that the prefix is stale.
+   */
+  readonly resumeEpoch?: number
+  /** Free-form note (`/ctx-off <reason>`), for the status line only. */
+  readonly reason?: string
+  readonly updatedAt: number
 }
 
 export class StoreAheadOfAdapterError extends Error {
@@ -1656,6 +1738,71 @@ export function openStores(dataDir: string): AdapterStores {
       state.overflowArmedAt ?? 0,
       state.overflowOrigin ?? null,
     )
+  }
+
+  const sessionMute = (sessionId: string): SessionMuteRow | undefined => {
+    try {
+      const row = db.prepare(
+        'SELECT session_id, muted_at, resume_epoch, reason, updated_at FROM session_mute WHERE session_id = ?',
+      ).get(sessionId) as
+        | {
+          session_id: string
+          muted_at: number | null
+          resume_epoch: number | null
+          reason: string | null
+          updated_at: number
+        }
+        | undefined
+      if (row === undefined) return undefined
+      return {
+        sessionId: row.session_id,
+        ...row.muted_at === null ? {} : { mutedAt: row.muted_at },
+        ...row.resume_epoch === null ? {} : { resumeEpoch: row.resume_epoch },
+        ...row.reason === null ? {} : { reason: row.reason },
+        updatedAt: row.updated_at,
+      }
+    } catch {
+      // A read that fails must not silence a session: an unreadable table reads
+      // as "not muted", which is the behaviour every session had before v23.
+      return undefined
+    }
+  }
+
+  const isSessionMuted = (sessionId: string): boolean => sessionMute(sessionId)?.mutedAt !== undefined
+
+  const setSessionMuted = (
+    sessionId: string,
+    muted: boolean,
+    now: number,
+    reason?: string,
+  ): void => {
+    if (muted) {
+      db.prepare(
+        'INSERT INTO session_mute(session_id, muted_at, resume_epoch, reason, updated_at) VALUES(?, ?, ?, ?, ?) '
+          + 'ON CONFLICT(session_id) DO UPDATE SET muted_at = excluded.muted_at, '
+          + 'resume_epoch = excluded.resume_epoch, reason = excluded.reason, updated_at = excluded.updated_at',
+      ).run(sessionId, now, now, reason ?? null, now)
+      return
+    }
+    // Un-muting clears `muted_at` but KEEPS `resume_epoch` (the mute moment), so
+    // the next pass can still tell that its frozen prefix predates the quiet
+    // stretch. A row with nothing left to say is deleted rather than kept empty.
+    db.prepare(
+      'UPDATE session_mute SET muted_at = NULL, updated_at = ? '
+        + 'WHERE session_id = ? AND resume_epoch IS NOT NULL',
+    ).run(now, sessionId)
+    db.prepare(
+      'DELETE FROM session_mute WHERE session_id = ? AND muted_at IS NULL AND resume_epoch IS NULL',
+    ).run(sessionId)
+  }
+
+  const clearSessionResume = (sessionId: string, now: number): void => {
+    db.prepare(
+      'UPDATE session_mute SET resume_epoch = NULL, updated_at = ? WHERE session_id = ?',
+    ).run(now, sessionId)
+    db.prepare(
+      'DELETE FROM session_mute WHERE session_id = ? AND muted_at IS NULL AND resume_epoch IS NULL',
+    ).run(sessionId)
   }
 
   const queueDrop = (sessionId: string, tagNumber: number, now: number): void => {
@@ -2884,6 +3031,10 @@ export function openStores(dataDir: string): AdapterStores {
     latestHistoryChangeAt,
     getDrainState,
     putDrainState,
+    isSessionMuted,
+    sessionMute,
+    setSessionMuted,
+    clearSessionResume,
     queueDrop,
     listPendingDrops,
     markDropLanded,
