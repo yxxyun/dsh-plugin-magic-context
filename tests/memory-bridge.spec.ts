@@ -141,7 +141,10 @@ describe('memory bridge (read-only recall)', () => {
     try {
       const limited = bridge.recall({ project: 'git:mine', budgetTokens: 8000, limit: 2, now: 1000 })
       expect(limited!.rows.length).toBe(2)
-      const budgeted = bridge.recall({ project: 'git:mine', budgetTokens: 60, limit: 40, now: 1000 })
+      // Wrapper + <CONSTRAINTS> tags + line exceed 60 tokens, so nothing fits;
+      // 90 fits exactly one row (two rows would exceed 120).
+      expect(bridge.recall({ project: 'git:mine', budgetTokens: 60, limit: 40, now: 1000 })).toBeUndefined()
+      const budgeted = bridge.recall({ project: 'git:mine', budgetTokens: 90, limit: 40, now: 1000 })
       expect(budgeted!.rows.length).toBe(1)
     } finally {
       bridge.close()
@@ -222,5 +225,26 @@ describe('memory bridge (read-only recall)', () => {
     const bare = mkdtempSync(join(tmpdir(), 'mc-mem-nogit-'))
     tempDirs.push(bare)
     expect(resolveProjectIdentity(bare)).toBe(directoryIdentity(bare))
+  })
+
+  it('returns grouped m[1] lines for memories above the watermark', () => {
+    const path = makeDb(94, [
+      { project: 'git:mine', category: 'CONSTRAINTS', content: 'new fact' },
+    ])
+    const bridge = openMemoryBridge({ dbPath: path, logger: silentLogger })
+    try {
+      const recall = bridge.recall({
+        project: 'git:mine',
+        budgetTokens: 8000,
+        limit: 40,
+        now: 1000,
+        maxMemoryId: 0,
+      })
+      expect(recall?.newGroups).toEqual([{ category: 'CONSTRAINTS', lines: ['#1: new fact'] }])
+      // Flat lines stay for compatibility; only the grouped block is rendered.
+      expect(recall?.newLines[0]).toContain('[CONSTRAINTS]')
+    } finally {
+      bridge.close()
+    }
   })
 })

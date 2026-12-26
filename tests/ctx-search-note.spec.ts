@@ -202,6 +202,45 @@ describe('ctx_note', () => {
     const dismissed = await tool.options.execute({ action: 'dismiss', note_ids: ids.slice(0, 2) }, execAt())
     expect(textOf(tool.options.output.render({ action: 'dismiss' }, dismissed))).toBe('Dismissed 2 note(s).')
   })
+
+  it('re-parks a smart note and updates content when surface_condition changes', async () => {
+    const stores = tempStore()
+    const smart = stores.createNote({
+      content: 'watch the build',
+      projectPath: CWD,
+      surfaceCondition: 'file-exists(dist/a.js)',
+      nextCheckAt: NOW + 60_000,
+    }, NOW)
+    const plain = stores.createNote({ content: 'plain', projectPath: CWD }, NOW)
+    const tool = capture<{
+      action: string
+      content?: string
+      note_ids?: readonly number[]
+      surface_condition?: string
+    }>(defineTool => defineCtxNoteTool({ defineTool, stores }))
+
+    const updated = await tool.options.execute({
+      action: 'update',
+      note_ids: [smart.id],
+      content: 'watch the next build',
+      surface_condition: 'file-exists(dist/b.js)',
+    }, execAt())
+    const text = textOf(tool.options.output.render({ action: 'update' }, updated))
+    expect(text).toContain('Updated note #')
+    expect(text).toContain('Condition: file-exists(dist/b.js)')
+    const row = stores.getNote(smart.id)
+    expect(row?.content).toBe('watch the next build')
+    expect(row?.surfaceCondition).toBe('file-exists(dist/b.js)')
+    expect(row?.status).toBe('pending')
+
+    const rejected = await tool.options.execute({
+      action: 'update',
+      note_ids: [plain.id],
+      surface_condition: 'file-exists(dist/c.js)',
+    }, execAt())
+    expect(textOf(tool.options.output.render({ action: 'update' }, rejected)))
+      .toContain('only update an existing smart note')
+  })
 })
 
 // ── message lane ──────────────────────────────────────────────────────────

@@ -26,7 +26,13 @@ import {
 } from '../core/compartments.ts'
 import type { Journal } from '../core/journal.ts'
 import type { MemoryFact } from '../core/memory-categories.ts'
-import { renderMemoryLine, type MemoryRow, type ProfileRecallResult } from '../core/memory-bridge.ts'
+import { memoryCategoryOrder } from '../core/memory-categories.ts'
+import {
+  groupMemoryLines,
+  renderMemoryLine,
+  type MemoryRow,
+  type ProfileRecallResult,
+} from '../core/memory-bridge.ts'
 import type { PassDecision, PressurePolicy } from '../core/policy.ts'
 import type { AdapterStores, BaselineState } from '../core/stores.ts'
 import { errText } from '../core/types.ts'
@@ -149,6 +155,10 @@ export interface ManagementPassInput {
     readonly groups?: readonly { readonly category: string; readonly lines: readonly string[] }[]
     /** Memories written after the m[0] watermark → rendered in m[1]. */
     readonly newLines?: readonly string[]
+    /** The same m[1] additions grouped by category (`<new-memories>`). */
+    readonly newGroups?: readonly { readonly category: string; readonly lines: readonly string[] }[]
+    /** Rows behind the m[1] additions, used to merge forced rows into groups. */
+    readonly newRows?: readonly MemoryRow[]
     /** Ids of {@link newLines}, so `<memory-updates>` cannot duplicate them. */
     readonly newMemoryIds?: readonly number[]
     /**
@@ -794,6 +804,25 @@ function refreshBaseline(
   const forcedMemoryLines = forcedRender.forcedMemoryIds
     .filter(id => forcedRowsById.has(id))
     .map(id => renderMemoryLine((memories?.eligibleRows ?? []).find(row => row.id === id)!))
+  const forcedRows = forcedRender.forcedMemoryIds
+    .map(id => (memories?.eligibleRows ?? []).find(row => row.id === id))
+    .filter((row): row is MemoryRow => row !== undefined)
+  const newMemoryGroups = (() => {
+    const byId = new Map<number, MemoryRow>()
+    for (const row of memories?.newRows ?? []) byId.set(row.id, row)
+    for (const row of forcedRows) byId.set(row.id, row)
+    if (byId.size > 0) {
+      const ordered = [...byId.values()].sort((left, right) =>
+        memoryCategoryOrder(left.category) - memoryCategoryOrder(right.category)
+        || (left.category < right.category ? -1 : left.category > right.category ? 1 : 0)
+        || left.id - right.id)
+      return groupMemoryLines(ordered)
+    }
+    if (memories?.newGroups !== undefined && memories.newGroups.length > 0) {
+      return memories.newGroups
+    }
+    return undefined
+  })()
   // WP8: a HARD fold swallows the profile delta (the whole profile becomes
   // m[0]); a soft pass renders the pool in m[0] and the new entries in m[1].
   const profilePoolLines = hard
@@ -815,11 +844,15 @@ function refreshBaseline(
       : { memoryGroups: memories.groups },
     ...profilePoolLines.length === 0 ? {} : { profileLines: profilePoolLines },
     ...profileDeltaLines.length === 0 ? {} : { newProfileLines: profileDeltaLines },
-    ...memories?.newLines === undefined ? {} : { newMemories: memories.newLines },
+    ...newMemoryGroups !== undefined && newMemoryGroups.length > 0
+      ? { newMemoryGroups }
+      : {
+        ...memories?.newLines === undefined ? {} : { newMemories: memories.newLines },
+        ...(forcedMemoryLines.length > 0 ? { forcedMemoryLines } : {}),
+      },
     ...memories?.newMemoryIds === undefined ? {} : { newMemoryIds: memories.newMemoryIds },
     ...memories?.baselineIds === undefined ? {} : { baselineIds: memories.baselineIds },
     ...memories?.eligibleIds === undefined ? {} : { eligibleIds: memories.eligibleIds },
-    ...(forcedMemoryLines.length > 0 ? { forcedMemoryLines } : {}),
     // The mural rides m[0] and only m[0] (`compartments.ts`: `wantsM0`). Listing it
     // here is what connects the producer to the renderer; without this line the
     // cues are computed, passed in, and thrown away by the object literal above.

@@ -887,4 +887,46 @@ describe('#802: a run that published nothing waits for a newer message', () => {
       expect(manual.calls).toHaveLength(1)
     })
   })
+
+  it('recovers text from block-end when a provider omits text-delta', async () => {
+    await withStore(async (stores) => {
+      const calls: Call[] = []
+      const journal = recordingJournal(calls)
+      const llm = {
+        async *stream() {
+          yield { type: 'block-end', index: 0, block: { type: 'text', text: digest() } }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+        },
+      }
+      const compartment = await runHistorian(
+        { stores, policy, llm: llm as HistorianLlm, logger: silent, journal, route },
+        { sessionId: SESSION, session: stub(2), nodes: wideNodes(2), contextWindow: 10_000 },
+      )
+      expect(compartment).toBeDefined()
+      expect(phases(calls)).toContain('done')
+    })
+  })
+
+  it('records usage on failed invalid-output rows for empty stop replies', async () => {
+    await withStore(async (stores) => {
+      const calls: Call[] = []
+      const journal = recordingJournal(calls)
+      const llm = {
+        async *stream() {
+          yield { type: 'reasoning-delta', index: 0, text: 'thinking' }
+          yield { type: 'usage', usage: { inputTokens: 1200, outputTokens: 512, reasoningTokens: 512 } }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+        },
+      }
+      await runHistorian(
+        { stores, policy, llm: llm as HistorianLlm, logger: silent, journal, route },
+        { sessionId: SESSION, session: stub(2), nodes: wideNodes(2), contextWindow: 10_000 },
+      ).catch(() => undefined)
+      const failed = calls.find(call => call.data?.phase === 'failed')
+      expect(failed?.data?.finishReason).toBe('stop')
+      expect(failed?.data?.outputChars).toBe(0)
+      expect(failed?.data?.reasoningChars).toBe(8)
+      expect(failed?.data?.usage).toEqual({ inputTokens: 2400, outputTokens: 1024, reasoningTokens: 1024 })
+    })
+  })
 })

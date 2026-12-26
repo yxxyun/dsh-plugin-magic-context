@@ -1317,7 +1317,8 @@ export function defineCtxNoteTool(deps: NoteToolDeps): unknown {
         + 'read (one short row per note — `#id · age · title`, newest first; pass note_ids for full '
         + 'bodies; filter all|active|pending|ready|dismissed selects a status, limit/offset page a long '
         + 'queue), '
-        + 'update (note_ids exactly one + content), '
+        + 'update (note_ids exactly one + content and/or surface_condition; a smart note can be '
+        + 're-parked under a new condition), '
         + 'dismiss (1..50 ids — retire a note when its work lands or is abandoned; a queue you never '
         + 'dismiss from stops being read). '
         // Smart notes: the declarative condition lane. Documented with the exact
@@ -1447,9 +1448,9 @@ export function defineCtxNoteTool(deps: NoteToolDeps): unknown {
           }
           return finish({ lines })
         }
-        // `filter` here is upstream's note-read filter. `pending` and `ready`
-        // describe smart notes: a pending one is parked and not actionable, a
-        // ready one has woken and is exactly what the agent should read next.
+        // Default: active session notes plus every current smart note (both
+        // `ready` and `pending`), matching upstream `ctx_note` read so a parked
+        // smart note never looks missing when the agent lists its notes.
         const filter = typeof args.filter === 'string' ? args.filter : undefined
         const status: 'open' | 'all' | NoteRow['status'] = (() => {
           switch (filter) {
@@ -1458,9 +1459,6 @@ export function defineCtxNoteTool(deps: NoteToolDeps): unknown {
             case 'dismissed': return 'dismissed'
             case 'pending': return 'pending'
             case 'ready': return 'ready'
-            // Default: live intentions plus anything that has woken. A ready
-            // smart note is the whole point of parking it, so hiding it from the
-            // default view would defeat the feature.
             default: return 'open'
           }
         })()
@@ -1488,10 +1486,13 @@ export function defineCtxNoteTool(deps: NoteToolDeps): unknown {
           })
         if (rows.length === 0) return finish({ lines: [] })
         const lines = rows.map(row => {
-          const stale = now - row.createdAt > 30 * 24 * 3600 * 1000 ? ' (stale)' : ''
+          // Upstream measures note age/staleness from the last touch.
+          const touchedAt = row.updatedAt > 0 ? row.updatedAt : row.createdAt
+          const stale = now - touchedAt > 30 * 24 * 3600 * 1000 ? ' (stale)' : ''
+          const statusTag = row.status === 'active' ? '' : ` · ${row.status}`
           const first = row.content.split('\n')[0]?.trim() ?? ''
           const title = first.length > 80 ? `${first.slice(0, 79)}…` : first
-          return `#${String(row.id)} · ${ageOf(now - row.createdAt)} · ${title}${stale}`
+          return `#${String(row.id)} · ${ageOf(now - touchedAt)} · ${title}${statusTag}${stale}`
         })
         // The footer only points at a next page when the page came back full:
         // an offset past the end would otherwise advertise rows that do not exist.
@@ -1505,10 +1506,49 @@ export function defineCtxNoteTool(deps: NoteToolDeps): unknown {
       if (action === 'update') {
         if (ids.length !== 1) return finish({ reason: 'update needs exactly one note id' })
         const content = typeof args.content === 'string' ? args.content.trim() : ''
-        if (content.length === 0) return finish({ reason: 'update needs content' })
+        const rawCondition = typeof args.surface_condition === 'string' ? args.surface_condition.trim() : ''
+        if (content.length === 0 && rawCondition.length === 0) {
+          return finish({ reason: 'update needs content and/or surface_condition' })
+        }
         const existing = deps.stores.getNote(ids[0]!)
         if (existing === undefined || !isNoteInScope(existing)) {
           return finish({ reason: `no note #${String(ids[0])}` })
+        }
+        if (rawCondition.length > 0) {
+          if (existing.type !== 'smart') {
+            return finish({ reason: 'surface_condition can only update an existing smart note' })
+          }
+          let condition: string
+          try {
+            const parsed = parseSurfaceCondition(rawCondition)
+            const projectRoot = existing.projectPath ?? cwd
+            if (parsed.kind.startsWith('file-') && projectRoot === undefined) {
+              return finish({ reason: 'a file surface_condition needs a project directory' })
+            }
+            for (const arg of parsed.kind.startsWith('file-') ? [parsed.args[0] as string] : []) {
+              resolveInsideRoot(projectRoot as string, arg)
+            }
+            condition = parsed.source
+          } catch (error) {
+            if (error instanceof SurfaceConditionError) {
+              return finish({ reason: `surface_condition rejected: ${error.message}` })
+            }
+            throw error
+          }
+          const row = deps.stores.updateSmartNote(
+            ids[0]!,
+            {
+              ...(content.length > 0 ? { content } : {}),
+              surfaceCondition: condition,
+              nextCheckAt: nextSurfaceCheckAt(undefined, now),
+            },
+            now,
+          )
+          if (row === undefined) return finish({ reason: `no smart note #${String(ids[0])}` })
+          return finish({
+            outcome: `Updated note #${String(row.id)}:\nCondition: ${condition}`
+              + (content.length > 0 ? `\nContent: ${content}` : ''),
+          })
         }
         const row = deps.stores.updateNote(ids[0]!, content, now)
         if (row === undefined) return finish({ reason: `no note #${String(ids[0])}` })

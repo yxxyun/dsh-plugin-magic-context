@@ -590,6 +590,16 @@ export interface AdapterStores {
   }): NoteRow[]
   /** Rewrite one note's content; `undefined` when the id does not exist. */
   updateNote(id: number, content: string, now: number): NoteRow | undefined
+  /**
+   * Update a smart note's condition (and optionally its content), re-parking
+   * it as `pending` with a fresh check deadline so the maintenance tick
+   * evaluates the new condition. `undefined` for a missing/non-smart note.
+   */
+  updateSmartNote(
+    id: number,
+    input: { readonly content?: string; readonly surfaceCondition: string; readonly nextCheckAt: number },
+    now: number,
+  ): NoteRow | undefined
   /** Retire notes: `dismissed` keeps them readable, `delete` removes the row. */
   retireNotes(ids: readonly number[], mode: 'dismiss' | 'delete', now: number): number
   /** Age out dismissed rows (maintenance tick). */
@@ -2483,14 +2493,10 @@ export function openStores(dataDir: string): AdapterStores {
     const clauses: string[] = []
     const parameters: Array<string | number> = []
     if (filter.status === 'open') {
-      // "Open" is the read view's default: everything still worth reading.
-      //  - `active`  a plain note, still a live intention;
-      //  - `ready`   a smart note whose condition came true — the whole reason it
-      //              was parked, so it must not be hidden here;
-      //  - `pending` is deliberately EXCLUDED: a parked note is not actionable
-      //              yet, and listing it would spend attention on a reminder
-      //              that cannot be acted on.
-      clauses.push("status IN ('active', 'ready')")
+      // "Open" is the read view's default (aligned with upstream `ctx_note`
+      // read): active session notes plus all current smart notes — including
+      // `pending` parked ones, so a note never appears to vanish after write.
+      clauses.push("status IN ('active', 'ready', 'pending')")
     } else if (filter.status !== undefined) {
       clauses.push('status = ?')
       parameters.push(filter.status)
@@ -2513,8 +2519,14 @@ export function openStores(dataDir: string): AdapterStores {
     // OFFSET without a deterministic ORDER BY would page over a shifting window,
     // so the ordering above is part of this contract, not decoration.
     const offset = filter.offset === undefined ? 0 : Math.max(0, filter.offset)
+    // Upstream `orderGlanceNotes`: ready smart notes first, then pending smart
+    // notes, then everything else; each group newest-touched first. Keeping
+    // this in SQL makes limit/offset page over the same order the agent sees.
     const rows = db.prepare(
-      `SELECT * FROM notes${where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
+      `SELECT * FROM notes${where}
+       ORDER BY CASE status WHEN 'ready' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END,
+                updated_at DESC, id DESC
+       LIMIT ? OFFSET ?`,
     ).all(...parameters, limit, offset) as unknown as NoteDbRow[]
     return rows.map(toNote)
   }
@@ -2523,6 +2535,15 @@ export function openStores(dataDir: string): AdapterStores {
     const row = db.prepare(
       'UPDATE notes SET content = ?, updated_at = ? WHERE id = ? RETURNING *',
     ).get(content, now, id) as NoteDbRow | undefined
+    return row === undefined ? undefined : toNote(row)
+  }
+
+  const updateSmartNote: AdapterStores['updateSmartNote'] = (id, input, now) => {
+    const row = db.prepare(
+      "UPDATE notes SET content = COALESCE(?, content), surface_condition = ?, status = 'pending', "
+        + 'ready_at = ?, ready_reason = NULL, check_failure_count = 0, updated_at = ? '
+        + "WHERE id = ? AND type = 'smart' RETURNING *",
+    ).get(input.content ?? null, input.surfaceCondition, input.nextCheckAt, now, id) as NoteDbRow | undefined
     return row === undefined ? undefined : toNote(row)
   }
 
@@ -2996,6 +3017,7 @@ export function openStores(dataDir: string): AdapterStores {
     getNote,
     listNotes,
     updateNote,
+    updateSmartNote,
     retireNotes,
     pruneNotes,
     getDreamSchedule,

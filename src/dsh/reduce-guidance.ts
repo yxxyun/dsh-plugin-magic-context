@@ -6,15 +6,16 @@
  *   - `hooks/magic-context/ctx-reduce-nudge.ts` (Channel 1/2 reminders with
  *     the gentle/firm/urgent bands and their exact thresholds).
  *
- * Why prompt at all: ctx_reduce is AGENT-driven housekeeping — the harness
- * never drops routine tool outputs on its own (MC removed `auto_drop_tool_age`
- * in Phase 2; only the emergency band drops without asking). Without the desk
- * section the agent never learns the §N§ stamping habit, and without the
- * reminders it never re-learns it when the tail fills up.
+ * Why prompt at all: in this adapter `ctx_reduce` is AGENT-driven housekeeping
+ * — routine tool outputs are reclaimed only on model stamps or in the
+ * emergency/force band (upstream v0.49.141 still runs watermark-based
+ * `buildSyntheticToolReclaimOps` and `protected_tools`, which this adapter has
+ * not ported). Without the desk section the agent never learns the §N§ stamping
+ * habit, and without the reminders it never re-learns it when the tail fills up.
  *
- * Adapter deltas (each documented at the site): ctx_note/dreamer/caveman do
- * not exist here; the markings list names OUR records; the memoryEnabled
- * switch follows the adapter's memory gate.
+ * Adapter deltas (each documented at the site): caveman is not ported here;
+ * the markings list names OUR records; the memoryEnabled switch follows the
+ * adapter's memory gate.
  */
 
 /** ── Thresholds (exact MC constants, ctx-reduce-nudge.ts) ───────────────── */

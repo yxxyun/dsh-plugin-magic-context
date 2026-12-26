@@ -305,6 +305,10 @@ describe('memory write path (promotion, watermark, dedup)', () => {
         // move, and the row must appear in <new-memories> instead.
         const hardFolded = projectMemoriesSection(thirdRequest).includes(fact.content)
         if (!hardFolded) {
+          const newMemoryBlock = /<new-memories>\n([\s\S]*?)<\/new-memories>/.exec(thirdRequest)?.[1] ?? ''
+          expect(newMemoryBlock).toContain('<CONSTRAINTS>')
+          expect(newMemoryBlock).toMatch(/#\d+: never commit secrets to the repo/)
+          expect(newMemoryBlock).not.toContain('[CONSTRAINTS]')
           expect(projectMemoriesSection(thirdRequest)).toBe(projectMemoriesSection(secondRequest))
         } else {
           expect(thirdRequest).toContain('<new-memories>')

@@ -15,7 +15,8 @@
  *
  * Divergence from Magic Context, deliberate and documented: the four detail
  * tiers are produced in one call (MC's ladder is accumulated across calls),
- * and the token estimate is chars/4 rather than a real tokenizer.
+ * and token budgets use the adapter's calibrated character-class estimate
+ * rather than a provider tokenizer.
  */
 import {
   estimateTokens,
@@ -121,7 +122,7 @@ export interface HistorianDeps {
   readonly route?: { provider: string; model: string }
   /** Validation-period activity journal (optional). */
   readonly journal?: Journal
-  /** Explicit wall-clock cap; default is `policy.historianTimeoutMs`, else 60s. */
+  /** Explicit wall-clock cap; default is `policy.historianTimeoutMs`, else 120s. */
   readonly timeoutMs?: number
   readonly now?: () => number
   /**
@@ -455,9 +456,10 @@ function clampSeq(value: number, first: number, last: number): number {
 async function collectText(
   chunks: AsyncIterable<unknown>,
   maxTokens: number,
-): Promise<{ text: string; usage?: Record<string, number>; finishReason?: string }> {
+): Promise<{ text: string; usage?: Record<string, number>; finishReason?: string; reasoningChars: number }> {
   const byIndex = new Map<number, string>()
   let usage: Record<string, number> | undefined
+  let reasoningChars = 0
   // The stream's terminal reason, when one arrived at all. A provider that cuts
   // the stream without a `finish` chunk leaves this undefined — the shape that
   // produces invalid JSON with no max-tokens signal (measured live 13:06: JSON
@@ -474,6 +476,26 @@ async function collectText(
       case 'text-delta': {
         const delta = chunk as { index: number; text: string }
         byIndex.set(delta.index, (byIndex.get(delta.index) ?? '') + delta.text)
+        break
+      }
+      case 'reasoning-delta': {
+        const delta = chunk as { text?: unknown }
+        if (typeof delta.text === 'string') reasoningChars += delta.text.length
+        break
+      }
+      case 'block-end': {
+        const ended = chunk as { index: number; block?: { type?: string; text?: string } }
+        // Only fall back when no text-delta arrived for this block index, so
+        // normal streaming never duplicates text while block-end-only streams
+        // do not collapse to an empty response (`outputChars: 0`).
+        const existing = byIndex.get(ended.index)
+        if (
+          (existing === undefined || existing.length === 0)
+          && ended.block?.type === 'text'
+          && typeof ended.block.text === 'string'
+        ) {
+          byIndex.set(ended.index, ended.block.text)
+        }
         break
       }
       case 'usage': {
@@ -505,7 +527,12 @@ async function collectText(
     }
   }
   const text = [...byIndex.entries()].sort(([a], [b]) => a - b).map(([, value]) => value).join('')
-  return { text, ...usage === undefined ? {} : { usage }, ...finishReason === undefined ? {} : { finishReason } }
+  return {
+    text,
+    reasoningChars,
+    ...usage === undefined ? {} : { usage },
+    ...finishReason === undefined ? {} : { finishReason },
+  }
 }
 
 /**
@@ -538,7 +565,7 @@ async function collectAttempt(
   options: HistorianStreamOptions,
   budgetMs: number,
   outerSignal: AbortSignal | undefined,
-): Promise<{ text: string; usage?: Record<string, number>; finishReason?: string }> {
+): Promise<{ text: string; usage?: Record<string, number>; finishReason?: string; reasoningChars: number }> {
   const controller = new AbortController()
   const relayAbort = (): void => controller.abort(outerSignal?.reason)
   if (outerSignal !== undefined) {
@@ -861,6 +888,7 @@ export async function callHistorian(
   // distinguishable from a model that simply wrote bad JSON.
   let lastFinish: string | undefined
   let lastText = ''
+  let lastReasoningChars = 0
   /** Per-key usage sum over the run's successful calls (journal-observed cost). */
   let usageTotal: Record<string, number> | undefined
   /** The output cap each attempt carried, in order (did escalation happen?). */
@@ -941,6 +969,7 @@ export async function callHistorian(
           }, budgetMs, input.signal)
           lastFinish = collected.finishReason
           lastText = collected.text
+          lastReasoningChars = collected.reasoningChars
           if (collected.usage !== undefined) usageTotal = addUsage(usageTotal, collected.usage)
           const parsed = parseHistorianOutput(collected.text)
           if (isMerge) {
@@ -1027,6 +1056,9 @@ export async function callHistorian(
         // (and a run that never escalated is the tell for a model-side cut).
         attemptCaps,
         durationMs: clock() - startedAt,
+        // Token usage observed before failure so an empty `finishReason: 'stop'`
+        // distinguishes reasoning exhaustion from an empty provider reply.
+        ...(usageTotal !== undefined ? { usage: usageTotal } : {}),
         // The measured shape of a truncation: how much of the answer made it
         // out before the cap. 0 chars ⇒ the budget was spent on reasoning;
         // a long partial ⇒ the requested digest itself is too big.
@@ -1042,6 +1074,10 @@ export async function callHistorian(
           ? {
             finishReason: lastFinish ?? 'none',
             outputChars: lastText.length,
+            // A zero-text `stop` often means the model spent its budget on
+            // hidden reasoning instead of the output contract; keep the count
+            // even when the provider omits a usage chunk.
+            reasoningChars: lastReasoningChars,
             // 400, not the original 120: every live invalid-JSON failure ended at
             // the LAST character while its recorded tail was well-formed, which
             // means the defect was in the middle and 120 chars could not show it.
@@ -1543,4 +1579,3 @@ async function runHistorianExclusive(
     deps.lease?.release(input.sessionId)
   }
 }
-

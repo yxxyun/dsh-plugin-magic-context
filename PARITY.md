@@ -63,7 +63,7 @@ Counted by listing both surfaces, not by reading this document's history.
 | Slash commands | `ctx-dream`, `ctx-embed`, `ctx-flush`, `ctx-recomp`, `ctx-status`, `ctx-wrapup` | same six, plus `ctx-profile` | **6/6** |
 | Dream tasks | **12 canonical** (`CANONICAL_DREAM_TASKS` in `dreamer/task-registry.ts`) | **12/12 upstream + 3 DSH-own**: `backfill-vectors`, `index-commits`, `prune-journal` → 15 registry entries | **12/12 + 3** |
 | Dream tool-loop transport | 7 lanes need a tool loop (v0.49.141 `DREAM_TASK_CAPABILITIES`) | 5 lanes run `runToolLoop` (`verify`, `verify-broad`, `maintain-docs`, `map-memories`, `refresh-primers`); `curate` and `retrospective` run host-evidence single-shot/route | **5/7** |
-| Prompt sections | project-docs, project-memory, user-profile, new-user-profile, session-history, memory-updates, mural | same, mural as text | **7/7** carriers, 1 differing |
+| Prompt sections | project-docs, project-memory, user-profile, new-user-profile, session-history, memory-updates, mural | 6/7 (`project-docs` not ported; `mural` as text) | **6/7** carriers |
 | Functional gaps with no recorded reason | — | mural-as-image, search rerank, history vector search | **3 open** (see §C2) |
 
 **The honest headline**: the user-facing interfaces are covered; three capability
@@ -84,8 +84,10 @@ is why this table is enumerated against source rather than summarised.
 - **Fusion retrieval.** 0.7/0.3 keyword↔vector fusion, id lookup, merge rules
   (upgrade guide §4, `src/core/memory-search.ts`).
 - **Historian chunking.** ≤4 consecutive blocks plus the merge instruction
-  (`src/dsh/historian.ts:380`); default timeout 120 s, matching `core/policy.ts`
-  (`src/dsh/historian.ts:59`).
+  (`src/dsh/historian.ts:380`); the adapter's per-call timeout is 120 s
+  (`src/dsh/historian.ts:65`, `src/core/policy.ts:158`) with a 600 s whole-run
+  cap — an intentional divergence from upstream v0.49.141's 600 s default
+  (see §B9).
 - **Maintenance tick** — the adapter's slice of MC's dreamer: TTL expiry through
   the archive contract, then batched LLM verification
   (`src/core/maintenance.ts:200`, wired at `src/dsh/maintenance-wiring.ts:40`;
@@ -213,10 +215,40 @@ followed for FEATURES only; there is no storage-compatibility obligation.
 
 ### B9. Historian budget shape
 
-The adapter budgets one historian run as `Math.min(600_000, timeoutMs ×
-plannedCalls + merge)` (`src/dsh/historian.ts:478`); MC keeps an independent
-budget structure (upgrade guide §5). Same user-visible outcome, different
-arithmetic.
+The adapter uses a per-call timeout of 120 s (default `historianTimeoutMs`) and
+caps the whole chunked run at `Math.min(600_000, timeoutMs × plannedCalls + merge)`
+(`src/dsh/historian.ts:806`). Upstream v0.49.141 defaults `historian_timeout_ms`
+to 600 s. Keeping the per-call cap smaller prevents one stalled chunk from
+consuming the whole multi-chunk run budget; empty `finishReason: 'stop'` replies
+now also fall back to `block-end` text and record `usage` / `reasoningChars` on
+failed journal rows.
+
+### B10. Intentional divergences kept (2026-12-26)
+
+- **Grouped `<project-memory>` line format:** aligned to `#id: content` inside
+  `<CATEGORY>...</CATEGORY>` (matching `reduce-guidance.ts` and upstream
+  `renderMemoryLineV2`), with wrapper/category/newline token overhead counted in
+  `recall()`. `<new-memories>` (m[1] additions plus forced recall rows) now uses
+  the same grouped `#id: content` form; only the flat fallback
+  (`<project-memories>` without `memoryGroups`, and legacy callers without
+  rows) keeps `renderMemoryLine`.
+- **S(t) decay filter stays enabled:** measured read-only against the live corpus
+  on 2026-12-26 — 19 of 5,828 active rows (0.3%) sit below `archiveThreshold: 2`,
+  0 with `importance IS NULL`. No aggressive hiding observed.
+- **`ctx_note`:** default `read` includes `pending` smart notes alongside
+  `active` and `ready` (non-active rows show `· <status>`); rows are ordered
+  ready → pending → rest, newest-touched first; `update` accepts `content`
+  and/or `surface_condition` (a smart note is re-parked as `pending` with a
+  fresh check deadline). Declarative 6-predicate conditions stay instead of
+  upstream's LLM compiler + QuickJS WASM sandbox.
+- **`baselineTokens: 24_000`:** kept fixed (within 4% of upstream's
+  `256k × 0.65 × 0.15 = 24,960` at the default window); revisit only for
+  predominantly 128k or 1M windows.
+- **Not aligned (low ROI):** `ctx_note` full reply templates / `↳ @msg N` /
+  `setNoteLastReadAt`, `historianMaxTokens` initial cap (8192 escalates to
+  32,768 on truncation), XML escaping in historian/profile blocks, and
+  `ctx_expand`/`ctx_memory` schema aliases (`tags`/`id` match DSH's exposed tool
+  schemas).
 
 ## C. Not ported
 

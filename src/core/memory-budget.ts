@@ -1,21 +1,14 @@
 /**
- * Memory selection under the injection budget — upstream
- * `trimMemoriesToBudget` + `utilityTier` (inject-compartments.ts:333-364).
+ * Memory selection under the injection budget.
  *
- * Two properties the local picker did not have, and both are about WHICH
- * memories survive a tight budget rather than how many:
+ * `compareMemoryPriority` matches upstream `memory_selection_order`
+ * (`m0_compose.rs:160-188`): permanent → importance descending (NULL last) →
+ * latest reinforcement `max(lastSeenAt, verifiedAt)` → id. `utilityTier` stays
+ * exported for callers that classify rows, but is NOT part of ranking.
  *
- *   1. UTILITY, not importance. Upstream ranks a memory that has actually been
- *      retrieved above one that merely contains constraint language, and both
- *      above the rest. Importance scores are written by a model at authoring
- *      time; retrieval count is evidence from use. A memory the agent keeps
- *      reaching for is worth the budget even if its importance is modest.
- *
- *   2. STOP at the first that does not fit. Upstream `break`s, so the surviving
- *      set is a strict priority PREFIX. Continuing (skipping the big one and
- *      taking a smaller one further down) packs more rows but makes the set
- *      depend on byte-level fit — a one-token edit to one memory reshuffles
- *      which memories the model sees, which is also a cache-stability problem.
+ * `trimToBudget` takes a strict priority prefix (`break`). `trimToBudgetBySource`
+ * matches upstream `trimWorkspaceMemoriesToBudgetV2`: permanent rows, then a
+ * per-source floor, then remaining rows by priority (`continue`).
  *
  * Pure and total: no clock, no I/O.
  */
@@ -146,14 +139,21 @@ export function trimToBudgetBySource<T extends RankableMemory>(
   sourceOf: (memory: T) => string | undefined,
   costOf: (memory: T) => number,
   limit?: number,
+  options?: {
+    /** Fixed wrapper overhead (e.g. `<project-memory>\n</project-memory>`). */
+    readonly initialUsed?: number
+    /** Called only when a row is admitted, so stateful tag accounting stays exact. */
+    readonly onAdmit?: (memory: T) => void
+  },
 ): T[] {
   const selected: T[] = []
   const taken = new Set<number>()
-  let used = 0
+  let used = options?.initialUsed ?? 0
   const admit = (memory: T, cost: number): void => {
     selected.push(memory)
     taken.add(memory.id)
     used += cost
+    options?.onAdmit?.(memory)
   }
   const fits = (cost: number): boolean => used + cost <= budgetTokens
   const capped = (): boolean => limit !== undefined && limit > 0 && selected.length >= limit

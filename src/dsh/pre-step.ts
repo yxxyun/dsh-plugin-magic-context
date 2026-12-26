@@ -703,6 +703,10 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
                 // `renderMemoryBlockV2`) instead of a flat tagged list.
                 groups: memories?.groups ?? [],
                 newLines: memories?.newLines ?? [],
+                // Same m[1] grouping as `<project-memory>`: `<CATEGORY>` runs
+                // around `#id: content` lines (upstream `new-memories` block).
+                newGroups: memories?.newGroups ?? [],
+                newRows: memories?.newRows ?? [],
                 // An `update` on a memory that is still above the watermark
                 // writes a mutation-log row without changing the id, so the row
                 // would otherwise render once in `<new-memories>` (current

@@ -428,6 +428,13 @@ export function renderBaseline(input: {
    */
   readonly newMemories?: readonly string[]
   /**
+   * The same m[1] additions grouped by category (upstream
+   * `renderMemoryBlockV2(deltaMemories, "new-memories")`). When non-empty this
+   * wins over the flat {@link newMemories} / {@link forcedMemoryLines} form:
+   * each `<CATEGORY>` wraps bare `#id: content` lines inside `<new-memories>`.
+   */
+  readonly newMemoryGroups?: readonly { readonly category: string; readonly lines: readonly string[] }[]
+  /**
    * Ids of {@link newMemories}, in the same order. Used to keep the
    * `<memory-updates>` block from re-rendering content that `<new-memories>`
    * already carries in the same m[1] region (no memory rendered twice).
@@ -589,13 +596,22 @@ export function renderBaseline(input: {
     ...input.eligibleIds === undefined ? {} : { eligibleIds: new Set(input.eligibleIds) },
   })
   if (wantsM1 && memoryUpdates.block.length > 0) deltaSections.push(memoryUpdates.block)
-  const forcedMemoryLines = input.forcedMemoryLines ?? []
-  const budgetedNewMemories = input.newMemories ?? []
-  const newMemories = budgetedNewMemories.length > 0 || forcedMemoryLines.length > 0
-    ? [...budgetedNewMemories, ...forcedMemoryLines]
-    : []
-  if (wantsM1 && newMemories.length > 0) {
-    deltaSections.push(['<new-memories>', ...newMemories, '</new-memories>'].join('\n'))
+  const newMemoryGroups = input.newMemoryGroups ?? []
+  if (wantsM1 && newMemoryGroups.length > 0) {
+    const body: string[] = []
+    for (const group of newMemoryGroups) {
+      body.push(`<${group.category}>`, ...group.lines, `</${group.category}>`)
+    }
+    deltaSections.push(['<new-memories>', ...body, '</new-memories>'].join('\n'))
+  } else if (wantsM1) {
+    const forcedMemoryLines = input.forcedMemoryLines ?? []
+    const budgetedNewMemories = input.newMemories ?? []
+    const newMemories = budgetedNewMemories.length > 0 || forcedMemoryLines.length > 0
+      ? [...budgetedNewMemories, ...forcedMemoryLines]
+      : []
+    if (newMemories.length > 0) {
+      deltaSections.push(['<new-memories>', ...newMemories, '</new-memories>'].join('\n'))
+    }
   }
   const newProfileLines = input.newProfileLines ?? []
   if (wantsM1 && newProfileLines.length > 0) {

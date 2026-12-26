@@ -52,9 +52,10 @@ describe('smart note lifecycle', () => {
     expect(row?.surfaceCondition).toBe('file-exists(dist/out.js)')
   })
 
-  it('does not appear in the default read view while parked', () => {
-    park('file-exists(dist/out.js)')
-    expect(stores.listNotes({ projectPath: ROOT, status: 'open' })).toEqual([])
+  it('appears in the default open view while parked, but not under active', () => {
+    const id = park('file-exists(dist/out.js)')
+    expect(stores.listNotes({ projectPath: ROOT, status: 'open' }).map(note => note.id)).toEqual([id])
+    expect(stores.listNotes({ projectPath: ROOT, status: 'active' })).toEqual([])
     expect(stores.listNotes({ projectPath: ROOT, status: 'pending' })).toHaveLength(1)
   })
 
@@ -100,6 +101,37 @@ describe('smart note lifecycle', () => {
     park('file-exists(dist/out.js)', 1_000)
     const result = await runSmartNoteTick({ stores, now: () => 2_000 })
     expect(result.checked).toBe(0)
+  })
+
+  it('re-parks a smart note when its condition is updated', () => {
+    const id = park('file-exists(dist/out.js)', 1_000)
+    stores.recordSurfaceCheck({ id, met: false, failed: true }, 2_000)
+    const updated = stores.updateSmartNote(
+      id,
+      { content: 'Watch the new output', surfaceCondition: 'file-exists(new.txt)', nextCheckAt: 50_000 },
+      3_000,
+    )
+    expect(updated?.status).toBe('pending')
+    expect(updated?.content).toBe('Watch the new output')
+    expect(updated?.surfaceCondition).toBe('file-exists(new.txt)')
+    expect(updated?.readyAt).toBe(50_000)
+    expect(updated?.checkFailureCount).toBe(0)
+
+    const plain = stores.createNote({ content: 'plain', projectPath: ROOT }, 3_000)
+    expect(stores.updateSmartNote(
+      plain.id,
+      { surfaceCondition: 'file-exists(x)', nextCheckAt: 50_000 },
+      4_000,
+    )).toBeUndefined()
+  })
+
+  it('orders the open view ready, then pending, then active', () => {
+    const active = stores.createNote({ content: 'plain', projectPath: ROOT }, 5_000)
+    const pending = park('file-exists(a.txt)', 6_000)
+    const ready = park('file-exists(b.txt)', 7_000)
+    stores.recordSurfaceCheck({ id: ready, met: true, reason: 'condition holds' }, 8_000)
+    expect(stores.listNotes({ projectPath: ROOT, status: 'open' }).map(note => note.id))
+      .toEqual([ready, pending, active.id])
   })
 })
 

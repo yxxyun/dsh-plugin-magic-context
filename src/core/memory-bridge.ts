@@ -16,9 +16,11 @@
  *    domain-shared rows additionally need `shareable = 1`,
  *    `scope IN ('project','ecosystem','universe')` and a category in the
  *    active domains' `share_categories` allowlist;
- *  - selection priority is upstream's: permanent → utility tier (retrieved >
- *    constraint wording > rest) → seen_count → shorter content → id, trimmed to
- *    a token budget as a strict priority prefix (see memory-budget.ts).
+ *  - selection priority is upstream's `memory_selection_order`: permanent →
+ *    importance descending (NULL last) → latest reinforcement `max(lastSeenAt,
+ *    verifiedAt)` → id. The grouped `<project-memory>` path renders bare
+ *    `#id: content` lines inside `<CATEGORY>` tags and budgets wrapper, newline
+ *    and category-tag overhead (see memory-budget.ts and `recall`).
  *
  * WRITES ARE DELIBERATELY ABSENT: inserting memories also means computing
  * Magic Context's normalized hash, bumping `project_state.project_memory_epoch`
@@ -164,6 +166,12 @@ export interface MemoryRecallResult {
   /** The m[1] additions: rows above the watermark. */
   readonly newRows: readonly MemoryRow[]
   readonly newLines: readonly string[]
+  /**
+   * The same m[1] additions grouped by category, for the upstream
+   * `<new-memories>` render: `<CATEGORY>` runs containing bare `#id: content`
+   * lines. `newLines` stays for flat fallback callers and diagnostics.
+   */
+  readonly newGroups: readonly MemoryGroup[]
   /** Highest memory id visible to this project (and its domain peers). */
   readonly currentMaxMemoryId: number
   /**
@@ -589,21 +597,34 @@ export function renderHistorianMemoryBlock(rows: readonly MemoryRow[]): string {
  * Group rendered memory lines by category, preserving arrival order (the caller
  * already sorted by category priority, so a group is contiguous).
  *
- * Upstream `renderMemoryBlockV2` (inject-compartments.ts:2332) emits
+ * Upstream `renderMemoryBlockV2` (inject-compartments.ts:2418) emits
  * `<CATEGORY> ... </CATEGORY>` around each run and renders the bare
  * `#<id>: <content>` inside, so the category appears ONCE per group rather than
- * on every line. `lines` stays for flat-list callers.
+ * on every line. `lines` stays for flat-list callers (`<project-memories>` /
+ * `<new-memories>`).
  */
 export function groupMemoryLines(rows: readonly MemoryRow[]): MemoryGroup[] {
   const groups: Array<{ category: string; lines: string[] }> = []
   for (const row of rows) {
     const category = row.category || 'MEMORY'
-    const line = renderMemoryLine(row)
+    const line = renderGroupedMemoryLine(row)
     const last = groups[groups.length - 1]
     if (last !== undefined && last.category === category) last.lines.push(line)
     else groups.push({ category, lines: [line] })
   }
   return groups
+}
+
+/**
+ * Render one memory as a grouped `<project-memory>` line: `#<id>: <content>`.
+ *
+ * The enclosing `<CATEGORY>...</CATEGORY>` tag already names the category, so
+ * repeating `[CATEGORY]` on every line wastes budget and contradicts the prompt
+ * guidance ("as `#id: fact` lines"). Flat-list callers continue to use
+ * {@link renderMemoryLine}.
+ */
+export function renderGroupedMemoryLine(row: MemoryRow): string {
+  return `#${String(row.id)}: ${row.content.replace(/\s+/g, ' ').trim()}`
 }
 
 /**
@@ -1290,10 +1311,10 @@ export function openMemoryBridge(options: MemoryBridgeOptions): MemoryBridge {
 
           // S(t) decay scoring (schema v7): retired rows drop out of the
           // injection pool but stay in eligibleIds — searchable, and
-          // `<memory-updates>` pointers for them stay resolvable. The picker
-          // prefers hotter rows (score desc, MC priority as the tiebreak);
-          // the RENDER order below stays MC's category order, so the injected
-          // block still reads like the OpenCode/Pi block.
+          // `<memory-updates>` pointers for them stay resolvable. `scoreOf` is
+          // consulted ONLY for the archive threshold, never for ordering.
+          // Selection order stays `compareMemoryPriority`, and render order
+          // stays MC's category order.
           const scoring = request.scoring
           const scoringActive = scoring !== undefined && scoring.config.enabled
           const retiredIds = new Set<number>()
@@ -1334,38 +1355,45 @@ export function openMemoryBridge(options: MemoryBridgeOptions): MemoryBridge {
           const pick = (
             candidates: readonly MemoryRow[],
             budgetTokens: number,
+            grouped: boolean,
           ): MemoryRow[] => {
-            // Priority order picks the budget: `compareMemoryPriority` — permanent →
-            // utilityTier → seenCount → content length → id (`memory-budget.ts:51`).
-            // The render order is MC's category order, so the injected block reads like
-            // the OpenCode/Pi block.
-            //
-            // This comment used to say "S(t) score desc first when the decay scoring is
-            // on". That was wrong, and it misled the cue lane: `scoreOf` below is
-            // consulted ONLY for the archive threshold, never for ordering. Measured
-            // 2026-12-01 — a cue queue built on the score converged to 11 of 40 recalled
-            // rows, while one built on this comparator reaches the rows recall renders.
+            // Selection order is `compareMemoryPriority`: permanent →
+            // importance desc (NULL last) → max(lastSeenAt, verifiedAt) → id.
+            // `scoreOf` above is consulted ONLY for the archive threshold,
+            // never for ordering.
             const usable = scoringActive
               ? candidates.filter(row => !retiredIds.has(row.id))
               : candidates
-            // Upstream `trimMemoriesToBudget` semantics: priority order decides
-            // the set, and the walk STOPS at the first row that does not fit, so
-            // the result is a priority prefix. `continue` (the previous behaviour)
-            // packed more rows by skipping the big one, which made the visible set
-            // depend on byte-level fit — one edit reshuffled what the model saw.
             // Upstream `trimWorkspaceMemoriesToBudgetV2`: permanent first, then a
-            // per-source floor, then everything else by priority. With domain
-            // peers in play a single-pool pick let one source fill the budget and
-            // the other disappear from the prompt with nothing erroring.
+            // per-source floor, then everything else by priority (`continue`).
+            // Budget accounting includes the wrapper, newline, and (for grouped
+            // `<project-memory>`) first-seen `<CATEGORY>` open/close tag cost.
+            const seenCategories = new Set<string>()
             return trimToBudgetBySource(
               usable,
               budgetTokens,
               row => row.projectPath,
-              row => estimateTokens(renderMemoryLine(row)),
+              (row) => {
+                if (!grouped) return estimateTokens(`${renderMemoryLine(row)}\n`)
+                const category = row.category || 'MEMORY'
+                const lineCost = estimateTokens(`${renderGroupedMemoryLine(row)}\n`)
+                const tagCost = seenCategories.has(category)
+                  ? 0
+                  : estimateTokens(`<${category}>\n</${category}>\n`)
+                return lineCost + tagCost
+              },
               request.limit,
+              {
+                initialUsed: estimateTokens(grouped
+                  ? '<project-memory>\n</project-memory>'
+                  : '<new-memories>\n</new-memories>'),
+                ...grouped
+                  ? { onAdmit: (row: MemoryRow) => { seenCategories.add(row.category || 'MEMORY') } }
+                  : {},
+              },
             )
           }
-          const poolSelected = pick(pool, request.budgetTokens)
+          const poolSelected = pick(pool, request.budgetTokens, true)
           const selectedPoolIds = new Set(poolSelected.map(row => row.id))
           const usablePool = scoringActive
             ? pool.filter(row => !retiredIds.has(row.id))
@@ -1378,7 +1406,7 @@ export function openMemoryBridge(options: MemoryBridgeOptions): MemoryBridge {
               || (right.importance ?? -Infinity) - (left.importance ?? -Infinity)
               || left.id - right.id)
           // MC budgets the additions at 25% of the memory injection budget.
-          const deltaSelected = pick(additions, Math.max(1, Math.floor(request.budgetTokens * 0.25)))
+          const deltaSelected = pick(additions, Math.max(1, Math.floor(request.budgetTokens * 0.25)), false)
           if (poolSelected.length === 0 && deltaSelected.length === 0) return undefined
           // Upstream `memoryRenderOrder` (:1286): category priority, then the
           // category name for unknown ones, then id. `updatedAt` is deliberately
@@ -1407,7 +1435,7 @@ export function openMemoryBridge(options: MemoryBridgeOptions): MemoryBridge {
           // never a wall-clock stamp. Hashing the rendered bytes is the same
           // invariant expressed in one field: the digest changes exactly when m[0]
           // would have changed.
-          const digest = memoryPoolDigest(orderedPool.map(renderMemoryLine))
+          const digest = memoryPoolDigest(orderedPool.map(renderGroupedMemoryLine))
           // B1: visibility-qualified max (own eligible + peers eligible AND shared).
           const currentMaxMemoryId = maxVisibleId(identities, peerIdentities, [...shared], request.now)
           return {
@@ -1417,6 +1445,7 @@ export function openMemoryBridge(options: MemoryBridgeOptions): MemoryBridge {
             digest,
             newRows: orderedAdditions,
             newLines: orderedAdditions.map(renderMemoryLine),
+            newGroups: groupMemoryLines(orderedAdditions),
             currentMaxMemoryId,
             eligibleIds: rows.map(row => row.id),
             eligibleRows: rows,
