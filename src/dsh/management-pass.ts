@@ -1536,6 +1536,21 @@ export function runManagementPass(input: ManagementPassInput): ManagementPassRes
           const inFailureBackoff = prior.failureAt > 0
             && prior.failureAt <= settled
             && settled - prior.failureAt < DRAIN_FAILURE_BACKOFF_MS
+          if (inFailureBackoff) {
+            input.journal?.info(
+              'drain',
+              `historian held: failure backoff (${String(
+                Math.max(0, Math.ceil((DRAIN_FAILURE_BACKOFF_MS - (settled - prior.failureAt)) / 1000)),
+              )}s remaining)`,
+              {
+                requestedTokens: tokens,
+                failureAt: prior.failureAt,
+                pressure: input.pressure,
+              },
+              input.sessionId,
+            )
+            return false
+          }
           const effectiveLatchActive = prior.latchActiveSince > 0 || (input.pressure ?? 0) >= forceBand
           const protectedTailTokens = deriveProtectedTailTokenTarget({
             contextLimit: input.contextWindow ?? input.policy.assumedContextWindow,
@@ -1608,12 +1623,35 @@ export function runManagementPass(input: ManagementPassInput): ManagementPassRes
         ? run.catch(() => {})
         : loggedHistorianRuns.add(run) && run.catch((error: unknown) => {
           const why = errText(error)
+          const failedAt = input.historian?.now === undefined ? Date.now() : input.historian.now()
           try {
             const currentDrain = input.stores.getDrainState(input.sessionId)
+            // Upstream keeps the reservation on a genuine failure as a
+            // retry throttle, which holds a 54% session until the 10-minute
+            // window rolls over (observed 2026-12-26: chunk 4/4 returned
+            // reasoning-only content, then reclaim was blocked for 10 min).
+            // Release this run's reservation and rely on the shorter
+            // DRAIN_FAILURE_BACKOFF_MS throttle in `reserveRun` instead.
+            const refunded = drainReserved > 0
+              ? Math.min(currentDrain.spentTokens, drainReserved)
+              : 0
             input.stores.putDrainState(input.sessionId, {
               ...currentDrain,
-              failureAt: Date.now(),
+              spentTokens: currentDrain.spentTokens - refunded,
+              failureAt: failedAt,
             })
+            if (refunded > 0) {
+              input.journal?.info(
+                'drain',
+                `historian failure released ${String(refunded)} reserved tok; retry after failure backoff`,
+                {
+                  refunded,
+                  spentTokens: currentDrain.spentTokens - refunded,
+                  failureAt: failedAt,
+                },
+                input.sessionId,
+              )
+            }
           } catch {
             /* failure backoff recording is advisory */
           }

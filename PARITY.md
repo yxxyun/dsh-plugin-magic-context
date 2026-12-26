@@ -106,6 +106,13 @@ is why this table is enumerated against source rather than summarised.
   NEWER than the failed span's end exists; manual/forced spans bypass. Watermark
   is a store-meta kv entry (`historian_no_progress:<sessionId>`, own store — no
   schema change), released by a stored compartment (`src/dsh/historian.ts`).
+- **Failed historian reservation release (DSH divergence, 2026-12-26).** Upstream
+  keeps the pre-run drain reservation after a genuine historian failure as a
+  retry throttle; in production a chunk 4/4 response with reasoning but zero
+  output text left a 54% session blocked by the 10-minute window. DSH now
+  releases the failed run's reservation and holds retries only for
+  `DRAIN_FAILURE_BACKOFF_MS` (60 s); the journal records
+  `historian failure released …` and `historian held: failure backoff …`.
 - **User-observation production toggle (upstream d02292d0d).** Observations are
   requested only when a profile-collect sink is armed; otherwise the per-call
   USER instruction carries `<user_observation_extraction>disabled</...>` and

@@ -215,4 +215,74 @@ describe('historian chunk floor', () => {
       stores.close()
     }
   })
+
+  it('releases a failed historian reservation and retries after the 60s failure backoff', async () => {
+    const stores = openStore()
+    const entries: Recorded[] = []
+    let now = T0 + 60_000
+    seedBaseline(stores)
+    const session = surfaceSession(12, 5_000)
+    try {
+      const pass = () => runManagementPass({
+        session,
+        sessionId: SESSION,
+        stores,
+        policy: {
+          ...DEFAULT_POLICY,
+          historianProtectedNodes: 0,
+          historianMinNodes: 1,
+          historianMinBudgetTokens: 1,
+          executeThreshold: 30,
+          forbidden: undefined,
+        } as typeof DEFAULT_POLICY,
+        logger: { info: () => {}, warn: () => {} },
+        pass: { kind: 'execute', reason: 'execute-threshold' },
+        pressure: 54,
+        now: () => now,
+        lastResponseAt: T0 + 30_000,
+        contextWindow: 1_000_000,
+        historian: {
+          llm: {
+            stream: () => {
+              throw new Error('invalid-output: no JSON object found in the response')
+            },
+          },
+          now: () => now,
+        } as unknown as Parameters<typeof runManagementPass>[0]['historian'],
+        journal: recordingJournal(entries),
+      })
+
+      pass()
+      await new Promise(resolve => setTimeout(resolve, 25))
+      expect(stores.getDrainState(SESSION).spentTokens).toBe(0)
+      expect(stores.getDrainState(SESSION).failureAt).toBe(now)
+      expect(entries.some(entry => entry.kind === 'drain' && entry.summary.includes('released'))).toBe(true)
+
+      // New history allows an automatic retry; the short failure backoff holds
+      // it instead of leaving the 10-minute window charged.
+      ;(session as unknown as { append: (...args: unknown[]) => unknown }).append('user/message', {
+        message: { role: 'user', content: [{ type: 'text', text: 'new history after the failed digest '.repeat(8) }] },
+      })
+      const beforeHold = entries.length
+      pass()
+      await new Promise(resolve => setTimeout(resolve, 25))
+      const held = entries.slice(beforeHold)
+      expect(held.some(entry => entry.kind === 'drain' && entry.summary.includes('failure backoff'))).toBe(true)
+      expect(stores.getDrainState(SESSION).spentTokens).toBe(0)
+
+      now += 61_000
+      ;(session as unknown as { append: (...args: unknown[]) => unknown }).append('user/message', {
+        message: { role: 'user', content: [{ type: 'text', text: 'more history after the backoff '.repeat(8) }] },
+      })
+      const beforeRetry = entries.length
+      pass()
+      await new Promise(resolve => setTimeout(resolve, 25))
+      const retried = entries.slice(beforeRetry)
+      expect(retried.some(entry => entry.kind === 'drain' && entry.summary.includes('drain reserved'))).toBe(true)
+      // The retry also fails and releases its reservation again.
+      expect(stores.getDrainState(SESSION).spentTokens).toBe(0)
+    } finally {
+      stores.close()
+    }
+  })
 })
