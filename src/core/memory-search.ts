@@ -87,6 +87,26 @@ export interface MemorySearchHit {
   readonly preview: string
 }
 
+const memoryHintContent = new WeakMap<MemorySearchHit, string>();
+
+/**
+ * Keep full memory text in a side map for hint relevance scoring so tool
+ * output still serializes only the 220-char `preview` (upstream
+ * `auto-search-diagnostics.ts:withMemoryHintContent`).
+ */
+export function withMemoryHintContent<T extends MemorySearchHit>(
+  hit: T,
+  fullContent: string,
+): T {
+  memoryHintContent.set(hit, fullContent);
+  return hit;
+}
+
+/** Read the full content attached to a memory hit, falling back to `preview`. */
+export function memoryHintContentOf(hit: MemorySearchHit): string {
+  return memoryHintContent.get(hit) ?? hit.preview;
+}
+
 export type MemorySearchOutcome =
   | {
     readonly ok: true
@@ -306,13 +326,13 @@ export function openMemorySearch(options: {
           + ' AND status IN (\'active\',\'permanent\')'
           + ' AND (expires_at IS NULL OR expires_at > ?) ORDER BY id ASC',
         ).all(...idShape, ...params, request.now) as unknown as MemorySearchRow[];
-        const hits: MemorySearchHit[] = rows.map((row) => ({
+        const hits: MemorySearchHit[] = rows.map((row) => withMemoryHintContent({
           id: row.id,
           category: row.category ?? '',
           score: 1,
           matchType: 'fts',
           preview: previewText(row.content),
-        }));
+        }, row.content));
         return {
           ok: true,
           hits,
@@ -486,13 +506,13 @@ export function openMemorySearch(options: {
         matchType = 'fts';
       }
       if (score <= 0) continue;
-      hits.push({
+      hits.push(withMemoryHintContent({
         id,
         category: meta.category ?? '',
         score,
         matchType,
         preview: previewText(meta.content),
-      });
+      }, meta.content));
     }
     hits.sort((left, right) => {
       if (right.score !== left.score) return right.score - left.score;

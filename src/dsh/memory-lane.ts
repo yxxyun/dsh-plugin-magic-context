@@ -31,10 +31,18 @@ import { syncMachineDomain } from '../core/machine-domain.ts'
 import { openProfileWriter, type ProfileWriter } from '../core/profile-write.ts'
 import { coldStartModelId, planBackfill } from '../core/vector-lane.ts'
 import { runVectorBackfill, type VectorBackfillOutcome } from '../core/vector-backfill.ts'
-import { openMemorySearch, type MemorySearch, type MemorySearchHit } from '../core/memory-search.ts'
-import { cosineSimilarity, defaultEmbeddingCacheDir, openLocalEmbedder } from '../core/embedding-local.ts'
+import { openMemorySearch, type MemorySearch } from '../core/memory-search.ts'
+import { searchMessageHistory, type SessionQueryLike } from '../core/message-search.ts'
+import {
+  cosineSimilarity,
+  defaultEmbeddingCacheDir,
+  hasCachedEmbeddingAssets,
+  openLocalEmbedder,
+} from '../core/embedding-local.ts'
 import { defineCtxMemoryTool, type LocalDefineTool } from './tool-bridge.ts'
 import type { MagicContextDshConfig, MagicContextDshConfigDefineTool } from './config.ts'
+import { enumerateSurfaceNodes, type Session } from './seams.ts'
+import type { SearchHintCandidate } from './search-hint.ts'
 import { liveBoolean, liveValue } from './volatile.ts'
 import { DEFAULT_MEMORY_SCORING, type MemoryRecallScoring, type MemoryScoringConfig } from '../core/memory-scoring.ts'
 
@@ -78,10 +86,11 @@ export interface MemoryLane {
   corpusBootstrap: string | undefined
   memorySearchForTool: MemoryToolSearch | undefined
   /**
-   * The auto-search hint lane's FTS-only search, keyed by session rather than by
-   * tool exec. `undefined` when the memory lane is off.
+   * The auto-search hint lane's unified search (memory + git_commit + message,
+   * hybrid when vectors are ready, `countRetrievals: false`). `undefined` when
+   * the memory lane is off.
    */
-  searchForSession: ((session: unknown, query: string, limit: number) => Promise<readonly MemorySearchHit[]>) | undefined
+  searchForSession: ((session: unknown, query: string, limit: number) => Promise<readonly SearchHintCandidate[]>) | undefined
   /**
    * The S(t) scoring input for one resolved identity (live config + sidecar
    * stats), or an all-disabled/empty one when the lane is off. The stats are
@@ -337,10 +346,11 @@ export function openMemoryLane(
   // MAX_IN_MEMORY_EMBEDDINGS cap, and persistence is untouched (the lane fills
   // in-memory scores only — the store's rows are never written).
   const embedBackfill = liveBoolean(config.memory?.embedBackfill, true)
+  const embedCacheDir = defaultEmbeddingCacheDir(stores.dbPath)
   const embedder = memorySearch === undefined
     ? undefined
     : openLocalEmbedder({
-      cacheDir: defaultEmbeddingCacheDir(stores.dbPath),
+      cacheDir: embedCacheDir,
       logger: { info: (message) => ctx.logger.info(message), warn: (message) => ctx.logger.warn(message) },
     })
 
@@ -539,61 +549,166 @@ export function openMemoryLane(
     return `read-write${memorySettings?.autoPromote === false ? ' (promotion off)' : ' auto-promote'}`
   }
 
+  /** Upstream `AUTO_SEARCH_VECTOR_TIMEOUT_MS`: late vectors yield to stored
+   *  keyword results instead of consuming the whole 1s hint deadline. */
+  const HINT_EMBED_BUDGET_MS = 200
+
+  const embedQueryBounded = async (
+    query: string,
+    includeCommits: boolean,
+  ): Promise<{ vector: Float32Array; memoryModelId: string | null; commitModelId: string | null } | null> => {
+    // Never trigger a cold 90MB model download from the turn-latency-sensitive
+    // hint path; explicit `ctx_search` and background `vectorBackfill` populate
+    // the local cache, after which hints use it immediately (~10ms warm).
+    if (embedder === undefined || !hasCachedEmbeddingAssets(embedCacheDir)) return null
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      return await Promise.race([
+        (async () => {
+          const { modelId } = await resolveSharedSpace()
+          if (modelId === null && !includeCommits) return null
+          const [vector] = await embedder.embed([query])
+          if (vector === undefined) return null
+          return {
+            vector,
+            memoryModelId: modelId,
+            commitModelId: includeCommits ? embedder.modelId : null,
+          }
+        })().catch(() => null),
+        new Promise<null>(resolve => {
+          timer = setTimeout(() => { resolve(null) }, HINT_EMBED_BUDGET_MS)
+        }),
+      ])
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }
+
   /**
-   * The auto-search hint lane's search (upstream `auto-search-runner`). Same space
-   * and shared-space gate as the tool's `search`, but the identity comes from the
-   * session — preStep has no tool exec — and the query runs FTS-only: the hint is
-   * a nudge, and waiting for the local embedding model to load would delay the
-   * turn it is meant to inform.
-   * @param session - the session whose cwd/config resolves the identity.
-   * @param query - the user's own words.
-   * @param limit - how many hits to consider.
-   * @returns ranked hits, or an empty list when the lane is unavailable.
+   * The auto-search hint lane's search (upstream `auto-search-runner.ts` +
+   * `search.ts`): searches `memory` + `git_commit` + `message` (leaving primers
+   * out, matching upstream), embeds the query once against stored vectors when
+   * available within budget (no in-memory candidate backfill on the turn path),
+   * excludes already-visible memories and live surface messages, and NEVER
+   * bumps retrieval/hit stats (`countRetrievals: false`).
    */
   const searchForSession: MemoryLane['searchForSession'] = memorySearch === undefined || memoryRecall === undefined
     ? undefined
     : async (session, query, limit) => {
-      const spec = config.memory?.project ?? (session as { header?: { cwd?: string } }).header?.cwd
+      const sessionView = session as { id?: string; header?: { cwd?: string } }
+      const cwd = sessionView.header?.cwd
+      const spec = config.memory?.project ?? cwd
       if (spec === undefined) return []
       const identity = resolveIdentitySpec(spec)
       if (identity === undefined) return []
       const space = memoryRecall.searchSpace(identity)
       if (space === undefined) return []
-      // FTS-only: no embedding request, so no model load on the turn path. The
-      // stored-vector lane stays available to ctx_search, where the agent asked.
-      // Exclude memories already injected in `<project-memory>` for this session
-      // (matching upstream `auto-search-runner.ts:79-81`) so hints never suggest
-      // facts the model already sees.
-      const sessionId = (session as { id?: string }).id
+      const sessionId = sessionView.id
       const visible = sessionId === undefined ? undefined : visibleMemoryIdsBySession.get(sessionId)
-      const outcome = await memorySearch.search({
+      const commitsActive = memoryWriter !== undefined
+        && liveBoolean(config.memory?.indexCommits, true)
+        && cwd !== undefined
+      const now = Date.now()
+
+      // Start the single query embedding and the host message-history search
+      // together (matching upstream `search.ts`: never embed twice, and let
+      // message FTS run while embedding is in flight).
+      const embedPromise = embedQueryBounded(query, commitsActive)
+      const messagePromise: Promise<SearchHintCandidate[]> = (async () => {
+        if (sessionId === undefined) return []
+        let sessionQuery: SessionQueryLike | undefined
+        try {
+          sessionQuery = (ctx as unknown as { get?: (name: string) => unknown }).get?.('sessionQuery') as SessionQueryLike | undefined
+        } catch {
+          sessionQuery = undefined
+        }
+        if (sessionQuery === undefined) return []
+        const live = new Set<number>()
+        try {
+          for (const node of enumerateSurfaceNodes(session as Session)) {
+            if (node.isPlaceholder) continue
+            live.add(node.seq as unknown as number)
+          }
+        } catch {
+          /* no surface view: proceed without live-seq exclusion */
+        }
+        const outcome = await searchMessageHistory(sessionQuery, {
+          sessionId,
+          query,
+          limit,
+          // Upstream's auto-search message lane is the message index
+          // (user/assistant turns); tool/system events are not recall candidates.
+          eventTypes: ['user/message', 'assistant/message'],
+          ...live.size === 0 ? {} : { liveSeqs: live },
+        })
+        if (!outcome.ok || outcome.hits.length === 0) return []
+        return outcome.hits.map((hit, index): SearchHintCandidate => ({
+          source: 'message',
+          seq: hit.seq,
+          type: hit.type,
+          time: hit.time,
+          content: hit.snippet,
+          // Upstream `linearDecayScore(rank, filtered.length)`.
+          score: Math.max(0, 1 - index / outcome.hits.length),
+        }))
+      })().catch(() => [])
+
+      const [embedded, messageHits] = await Promise.all([embedPromise, messagePromise])
+      const queryEmbedding = embedded?.vector ?? null
+      const memoryModelId = embedded?.memoryModelId ?? null
+      const commitModelId = embedded?.commitModelId ?? null
+
+      // Memory lane: preserve the returned MemorySearchHit objects directly
+      // (without cloning) so their WeakMap full-content entries stay attached
+      // for `autoSearchRelevance`; rendering still uses the preview.
+      const memoryOutcome = await memorySearch.search({
         query,
         limit,
-        now: Date.now(),
+        now,
         space: {
           ownIdentities: space.ownIdentities,
           foreignIdentities: space.foreignIdentities,
           shareCategories: space.shareCategories ?? [...DEFAULT_SHARE_CATEGORIES],
         },
-        queryEmbedding: null,
-        queryModelId: null,
+        queryEmbedding,
+        queryModelId: memoryModelId,
         ...visible === undefined || visible.size === 0 ? {} : { visibleMemoryIds: visible },
       })
-      if (!outcome.ok) return []
-      // S(t) sidecar: this lane searches on every real user turn (711
-      // `search-hint` rows in the 2026-11-09..10 store), and what it surfaces
-      // IS a retrieval for this project's work. `memory_stats.hits` sat at 0 for
-      // two days — 85 rows, 1,645 injections, 0 hits — because only the explicit
-      // `ctx_search` tool path recorded them, so the decay half of the score
-      // read "never retrieved" for every memory. Fail-open: advisory stats must
-      // never fail a search.
-      try {
-        const now = Date.now()
-        for (const hit of outcome.hits) stores.recordMemoryEvent(identity, hit.id, 'hit', now)
-      } catch {
-        /* scoring stats are advisory */
+      const memoryHits: readonly SearchHintCandidate[] = memoryOutcome.ok ? memoryOutcome.hits : []
+
+      // Git commit lane: reuse the same query vector, fail-open if index table
+      // is absent or corpus unavailable.
+      let commitHits: SearchHintCandidate[] = []
+      if (commitsActive && cwd !== undefined) {
+        try {
+          const db = commitDb()
+          if (db !== undefined) {
+            commitHits = searchGitCommits(db, cwd, query, {
+              limit,
+              queryEmbedding,
+              queryModelId: commitModelId,
+            }).map((hit): SearchHintCandidate => ({
+              source: 'git_commit',
+              sha: hit.sha,
+              shortSha: hit.shortSha,
+              message: hit.message,
+              committedAtMs: hit.committedAtMs,
+              score: hit.score,
+              matchType: hit.matchType,
+            }))
+          }
+        } catch {
+          commitHits = []
+        }
       }
-      return outcome.hits
+
+      // Upstream `auto-search-runner.ts` passes `countRetrievals: false`:
+      // automatic surfacing must NOT inflate `memory_stats.hits` because the
+      // model may ignore the hint (and low-relevance candidates are filtered
+      // downstream anyway).
+      return [...memoryHits, ...commitHits, ...messageHits]
+        .sort((left, right) => right.score - left.score)
+        .slice(0, limit)
     }
   /**
    * The volatile `memory.scoring` overrides, unwrapped at every read (nested

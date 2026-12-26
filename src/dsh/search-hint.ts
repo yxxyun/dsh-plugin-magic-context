@@ -1,57 +1,92 @@
 /**
- * Auto-search hint — proactive recall (upstream `auto-search-hint.ts` +
+ * Auto-search hint — proactive recall aligned with upstream opencode Magic
+ * Context (`auto-search-diagnostics.ts` + `auto-search-hint.ts` +
  * `auto-search-runner.ts`).
  *
- * When a new user turn arrives, optionally search this project's memories with the
- * user's OWN words and append a short "you may recall something related" entry to
- * the session stream. The hint deliberately fragments and compresses: the goal is
- * to nudge the agent into running its memory search for full context, not to hand
- * it the answer. Guardrails are upstream's: ≤3 fragments, ~80 chars each, ≤800
- * chars total.
+ * When a new user turn arrives, strip plugin/host markup from the prompt,
+ * search memories + git commits + past messages (hybrid FTS + stored vectors
+ * when available, never counting retrievals), score every candidate with
+ * upstream's unboosted `autoSearchRelevance` (against full memory content, not
+ * the 220-char preview), gate on `scoreThreshold` (default 0.6), sort survivors
+ * by relevance, compress fragments with caveman-ultra, and attach up to 3
+ * fragments (~80 chars each, ≤800 chars total). Memory fragments render the
+ * 220-char preview, matching upstream's `result.content`.
  *
- * Two deliberate differences from upstream:
+ * One deliberate difference from upstream:
  *
- * - **Carrier.** Upstream appends the hint to the user message itself; the
+ * - **Carrier.** Upstream appends the hint to the user message itself; this
  *   adapter never edits the user's text (one durable surface, and the title
  *   derives from the first `source: 'user'` message). The hint instead travels
- *   as its own user-role message INSIDE the admitted batch: `planSearchHint`
- *   returns the built message and the pre-step listener appends it to
- *   `decision.messages`, which the host persists verbatim after its own
- *   system-prompt commits (host agent-loop `step()`: system commits first, then
- *   `for (const message of decision.messages) session.append('user/message',
- *   message)`). That ordering is the fix for the 2026-10-09 corruption
- *   incident: the previous carrier appended directly from inside the
- *   `agent/pre-step` waterfall, which on a fresh session's first step ran
- *   BEFORE the host wrote `step/start` and the first `system/message`, making
- *   the hint surface node 0 — the loader's `foldSurface` then rejected the log
- *   on every replay ("requires a protected first surface head"; 10/10 corrupt
- *   logs had the hint as the early node). Inside the batch, the host's own
- *   commits always precede the hint, the hint still rides the request it was
- *   computed for (the request is built from the surface after the batch lands),
- *   and the transcript renders the same collapsed `source.kind` row as before.
- * - **FTS-only search.** `lane.searchForSession` skips the embedding request, so a
- *   cold local model cannot delay the turn the hint is meant to inform. The
- *   stored-vector lane is reached through `ctx_search` (`sources: ["memory"]`),
- *   which is the only text-retrieval entry now that `ctx_memory` carries upstream's
- *   action set (`get`/`write`/`update`/`archive`/`merge`).
+ *   as its own user-role message INSIDE the admitted batch (`decision.messages`),
+ *   which the host persists verbatim after its own system-prompt commits
+ *   (2026-10-09 protected-head fix).
  *
  * Fail-open everywhere: a hint is an optimisation, and no turn may fail over it.
  */
 import { randomUUID } from 'node:crypto'
-import type { MemorySearchHit } from '../core/memory-search.ts'
+import { cavemanCompress, type CavemanWordRules } from '../core/caveman.ts'
+import { memoryHintContentOf, type MemorySearchHit } from '../core/memory-search.ts'
+import {
+  cleanSearchText,
+  hintKeywordRelevance,
+  matchedSearchSnippet,
+  removeNestedBlocks,
+} from '../core/search-text.ts'
 import type { Journal } from '../core/journal.ts'
 import { magicContextSource, type UserMessage } from './seams.ts'
 
-/** Upstream's limits (auto-search-hint.ts). */
+/** Upstream's limits (auto-search-hint.ts / auto-search-runner.ts). */
 export const HINT_MAX_FRAGMENTS = 3
 export const HINT_FRAGMENT_CHARS = 80
 export const HINT_MAX_CHARS = 800
-/** Upstream's deadline is 3s; local FTS is milliseconds, so this is a backstop. */
-export const HINT_TIMEOUT_MS = 2_000
+/** Upstream's deadline (`AUTO_SEARCH_TIMEOUT_MS` in `auto-search-deadline.ts`). */
+export const HINT_TIMEOUT_MS = 1_000
+/** Upstream's default relevance threshold (`memory.auto_search.score_threshold`). */
+export const HINT_SCORE_THRESHOLD = 0.6
+/** Upstream's default minimum prompt length (`memory.auto_search.min_prompt_chars`). */
+export const HINT_MIN_PROMPT_CHARS = 20
+/** Upstream's candidate pool size (`auto-search-runner.ts` `limit: 10`). */
+export const HINT_SEARCH_LIMIT = 10
+
+const MS_PER_DAY = 24 * 60 * 60 * 1000
+
+export interface GitCommitHintCandidate {
+  readonly source: 'git_commit'
+  readonly sha: string
+  readonly shortSha: string
+  readonly message: string
+  readonly committedAtMs: number
+  readonly score: number
+  readonly matchType: 'hybrid' | 'fts' | 'semantic'
+  readonly relevanceScore?: number
+}
+
+export interface MessageHintCandidate {
+  readonly source: 'message'
+  readonly seq: number
+  readonly type: string
+  readonly time: number
+  readonly content: string
+  readonly score: number
+  readonly relevanceScore?: number
+}
+
+export type MemoryHintCandidate = MemorySearchHit & {
+  readonly source?: 'memory'
+  readonly relevanceScore?: number
+}
+
+export type SearchHintCandidate =
+  | MemoryHintCandidate
+  | GitCommitHintCandidate
+  | MessageHintCandidate
 
 export interface SearchHintOptions {
+  readonly query?: string
   readonly maxFragments?: number
   readonly fragmentChars?: number
+  readonly wordRules?: CavemanWordRules
+  readonly now?: number
 }
 
 function truncate(text: string, limit: number): string {
@@ -59,35 +94,145 @@ function truncate(text: string, limit: number): string {
   return normalized.length <= limit ? normalized : `${normalized.slice(0, Math.max(0, limit - 1)).trimEnd()}…`
 }
 
+function formatAge(committedAtMs: number, nowMs: number): string {
+  const delta = nowMs - committedAtMs
+  if (delta < 0) return 'future'
+  const days = Math.floor(delta / MS_PER_DAY)
+  if (days <= 0) return 'today'
+  if (days === 1) return '1d ago'
+  if (days < 30) return `${String(days)}d ago`
+  const months = Math.floor(days / 30)
+  if (months === 1) return '1mo ago'
+  if (months < 12) return `${String(months)}mo ago`
+  const years = Math.floor(days / 365)
+  return years === 1 ? '1y ago' : `${String(years)}y ago`
+}
+
+/**
+ * Strip plugin-owned injections and XML/HTML markup from a user prompt before
+ * length gating and searching (upstream `auto-search-runner.ts:extractUserPromptText`).
+ */
+export function extractUserPromptText(rawText: string): string {
+  return removeNestedBlocks(rawText, ['system-reminder'])
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<\/?[a-zA-Z][^<>]*>/g, '')
+    .replace(/§\d+§\s*/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+function hasStackedAugmentation(rawText: string): boolean {
+  return rawText.includes('<ctx-search-hint>') || rawText.includes('<ctx-search-auto>')
+}
+
+function candidateContent(candidate: SearchHintCandidate): string {
+  if (candidate.source === 'git_commit') return candidate.message
+  if (candidate.source === 'message') return candidate.content
+  return memoryHintContentOf(candidate)
+}
+
+/**
+ * Unboosted relevance used by the automatic-hint threshold (upstream
+ * `auto-search-diagnostics.ts:autoSearchRelevance`).
+ *
+ * Non-semantic matches (FTS / hybrid / messages) are scored by absolute
+ * keyword/CJK-bigram coverage against the FULL content rather than trusting
+ * retrieval rank (`1/(rank+1)`). Pure semantic matches keep their cosine score
+ * (already scaled by `SINGLE_SOURCE_PENALTY = 0.8`).
+ */
+export function autoSearchRelevance(query: string, candidate: SearchHintCandidate): number {
+  const content = candidateContent(candidate)
+  if (cleanSearchText(content).length === 0) return 0
+  if (candidate.source === 'message' || candidate.matchType !== 'semantic') {
+    return hintKeywordRelevance(query, content)
+  }
+  return candidate.score
+}
+
+/**
+ * Filter candidates at or above `threshold` and stably sort survivors by
+ * relevance descending (upstream `auto-search-hint.ts:selectAutoSearchResults`).
+ *
+ * Preserves the original candidate object references (important for the
+ * `WeakMap` full-content side table on `MemorySearchHit`).
+ */
+export function selectAutoSearchResults<T extends SearchHintCandidate>(
+  results: readonly T[],
+  threshold: number,
+  query?: string,
+): T[] {
+  const relevanceOf = new Map<T, number>()
+  const scoreFor = (result: T): number => {
+    const cached = relevanceOf.get(result)
+    if (cached !== undefined) return cached
+    const computed = result.relevanceScore
+      ?? (query !== undefined ? autoSearchRelevance(query, result) : result.score)
+    relevanceOf.set(result, computed)
+    return computed
+  }
+  return results
+    .filter(result => scoreFor(result) >= threshold)
+    .sort((left, right) => scoreFor(right) - scoreFor(left))
+}
+
+function renderFragment(
+  result: SearchHintCandidate,
+  charCap: number,
+  wordRules: CavemanWordRules,
+  query: string,
+  nowMs: number,
+): string {
+  if (result.source === 'git_commit') {
+    const firstLine = result.message.split(/\r?\n/)[0] ?? result.message
+    const subject = cleanSearchText(firstLine)
+    if (subject.length === 0) return ''
+    const body = truncate(subject, Math.max(10, charCap - 20))
+    return `commit ${result.shortSha} ${formatAge(result.committedAtMs, nowMs)}: ${body}`
+  }
+  if (result.source === 'message') {
+    const passage = query.length > 0
+      ? matchedSearchSnippet(result.content, query, charCap)
+      : cleanSearchText(result.content)
+    const compressed = cavemanCompress(passage, 'ultra', wordRules)
+    return truncate(compressed, charCap)
+  }
+  // Upstream renders `result.content` (the 220-char preview); full content is
+  // only for scoring, so long memories keep their preview-derived fragment.
+  const compressed = cavemanCompress(cleanSearchText(result.preview), 'ultra', wordRules)
+  return truncate(compressed, charCap)
+}
+
 /**
  * Render the hint entry, or null when there is nothing worth saying.
- * @param hits - ranked memory hits from the FTS lane.
- * @param options - fragment count and per-fragment character cap.
+ * Does NOT enforce score thresholds or prompt-length gates — callers apply
+ * `selectAutoSearchResults` first (matching upstream `buildAutoSearchHint`).
+ * @param hits - threshold-filtered search candidates.
+ * @param options - fragment count, per-fragment char cap, query and word rules.
  * @returns the `<ctx-search-hint>` block, bounded by {@link HINT_MAX_CHARS}.
  */
 export function buildSearchHint(
-  hits: readonly MemorySearchHit[],
+  hits: readonly SearchHintCandidate[],
   options: SearchHintOptions = {},
 ): string | null {
   const maxFragments = Math.max(1, options.maxFragments ?? HINT_MAX_FRAGMENTS)
   const fragmentChars = Math.max(20, options.fragmentChars ?? HINT_FRAGMENT_CHARS)
-  const lines = hits
-    .slice(0, maxFragments)
-    .map(hit => truncate(`[${hit.category}] ${hit.preview}`, fragmentChars))
-    .filter(fragment => fragment.length > 0)
+  const wordRules = options.wordRules ?? 'english'
+  const query = options.query ?? ''
+  const nowMs = options.now ?? Date.now()
+  const lines: string[] = []
+  for (const hit of hits.slice(0, maxFragments)) {
+    const fragment = renderFragment(hit, fragmentChars, wordRules, query, nowMs)
+    if (fragment.length === 0) continue
+    lines.push(`- ${fragment}`)
+  }
   if (lines.length === 0) return null
   const header = lines.length === 1
     ? 'Your memory may contain 1 related fragment:'
     : `Your memory may contain ${String(lines.length)} related fragments:`
-  // Upstream's footer names `ctx_search` (auto-search-hint.ts). The local port
-  // had rewritten it to `ctx_memory with action "search"` — but ctx_search is
-  // registered as its own tool here too, so the footer pointed at an action
-  // that tool does not have. Measured cost of that mismatch: of 1,464 steps
-  // that followed a fired hint, 8 (0.55%) reached a search tool, against a
-  // 0.14% baseline — a hint that costs more to decode than to act on.
   const footer = 'If the fragments above seem relevant to the current request, you may run ctx_search '
     + 'to retrieve full context. Otherwise ignore.'
-  const body = [header, ...lines.map(line => `- ${line}`), footer].join('\n')
+  const body = [header, ...lines, footer].join('\n')
   const wrapped = `<ctx-search-hint>\n${body}\n</ctx-search-hint>`
   if (wrapped.length <= HINT_MAX_CHARS) return wrapped
   const overflow = wrapped.length - HINT_MAX_CHARS
@@ -126,18 +271,20 @@ export class SearchHintTracker {
 
 export interface SearchHintDeps {
   /** `lane.searchForSession`; undefined turns the lane off. */
-  readonly search: ((session: unknown, query: string, limit: number) => Promise<readonly MemorySearchHit[]>) | undefined
+  readonly search: ((session: unknown, query: string, limit: number) => Promise<readonly SearchHintCandidate[]>) | undefined
   readonly journal?: Journal
   readonly tracker?: SearchHintTracker
   readonly minChars?: number
+  readonly scoreThreshold?: number
   readonly limit?: number
   readonly timeoutMs?: number
+  readonly wordRules?: CavemanWordRules
   readonly now?: () => number
 }
 
 export type SearchHintOutcome =
   | { readonly action: 'hinted'; readonly hits: number; readonly text: string; readonly message: UserMessage }
-  | { readonly action: 'quiet'; readonly reason: 'too-short' | 'not-a-prompt' | 'already-hinted' | 'no-hits' | 'lane-off' }
+  | { readonly action: 'quiet'; readonly reason: 'too-short' | 'not-a-prompt' | 'already-hinted' | 'no-hits' | 'below-threshold' | 'lane-off' }
   | { readonly action: 'failed'; readonly reason: 'timeout' | 'search-failed' }
 
 /** Bound a promise so a slow search can never hold the turn. */
@@ -156,11 +303,7 @@ async function withDeadline<T>(work: Promise<T>, timeoutMs: number): Promise<T |
 }
 
 /**
- * Build the hint's durable message: the exact shape the direct-append carrier
- * used (`appendMagicContextEntry`), now delivered inside the admitted batch.
- * Structural, not host-typed on purpose: the host persists batch messages
- * verbatim (`session.append('user/message', message)`), so the producer source
- * round-trips without a declared kind in the host's `MessageSourceMap`.
+ * Build the hint's durable message delivered inside the admitted batch.
  */
 export function buildHintMessage(hint: string, hits: number): UserMessage {
   return {
@@ -177,23 +320,15 @@ export function buildHintMessage(hint: string, hits: number): UserMessage {
  * Decide whether this turn gets a hint, and build its message when it does.
  * The caller carries the message inside `decision.messages` — the hint never
  * appends to the session directly from here (protected-head incident,
- * 2026-10-09; see the carrier note in the header).
+ * 2026-10-09).
  *
- * Every outcome is journaled as `search-hint` so the thresholds can be tuned from
- * telemetry rather than guessed at.
- * @param deps - the search closure, journal, and knobs.
- * @param input - the user's text and this turn's key.
- * @returns what happened, for callers that want to log or assert.
+ * Every outcome is journaled as `search-hint` so thresholds and near-misses
+ * can be audited from telemetry rather than guessed at.
  */
 export async function planSearchHint(
   deps: SearchHintDeps,
   input: {
     readonly sessionId: string
-    /**
-     * The opaque session handle, ONLY for the search lane's identity resolution
-     * (`lane.searchForSession(session, …)`). Since the batch carrier the hint is
-     * never appended here, this is never handed a surface mutation.
-     */
     readonly session: unknown
     readonly text: string
     readonly turnKey: string
@@ -210,22 +345,27 @@ export async function planSearchHint(
     return outcome
   }
   if (deps.search === undefined) return record({ action: 'quiet', reason: 'lane-off' })
-  const text = input.text.trim()
-  const minChars = deps.minChars ?? 24
-  // A command or one of our own hints is never a prompt, however short: the
-  // length gate below must not answer for them.
-  if (text.startsWith('/') || text.includes('<ctx-search-hint>')) {
+  const raw = input.text.trim()
+  // Stacked augmentation / slash-command check runs on RAW text before
+  // stripping, because the stripper removes the exact tags that signal it.
+  if (raw.startsWith('/') || hasStackedAugmentation(raw)) {
     return record({ action: 'quiet', reason: 'not-a-prompt' })
   }
-  if (text.length < minChars) return record({ action: 'quiet', reason: 'too-short' }, { chars: text.length })
+  const prompt = extractUserPromptText(input.text)
+  const minChars = deps.minChars ?? HINT_MIN_PROMPT_CHARS
+  if (prompt.length < minChars) return record({ action: 'quiet', reason: 'too-short' }, { chars: prompt.length })
   if (deps.tracker !== undefined && !deps.tracker.claim(input.sessionId, input.turnKey)) {
     return record({ action: 'quiet', reason: 'already-hinted' })
   }
-  const queries = text.slice(0, 400)
+  const query = prompt
+  const threshold = deps.scoreThreshold ?? HINT_SCORE_THRESHOLD
   const started = now()
-  let hits: readonly MemorySearchHit[]
+  let hits: readonly SearchHintCandidate[]
   try {
-    const found = await withDeadline(deps.search(input.session, queries, deps.limit ?? 5), deps.timeoutMs ?? HINT_TIMEOUT_MS)
+    const found = await withDeadline(
+      deps.search(input.session, query, deps.limit ?? HINT_SEARCH_LIMIT),
+      deps.timeoutMs ?? HINT_TIMEOUT_MS,
+    )
     if (found === undefined) return record({ action: 'failed', reason: 'timeout' }, { ms: now() - started })
     hits = found
   } catch (error) {
@@ -234,10 +374,28 @@ export async function planSearchHint(
       { detail: error instanceof Error ? error.message : String(error) },
     )
   }
-  const hint = buildSearchHint(hits)
+  if (hits.length === 0) return record({ action: 'quiet', reason: 'no-hits' }, { ms: now() - started })
+
+  const relevances = hits.map(hit => hit.relevanceScore ?? autoSearchRelevance(prompt, hit))
+  const topRelevance = Number(Math.max(...relevances).toFixed(4))
+  const nearMisses = relevances.filter(score => score >= 0.5 && score < threshold).length
+  const selected = selectAutoSearchResults(hits, threshold, prompt)
+  if (selected.length === 0) {
+    return record(
+      { action: 'quiet', reason: 'below-threshold' },
+      { ms: now() - started, candidates: hits.length, topRelevance, nearMisses, threshold },
+    )
+  }
+
+  const hint = buildSearchHint(selected, {
+    query: prompt,
+    wordRules: deps.wordRules,
+    now: now(),
+  })
   if (hint === null) return record({ action: 'quiet', reason: 'no-hits' }, { ms: now() - started })
+  const shown = hint.split('\n').filter(line => line.startsWith('- ')).length
   return record(
-    { action: 'hinted', hits: hits.length, text: hint, message: buildHintMessage(hint, hits.length) },
-    { ms: now() - started, chars: hint.length },
+    { action: 'hinted', hits: shown, text: hint, message: buildHintMessage(hint, shown) },
+    { ms: now() - started, chars: hint.length, hits: shown, candidates: hits.length, topRelevance, threshold },
   )
 }

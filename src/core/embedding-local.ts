@@ -301,6 +301,23 @@ export function openLocalEmbedder(options: LocalEmbedderOptions): LocalEmbedder 
   };
 }
 
+/** True when every pinned ONNX/tokenizer asset is already present on disk. */
+export function hasCachedEmbeddingAssets(
+  cacheDir: string,
+  assets: readonly EmbeddingAssetSpec[] = EMBEDDING_ASSETS,
+): boolean {
+  for (const asset of assets) {
+    const dest = join(cacheDir, asset.name);
+    if (!existsSync(dest)) return false;
+    try {
+      if (statSync(dest).size < asset.minBytes) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** Default model cache directory, derived from the adapter's own data dir
  *  (the directory holding the adapter's SQLite store). */
 export function defaultEmbeddingCacheDir(adapterDbPath: string): string {

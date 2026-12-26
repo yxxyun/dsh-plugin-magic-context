@@ -57,6 +57,11 @@ export interface SessionQueryLike {
       readonly query: string
       readonly limit?: number
       readonly cursor?: string
+      /** Restrict host events, e.g. auto-search only indexes conversation messages. */
+      readonly filters?: readonly {
+        readonly kind: 'type'
+        readonly values: readonly string[]
+      }[]
     },
     exec?: unknown,
   ): Promise<{
@@ -103,6 +108,8 @@ export async function searchMessageHistory(
     readonly from?: number
     readonly to?: number
     readonly signal?: AbortSignal
+    /** Restrict results to these host event types (auto-search: user/assistant messages only). */
+    readonly eventTypes?: readonly string[]
   },
 ): Promise<MessageSearchOutcome> {
   if (sessionQuery === undefined) {
@@ -118,6 +125,9 @@ export async function searchMessageHistory(
       // Over-fetch: the live tail may swallow a large share of the raw hits,
       // and the caller wants `limit` survivors, not `limit` minus drops.
       limit: Math.max(1, Math.min(100, (request.limit ?? 10) * 3)),
+      ...request.eventTypes === undefined || request.eventTypes.length === 0
+        ? {}
+        : { filters: [{ kind: 'type' as const, values: request.eventTypes }] },
     })
     const live = request.liveSeqs
     const hits: MessageHit[] = []

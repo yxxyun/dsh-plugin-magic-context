@@ -42,7 +42,9 @@ function carrierDeps(journal: ReturnType<typeof journalStub>): PreStepDeps {
     reduceTracker: new ReduceNudgeTracker(),
     lane: {
       visibleMemoryIdsBySession: new Map(),
-      searchForSession: async () => [hit(1, 'PROJECT_RULES', 'tenant checks fail closed')],
+      searchForSession: async () => [
+        hit(1, 'PROJECT_RULES', 'tenant boundary must never start trusting org slug header again; checks fail closed'),
+      ],
     },
     projects: { seenIdentities: new Set(), sessionIdentity: new Map() },
     seenSessions: new Set(),

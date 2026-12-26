@@ -212,6 +212,15 @@ export interface MagicContextDshConfig {
      * by the next tick.
      */
     vectorBackfillLimit?: number
+    /**
+     * Auto-search hint gating knobs (upstream `memory.auto_search`).
+     */
+    autoSearch?: {
+      /** Minimum unboosted relevance (0–1) required before surfacing a hint (default 0.6). */
+      scoreThreshold?: number
+      /** Minimum cleaned prompt length in characters before searching (default 20). */
+      minPromptChars?: number
+    }
   }
   /**
    * Turn the reduce-guidance band (desk section + Channel 1/2) off entirely
@@ -220,7 +229,8 @@ export interface MagicContextDshConfig {
   reduceGuidance?: boolean
   /**
    * Auto-search hint: one "you may recall something related" entry per user turn
-   * (default true, `search-hint.ts`). The hint is FTS-only and deadline-bounded.
+   * (default true, `search-hint.ts`). Hybrid + multi-source (memory, git_commit,
+   * message), relevance-gated (default 0.6) and deadline-bounded.
    */
   searchHint?: boolean
   /**

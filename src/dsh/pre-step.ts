@@ -61,8 +61,13 @@ import { appendSessionNotice } from './session-notice.ts'
 import { detectProjectDrift } from './project-drift.ts'
 import type { MagicContextDshConfig } from './config.ts'
 import type { MemoryLane } from './memory-lane.ts'
-import { liveBoolean, liveRoute } from './volatile.ts'
-import { planSearchHint, type SearchHintTracker } from './search-hint.ts'
+import { liveBoolean, liveNumber, liveRoute } from './volatile.ts'
+import {
+  HINT_MIN_PROMPT_CHARS,
+  HINT_SCORE_THRESHOLD,
+  planSearchHint,
+  type SearchHintTracker,
+} from './search-hint.ts'
 
 /** Identities shared by the preStep, the maintenance sweep and the panel. */
 export interface PreStepProjects {
@@ -150,7 +155,11 @@ function latestUserPromptText(
       .map(block => block.text as string)
       .join('\n')
     if (text.trim().length === 0) continue
-    if (text.includes('<magic-context>') || text.startsWith('Magic Context ·')) continue
+    if (
+      text.includes('<magic-context>')
+      || text.includes('<magic-context-delta>')
+      || text.startsWith('Magic Context ·')
+    ) continue
     return { text, turnKey: typeof message.id === 'string' ? message.id : text.slice(0, 64) }
   }
   return undefined
@@ -257,6 +266,8 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
             {
               search: lane.searchForSession,
               tracker: deps.searchHints,
+              scoreThreshold: liveNumber(config.memory?.autoSearch?.scoreThreshold, HINT_SCORE_THRESHOLD),
+              minChars: liveNumber(config.memory?.autoSearch?.minPromptChars, HINT_MIN_PROMPT_CHARS),
               ...journal === undefined ? {} : { journal },
             },
             { sessionId, session: payload.agent.session, text: prompt.text, turnKey: prompt.turnKey },
