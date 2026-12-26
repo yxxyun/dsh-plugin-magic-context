@@ -424,22 +424,46 @@ function publishCompartments(input: PublishCompartmentsInput): {
     // (live 2026-10-09). Widen to tool-pairing closure before cutting.
     const span = pairingClosedWindow(live, rawFirst, rawLast)
     const range = live.slice(span.first, span.last + 1)
-    // m[0] is frozen at the head of the surface: folding it into a compartment
-    // would leave the next refresh rewriting an unrelated `user` node as the
-    // baseline. Defer instead; the guard clears once the surface moves on.
+    // m[0] is frozen on an ordinary user node, which can end up in the middle of
+    // the surface after a host compaction. The baseline must never be folded into
+    // a placeholder, but the independent nodes on both sides of it are still
+    // reclaimable: publish each side as its own closed range. If a tool pair
+    // genuinely crosses the baseline, no split is possible and we still defer.
+    let parts: SurfaceNode[][]
+    let splitAroundBaseline = false
     if (baselineNodeSeq !== undefined && range.some(node => node.seq === baselineNodeSeq)) {
-      input.journal?.warn(
-        'compartment-published',
-        `compartment §C${String(compartment.compartmentId)}§ deferred: its range now contains the m[0] baseline node`,
-        {
-          compartmentId: compartment.compartmentId,
-          reason: 'baseline-in-range',
-          nodes: range.length,
-        },
-        input.sessionId,
-      )
-      continue
+      const baselinePos = live.findIndex(node => node.seq === baselineNodeSeq)
+      const sides: Array<[number, number]> = []
+      if (baselinePos > span.first) sides.push([span.first, baselinePos - 1])
+      if (baselinePos >= 0 && baselinePos < span.last) sides.push([baselinePos + 1, span.last])
+      parts = []
+      let splittable = baselinePos >= 0 && sides.length > 0
+      for (const [from, to] of sides) {
+        const closed = pairingClosedWindow(live, from, to)
+        if (closed.first <= baselinePos && baselinePos <= closed.last) {
+          splittable = false
+          break
+        }
+        parts.push(live.slice(closed.first, closed.last + 1))
+      }
+      if (!splittable || parts.length === 0) {
+        input.journal?.warn(
+          'compartment-published',
+          `compartment §C${String(compartment.compartmentId)}§ deferred: its range now contains the m[0] baseline node`,
+          {
+            compartmentId: compartment.compartmentId,
+            reason: 'baseline-in-range',
+            nodes: range.length,
+          },
+          input.sessionId,
+        )
+        continue
+      }
+      splitAroundBaseline = true
+    } else {
+      parts = [range]
     }
+    const totalNodes = parts.reduce((total, part) => total + part.length, 0)
     // NOTE (2026-10-16): the fusion-v7 publish guard stood here (observe /
     // enforce over drift + no-gain verdicts). RETIRED by user decision: across
     // its whole observation window (2026-10-09 commit 96337e00b → 2026-10-16)
@@ -447,27 +471,30 @@ function publishCompartments(input: PublishCompartmentsInput): {
     // `compartment-published` rows, so even `enforce` would never have acted —
     // zero benefit, one more way to hold up a publish. The positional range +
     // pairing closure above remains the whole landing discipline.
-    const first = range[0] as SurfaceNode
-    const last = range[range.length - 1] as SurfaceNode
     // A host validator refusal here (2026-10-08 live incident: the pre-fix
     // shadow list missed range entrants, 69 journal errors across 2 sessions —
     // the same poisoned draft threw on EVERY pass) must be terminal for THIS
     // draft, never a retry loop, and must never starve the drafts behind it:
     // retire it as rejected (covered claims stay claimed, no re-digest flood;
     // the span stays on the wire, honestly) and let the loop move on.
-    let landedSeq: SessionSeq
+    let landedSeq: SessionSeq | undefined
     try {
-      landedSeq = replaceSurfaceRange(
-        input.session,
-        first.seq,
-        last.seq,
-        [{ type: 'text', text: compactedPlaceholder(compartment.compartmentId) }],
-        range.map(node => node.seq),
-        syntheticNodeId(`mc-compacted-${String(compartment.compartmentId)}`),
-        magicContextSource(
-          `Magic Context · compartment §C${String(compartment.compartmentId)}§ replaced ${String(range.length)} node(s) on the wire`,
-        ),
-      )
+      for (const part of parts) {
+        const first = part[0] as SurfaceNode
+        const last = part[part.length - 1] as SurfaceNode
+        landedSeq = replaceSurfaceRange(
+          input.session,
+          first.seq,
+          last.seq,
+          [{ type: 'text', text: compactedPlaceholder(compartment.compartmentId) }],
+          part.map(node => node.seq),
+          syntheticNodeId(`mc-compacted-${String(compartment.compartmentId)}`),
+          magicContextSource(
+            `Magic Context · compartment §C${String(compartment.compartmentId)}§ replaced ${String(totalNodes)} node(s) on the wire`,
+          ),
+        )
+      }
+      if (landedSeq === undefined) throw new Error('compartment publish produced no replacement')
     } catch (error) {
       input.stores.markCompartmentRejected(input.sessionId, compartment.compartmentId, 'replace-failed')
       input.journal?.error(
@@ -476,7 +503,7 @@ function publishCompartments(input: PublishCompartmentsInput): {
         {
           compartmentId: compartment.compartmentId,
           reason: 'replace-failed',
-          nodes: range.length,
+          nodes: totalNodes,
           error: errText(error),
         },
         input.sessionId,
@@ -487,14 +514,17 @@ function publishCompartments(input: PublishCompartmentsInput): {
     published.push(compartment.compartmentId)
     input.journal?.info(
       'compartment-published',
-      `compartment §C${String(compartment.compartmentId)}§ replaced ${String(range.length)} nodes on the wire`,
+      `compartment §C${String(compartment.compartmentId)}§ replaced ${String(totalNodes)} nodes on the wire`,
       {
         compartmentId: compartment.compartmentId,
-        nodes: range.length,
+        nodes: totalNodes,
         coveredTokens: compartment.coveredTokens,
-        estTokensReclaimed: range.reduce((total, node) => total + estimateTokens(node.text), 0),
+        estTokensReclaimed: parts
+          .flat()
+          .reduce((total, node) => total + estimateTokens(node.text), 0),
         nodeSeq: landedSeq,
         importance: compartment.importance,
+        ...(splitAroundBaseline ? { baselinePreserved: true, segments: parts.length } : {}),
         ...((span.first !== rawFirst || span.last !== rawLast)
           ? { pairingClosure: { rawFirst, rawLast, first: span.first, last: span.last } }
           : {}),

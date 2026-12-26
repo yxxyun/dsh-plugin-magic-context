@@ -241,6 +241,47 @@ describe('publish ranges close over tool pairs', () => {
     expect(strandedResults(session)).toEqual([])
   })
 
+  it('publishes closed tool pairs on both sides of an interior m[0] baseline', () => {
+    const session = newSession('mc-publish-pairing')
+    appendUser(session, 'turn one')                                               // seq 0
+    const assistant = appendAssistant(session, 1, 2, ['call_a'])                  // seq 1
+    appendResult(session, 1, 2, 'call_a', 'output a')                              // seq 2
+    const carrier = appendUser(session, 'baseline carrier')                       // seq 3
+    const later = appendUser(session, 'turn two after the baseline')              // seq 4
+    const baseline = session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: '<magic-context>baseline' }],
+      source: { kind: 'magic-context' } as never,
+    }), {
+      surfaceOp: { op: 'replace', startSeq: carrier, endSeq: carrier },
+      sourceEventSeqs: [carrier],
+    }).seq
+
+    const landed: SessionSeq[] = []
+    const entries: Recorded[] = []
+    const stores = {
+      ...storesFor([compartment({ coveredSeqs: [0, assistant, 2, later] })], landed),
+      baselineState: () => ({ provider: 'mock', model: 'mock', frozenAt: 0, nodeSeq: baseline }),
+    } as unknown as AdapterStores
+    const result = runPass(session, stores, entries)
+
+    expect(result.published).toEqual([1])
+    expect(landed).toHaveLength(1)
+    const live = enumerateSurfaceNodes(session)
+    // The baseline survives in the middle; the independent left and right
+    // spans are each replaced with their own placeholder.
+    expect(live).toHaveLength(3)
+    expect(live[0]?.text).toBe('[compacted §C1§]')
+    expect(live[1]?.text.startsWith('<magic-context>')).toBe(true)
+    expect(live[2]?.text).toBe('[compacted §C1§]')
+    expect(live.filter(node => node.text === '[compacted §C1§]')).toHaveLength(2)
+    expect(strandedResults(session)).toEqual([])
+    const row = entries.find(entry => entry.kind === 'compartment-published' && entry.level === 'info')
+    const data = row?.data as { nodes?: number; segments?: number; baselinePreserved?: boolean }
+    expect(data.nodes).toBe(4)
+    expect(data.segments).toBe(2)
+    expect(data.baselinePreserved).toBe(true)
+  })
+
   it('a replace refusal retires its draft terminally and never starves the siblings behind it', () => {
     // 2026-10-08 live shape: the host validator rejected the publish replace
     // and the SAME poisoned draft threw on every pass (69 errors / 2 sessions)
