@@ -33,6 +33,7 @@ import {
   type PreStepEnterDecision,
   type PreStepPayload,
   type Session,
+  type SessionSeq,
   type UserMessage,
   enumerateSurfaceNodes,
   enumerateSurfaceToolResults,
@@ -51,10 +52,10 @@ import { historianInFlight } from './historian.ts'
 import { syncMachineDomain } from '../core/machine-domain.ts'
 import type { HistorianLlm } from './historian.ts'
 import {
-  buildChannel1Reminder,
   buildChannel2Reminder,
   buildDeskSection,
-  decideReduceNudge,
+  stripChannel1ReminderSpans,
+  type ReclaimHint,
   type ReduceNudgeTracker,
 } from './reduce-guidance.ts'
 import { appendSessionNotice } from './session-notice.ts'
@@ -68,6 +69,72 @@ import {
   planSearchHint,
   type SearchHintTracker,
 } from './search-hint.ts'
+
+export interface ReduceTailMeasurement {
+  /** Tokens of tagged tool outputs that are neither placeholders nor already queued for a drop. */
+  readonly undroppedTokens: number
+  /** Tokens of the whole live tail (all surface nodes, reminders stripped). */
+  readonly liveTailTokens: number
+  readonly reclaimableCount: number
+  readonly hints: readonly ReclaimHint[]
+}
+
+/**
+ * Shared by the Channel 2 system-context provider and the Channel 1
+ * tool-result boundary. Channel 1 reminders are stripped before counting: they
+ * talk to the model, they are not reclaimable tool content.
+ */
+export function measureReduceTail(
+  session: Session,
+  stores: Pick<AdapterStores, 'getTag'> & { listPendingDrops?: (sessionId: string) => number[] },
+  sessionId: string,
+): ReduceTailMeasurement {
+  const events = session.snapshotEvents()
+  const bySeq = new Map(events.map(event => [event.seq, event]))
+  const tagged = enumerateSurfaceToolResults(
+    session,
+    callId => stores.getTag(sessionId, { kind: 'tool-result', callId }),
+  ).filter(node => node.tagNumber !== undefined)
+  const strippedLength = (seq: SessionSeq, fallback: number): number => {
+    const event = bySeq.get(seq)
+    if (event?.type !== 'tool/result') return fallback
+    let chars = 0
+    for (const block of event.data.message.content) {
+      if (block.type === 'text') chars += stripChannel1ReminderSpans(block.text).length
+    }
+    return chars
+  }
+  const taggedTokens = tagged.reduce(
+    (total, node) => total + Math.ceil(strippedLength(node.seq, node.textLength) / 4),
+    0,
+  )
+  const pendingDropTags = new Set(
+    typeof stores.listPendingDrops === 'function' ? stores.listPendingDrops(sessionId) : [],
+  )
+  const undropped = tagged.filter(node =>
+    !node.isPlaceholder
+    && node.tagNumber !== undefined
+    && !pendingDropTags.has(node.tagNumber))
+  const undroppedTokens = undropped.reduce(
+    (total, node) => total + Math.ceil(strippedLength(node.seq, node.textLength) / 4),
+    0,
+  )
+  const nodeTokens = enumerateSurfaceNodes(session).reduce((total, node) => {
+    if (!node.hasText) return total
+    const stripped = stripChannel1ReminderSpans(node.text)
+    return total + (stripped.length === 0 ? 0 : estimateTokens(stripped))
+  }, 0)
+  const liveTailTokens = Math.max(taggedTokens, nodeTokens)
+  return {
+    undroppedTokens,
+    liveTailTokens,
+    reclaimableCount: undropped.length,
+    hints: undropped.slice(0, 4).map(node => ({
+      tagNumber: node.tagNumber as number,
+      toolName: node.toolName ?? null,
+    })),
+  }
+}
 
 /** Identities shared by the preStep, the maintenance sweep and the panel. */
 export interface PreStepProjects {
@@ -238,6 +305,7 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
       try {
         const newest = messages.at(-1)
         if (newest !== undefined) reduceTracker.observeUserMessage(sessionId, newest.id)
+        reduceTracker.observePreStep(sessionId)
       } catch {
         // counting is advisory; never fail the turn for it
       }
@@ -801,6 +869,13 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
             },
           },
         })
+        if (liveBoolean(config.reduceGuidance, true)) {
+          try {
+            reduceTracker.notePassLandedDrops(sessionId, outcome.landedDrops.length > 0)
+          } catch {
+            // reduce guidance is advisory; never fail the pass for it
+          }
+        }
         journal?.info('pass', `execute (${pass.reason}) at ${pressure?.toFixed(1) ?? '?'}%`, {
           decision: 'execute',
           ...basePassData,
@@ -1177,50 +1252,27 @@ export function injectReduceGuidance(deps: PreStepDeps): void {
           const session = agent?.session
           if (session === undefined) return ''
           const sessionId = session.id
-          const tagged = enumerateSurfaceToolResults(session, callId =>
-            stores.getTag(sessionId, { kind: 'tool-result', callId }))
-            .filter(node => node.tagNumber !== undefined)
-          if (tagged.length === 0) return ''
-          const taggedTokens = tagged.reduce((total, node) => total + Math.ceil(node.textLength / 4), 0)
-          // Upstream `ctx-reduce-nudge.ts`: denominator is the full live tail
-          // (not tagged tool outputs alone — otherwise `undropped / tail` is
-          // trivially 1.0 before any drop and skips gentle/firm/urgent straight
-          // to channel2). Exclude tags already queued in `pending_drops`.
-          const pendingDropTags = new Set(
-            typeof stores.listPendingDrops === 'function' ? stores.listPendingDrops(sessionId) : [],
-          )
-          const liveTailTokens = (() => {
-            try {
-              return Math.max(taggedTokens, surfaceTokens(session))
-            } catch {
-              return taggedTokens
-            }
-          })()
-          const undropped = tagged.filter(node =>
-            !node.isPlaceholder
-            && node.tagNumber !== undefined
-            && !pendingDropTags.has(node.tagNumber))
-          const undroppedTokens = undropped.reduce((total, node) => total + Math.ceil(node.textLength / 4), 0)
-          const state = reduceTracker.state(sessionId)
-          const nudge = decideReduceNudge({
-            tailToolTokens: liveTailTokens,
-            undroppedTokens,
-            realUserTurnCount: state.realUserTurnCount,
-            ...state.lastBand === undefined ? {} : { lastBand: state.lastBand },
-            lastOrdinal: state.lastOrdinal,
-            ...state.lastOrdinalTurn === undefined ? {} : { lastOrdinalTurn: state.lastOrdinalTurn },
+          const measurement = measureReduceTail(session, stores, sessionId)
+          if (measurement.reclaimableCount === 0 && measurement.undroppedTokens === 0) return ''
+          // Channel 1 is appended to the just-finished tool result (index.ts,
+          // tools/post-execute). This system-prompt context carries only the
+          // Channel 2 reminder, as upstream's separate channel does.
+          const nudge = reduceTracker.decideChannel2(sessionId, {
+            undroppedTokens: measurement.undroppedTokens,
+            tailTokens: measurement.liveTailTokens,
           })
-          reduceTracker.record(sessionId, nudge, state.realUserTurnCount)
-          if (!nudge.fire || nudge.level === undefined) return ''
-          const hints = undropped.slice(0, 4).map(node => ({ tagNumber: node.tagNumber as number }))
-          const reminder = nudge.level === 'channel2'
-            ? buildChannel2Reminder(undroppedTokens, undropped.length, hints)
-            : buildChannel1Reminder(nudge.level, undroppedTokens, undropped.length, hints, nudge.sticky)
-          journal?.info('pass', `reduce nudge (${nudge.level})`, {
+          if (!nudge.fire) return ''
+          const reminder = buildChannel2Reminder(
+            measurement.undroppedTokens,
+            measurement.reclaimableCount,
+            measurement.hints,
+          )
+          journal?.info('pass', `reduce nudge (${nudge.band})`, {
             decision: 'reduce-nudge',
             band: nudge.band,
-            tailToolTokens: liveTailTokens,
-            undroppedTokens,
+            channel: 2,
+            tailToolTokens: measurement.liveTailTokens,
+            undroppedTokens: measurement.undroppedTokens,
           }, sessionId)
           return reminder
         } catch {

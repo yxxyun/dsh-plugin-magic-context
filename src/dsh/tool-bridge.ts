@@ -585,43 +585,64 @@ export function defineCtxMemoryTool(deps: MemoryToolDeps): unknown {
   return defineTool<Record<string, unknown>>({
     name: 'ctx_memory',
     description:
-      'Read and maintain the project memory store (shared with the other coding agents on this machine): '
-        + 'durable facts, constraints, configuration values and naming rules. '
-        + 'Your active memories are already in <project-memory> as `#id: fact` lines; keep exactly one fact '
-        + 'per memory, phrased to make sense on its own. '
-        // Upstream's action set, verbatim (`tools/ctx-memory/types.ts` CTX_MEMORY_ACTIONS):
-        // write/update/archive/merge/get. Retrieval is NOT here — upstream puts it on
-        // `ctx_search` (`sources: ["memory"]`), and `list` is dreamer-only. This adapter used
-        // to expose both, which gave one capability two entry points and let the agent
-        // bulk-enumerate what upstream deliberately keeps out of its reach.
-        + 'Actions: get (by id — every status, including archived), write (new memory), '
-        + 'update (rewrite one), '
-        + 'archive (retire one, optionally superseded by another), merge (fold duplicates into one), '
-        // Two adapter extensions, named as such: neither exists upstream, because upstream
-        // promotes through its dreamer's recurrence gate rather than an agent-visible card.
-        + 'review_global (present pending global-domain candidates — the work and global audiences — to the user as '
-        + 'approval cards, one at a time; an approved candidate is published into the shared domain), '
-        + 'promote (memory_id + optional domain machine|org — machine is the GLOBAL domain every project on '
-        + 'this machine sees, org is the WORK domain limited to its member projects: enqueue one project memory '
-        + 'into that domain and IMMEDIATELY raise its approval card — approved publishes, rejected retires it for '
-        + 'good; the human-judged lane with no recurrence gate, so a single fresh write can be shared '
-        + 'right away). '
+      // Upstream `CTX_MEMORY_DESCRIPTION` (v0.49.141) supplies the write
+      // trigger list, examples and provider-proof call form. Keep this
+      // adapter's actual id/ids/target_id semantics and its two approval-gated
+      // extensions instead of claiming upstream's batch archive/get shape.
+      'Durable facts about this project, shared with every agent working on it and kept for the months this work lasts.\n\n'
+        + 'Your active memories are already in <project-memory> as `#id: fact` lines. Write one when you learn '
+        + 'something that must not have to be found again — a project rule, an architectural fact, a hard-won '
+        + 'constraint, a config value, a naming convention — and especially when it cost you turns to find. '
+        + 'One standalone fact per memory, phrased to make sense on its own. A pending intention with its '
+        + 'evidence ("do X later, here is what we know") is ctx_note, not memory.\n\n'
+        + 'Actions:\n'
+        + '- write: new memory (content + category; optional importance).\n'
+        + '- update: rewrite one memory whose fact changed (id + content; category is the current one to keep, '
+        + 'a new one to recategorize).\n'
+        + '- archive: retire one wrong or obsolete memory (id, optional reason/superseded_by).\n'
+        + '- merge: collapse duplicates into one (target_id or id is the surviving memory; ids are the source '
+        + 'rows to fold in; content is the merged fact; category optional).\n'
+        + '- get: fetch one memory by id, readable in every status.\n'
+        + '- review_global: present pending global-domain candidates to the user as approval cards, one at a '
+        + 'time; an approved candidate is published into the shared domain.\n'
+        + '- promote: enqueue one project memory for human approval (memory_id + optional domain machine|org; '
+        + 'machine is the GLOBAL domain, org is the member-project WORK domain). Approved publishes; rejected '
+        + 'retires it for good.\n\n'
+        + "review_global and promote are this adapter's approval-gated sharing lane; the other actions are "
+        + 'upstream Magic Context tools.\n\n'
         + 'To FIND a memory by text use ctx_search with sources: ["memory"]; there is no search action here. '
-        + 'Writes are scoped to this project and deduplicated by normalized content. '
-        + 'Every action accepts an optional project (an absolute path or git root): use it when the '
-        + 'memory belongs to ANOTHER project than the one this session was opened in — reading a '
-        + "project's memories or writing facts about it while you work on it from a different session.",
+        + 'Writes are scoped to this project and deduplicated by normalized content. Every action accepts an '
+        + 'optional project (an absolute path or git root): use it when the memory belongs to ANOTHER project '
+        + "than the one this session was opened in — reading a project's memories or writing facts about it "
+        + 'while you work on it from a different session.\n\n'
+        + 'The call form that works on every host sends action, content, category and ids every time: '
+        + 'argument-dropping providers only emit required fields. For get and archive pass the target in id, '
+        + 'content="" and ids=[]; for update pass id, the new content and ids=[]; for write pass content + '
+        + 'category and ids=[]; merge uses ids for the source rows and target_id (or id) for the surviving '
+        + 'row; for review_global and promote pass content="", any valid category and ids=[]. '
+        + 'Examples: category="CONFIG_VALUES", content="OpenCode source is at ~/Work/OSS/opencode" · '
+        + 'category="CONSTRAINTS", content="Dashboard Tauri build needs RGBA PNGs, not grayscale"',
     parameters: {
-      action: { type: 'string', enum: ['get', 'write', 'update', 'archive', 'merge', 'review_global', 'promote'] },
+      action: {
+        type: 'string',
+        enum: ['get', 'write', 'update', 'archive', 'merge', 'review_global', 'promote'],
+      },
       /** `get` target. Upstream's `get` is the id-shaped read the injected block's ids imply. */
       id: { type: 'integer' },
-      ids: { type: 'array', items: { type: 'integer' } },
+      ids: {
+        type: 'array',
+        items: { type: 'integer' },
+        description: 'Send on every call — merge source ids; pass [] on every other action.',
+      },
       category: {
         type: 'string',
         enum: ['PROJECT_RULES', 'ARCHITECTURE', 'CONSTRAINTS', 'CONFIG_VALUES', 'NAMING'],
-        description: 'Memory category (PROJECT_RULES, ARCHITECTURE, CONSTRAINTS, CONFIG_VALUES, or NAMING).',
+        description: 'Send on every call — the fact kind for write/update/merge; pass any valid category for the other actions.',
       },
-      content: { type: 'string', description: 'Durable fact text.' },
+      content: {
+        type: 'string',
+        description: 'Send on every call — fact text for write/update/merge; pass an empty string for get, archive, review_global and promote.',
+      },
       importance: {
         type: 'integer',
         description: 'Importance on the 1–100 scale (default 50; do NOT use 1–10).',

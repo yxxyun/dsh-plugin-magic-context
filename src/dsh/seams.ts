@@ -167,6 +167,16 @@ export function enumerateSurfaceToolResults(
   return nodes
 }
 
+/** Name of the tool whose call id just completed; used to recognise ctx_reduce
+ *  at the Channel 1 tool-result boundary (PostToolExecuteExec has no name). */
+export function toolNameForCallId(session: Session, callId: string): string | undefined {
+  let name: string | undefined
+  for (const event of session.snapshotEvents()) {
+    if (event.type === 'tool/call' && event.data.callId === callId) name = event.data.name
+  }
+  return name
+}
+
 /**
  * Replace one current tool-result node's CONTENT while preserving its whole
  * identity envelope (the surface validator restricts tool/result rewrites to
@@ -713,4 +723,3 @@ export function replaceSurfaceRange(
 export function syntheticNodeId(prefix: string): string {
   return `${prefix}-${randomUUID()}`
 }
-

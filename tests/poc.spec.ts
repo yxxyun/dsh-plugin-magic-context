@@ -166,5 +166,59 @@ describe('magic-context dsh adapter (phase 0 PoC)', () => {
       }
     }
   })
-})
 
+  it('appends the Channel 1 reminder to the just-finished tool result, not the system prompt', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'mc-dsh-poc-'))
+    const firstOutput = 'x'.repeat(250_000) // ~62.5k tokens, past the 50k floor
+    const adapter = new MockAdapter([
+      toolCallResponse('call-big', 'echo', { text: firstOutput }),
+      toolCallResponse('call-small', 'echo', { text: 'second output' }),
+      textResponse('final answer'),
+    ])
+    const ctx = await boot(adapter, dataDir)
+    await registerEchoTool(ctx)
+    const agent = await ctx.agentLoop.create(SessionId('mc-poc-channel1'), { provider: 'mock', model: 'mock' })
+
+    try {
+      send(agent, 'produce two tool results')
+      await waitForIdle(ctx, agent)
+
+      const toolResults = agent.session.snapshotEvents().filter(event => event.type === 'tool/result')
+      expect(toolResults.length).toBe(2)
+      const first = toolResults[0]
+      const second = toolResults[1]
+      if (first?.type !== 'tool/result' || second?.type !== 'tool/result') return
+
+      // First result: tagged, no reminder yet (the just-finished result is T, not U).
+      const firstText = textOf({ role: 'tool', content: [...first.data.message.content] })
+      expect(firstText).toBe(`§1§ echo:${firstOutput}`)
+
+      // Second result: tagged, and the Channel 1 reminder rides its output.
+      const secondText = textOf({ role: 'tool', content: [...second.data.message.content] })
+      expect(secondText.startsWith('§2§ echo:second output\n\n<system-reminder>\n')).toBe(true)
+      expect(secondText).toContain('Call ctx_reduce now, before your next tool call')
+      expect(secondText).toContain('oldest reclaimable: §1§ echo.')
+
+      // The model's next request carries the reminder inside the tool message,
+      // not as extra system-prompt text added by the reduce-guidance context.
+      const lastRequest = adapter.requests.at(-1)
+      const toolMessages = lastRequest?.messages.filter(m => m.role === 'tool') as AnyMessage[] | undefined
+      expect(toolMessages?.at(-1)).toBeDefined()
+      expect(textOf(toolMessages!.at(-1)!)).toBe(secondText)
+      const systemMessages = lastRequest?.messages.filter(m => m.role === 'system') as AnyMessage[] | undefined
+      const systemText = (systemMessages ?? []).map(textOf).join('\n')
+      expect(systemText).not.toContain('Call ctx_reduce now, before your next tool call')
+    } finally {
+      try {
+        await ctx.fiber.dispose()
+      } catch {
+        // Best effort only; the OS temp sweep handles any residue.
+      }
+      try {
+        rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+      } catch {
+        // The adapter may still hold WAL handles; the OS temp sweep covers it.
+      }
+    }
+  })
+})

@@ -1,106 +1,225 @@
 /**
  * Reduce guidance — the ported MC prompting (magic-context-prompt.ts +
- * ctx-reduce-nudge.ts): desk section, Channel 1/2 bands with their exact
- * thresholds, reminder copy, sticky refire, and the message helpers the
- * preStep/SystemPrompt wiring uses.
+ * ctx-reduce-nudge.ts): desk section, Channel 1's upstream decideChannel1
+ * state machine, Channel 1/2 thresholds and reminder copy, and the
+ * preStep/SystemPrompt wiring.
  */
 import { describe, expect, it } from 'vitest'
 import { injectReduceGuidance, type PreStepDeps } from '../src/dsh/pre-step.ts'
 import {
+  appendReminderToContent,
   appendToLastText,
   buildChannel1Reminder,
   buildChannel2Reminder,
   buildDeskSection,
-  decideReduceNudge,
+  contentTextTokens,
+  decideChannel1,
   messageHasDeskSection,
+  nudgeBand,
   ReduceNudgeTracker,
+  stripChannel1ReminderSpans,
+  type Channel1DecisionInput,
 } from '../src/dsh/reduce-guidance.ts'
+
+function channel1Input(overrides: Partial<Channel1DecisionInput> = {}): Channel1DecisionInput {
+  return {
+    baselineU: 50_000,
+    baselineT: 200_000,
+    turnDeltaU: 0,
+    turnDeltaT: 0,
+    lastNudgeUndropped: 0,
+    lastNudgeLevel: '',
+    hasRecentReduce: false,
+    ...overrides,
+  }
+}
 
 describe('nudgeBand — exact MC thresholds', () => {
   it('stays quiet below the 60k tail / 25k undropped floors', () => {
-    expect(decideReduceNudge({ tailToolTokens: 59_999, undroppedTokens: 59_999, realUserTurnCount: 10 }).band).toBe('quiet')
-    expect(decideReduceNudge({ tailToolTokens: 100_000, undroppedTokens: 24_999, realUserTurnCount: 10 }).band).toBe('quiet')
+    expect(nudgeBand(59_999, 59_999)).toBe('quiet')
+    expect(nudgeBand(24_999, 100_000)).toBe('quiet')
   })
 
   it('ladders gentle/firm/urgent at 20/40/60 percent of the tail', () => {
-    const decide = (undropped: number) => decideReduceNudge({ tailToolTokens: 100_000, undroppedTokens: undropped, realUserTurnCount: 10 }).band
-    expect(decide(25_000)).toBe('gentle') // 25% ≥ 20%
-    expect(decide(50_000)).toBe('firm') // 50% ≥ 40%
-    expect(decide(70_000)).toBe('urgent') // 70% ≥ 60%
+    expect(nudgeBand(25_000, 100_000)).toBe('gentle')
+    expect(nudgeBand(50_000, 100_000)).toBe('firm')
+    expect(nudgeBand(70_000, 100_000)).toBe('urgent')
   })
 
   it('escalates to channel2 at ≥75% severity and ≥50k undropped', () => {
-    expect(decideReduceNudge({ tailToolTokens: 100_000, undroppedTokens: 74_999, realUserTurnCount: 10 }).band).toBe('urgent')
-    expect(decideReduceNudge({ tailToolTokens: 100_000, undroppedTokens: 75_000, realUserTurnCount: 10 }).band).toBe('channel2')
+    expect(nudgeBand(74_999, 100_000)).toBe('urgent')
+    expect(nudgeBand(75_000, 100_000)).toBe('channel2')
     // severity ≥75% but below the 50k absolute floor stays urgent
-    expect(decideReduceNudge({ tailToolTokens: 60_000, undroppedTokens: 49_000, realUserTurnCount: 10 }).band).toBe('urgent')
+    expect(nudgeBand(49_000, 60_000)).toBe('urgent')
   })
 })
 
-describe('decideReduceNudge — refire rules', () => {
-  it('fires on the first crossing, holds same-band for 5 user turns, then refires', () => {
-    const base = { tailToolTokens: 100_000, undroppedTokens: 30_000 } // 30% → gentle
-    const first = decideReduceNudge({ ...base, realUserTurnCount: 3 })
+describe('decideChannel1 — upstream v0.49.141 state machine', () => {
+  it('fires on the first band crossing and renders the calm first-crossing copy', () => {
+    const first = decideChannel1(channel1Input({ baselineU: 50_000, baselineT: 200_000 }))
     expect(first.fire).toBe(true)
     expect(first.level).toBe('gentle')
-    expect(first.ordinal).toBe(1)
-
-    // same band, 2 turns later → sticky hold (no fire)
-    const held = decideReduceNudge({ ...base, realUserTurnCount: 5, lastBand: 'gentle', lastOrdinal: 1, lastOrdinalTurn: 3 })
-    expect(held.fire).toBe(false)
-    expect(held.sticky).toBe(true)
-
-    // same band, 5 user turns later → refire (sticky copy)
-    const refired = decideReduceNudge({ ...base, realUserTurnCount: 8, lastBand: 'gentle', lastOrdinal: 1, lastOrdinalTurn: 3 })
-    expect(refired.fire).toBe(true)
-    expect(refired.sticky).toBe(true)
-    expect(refired.ordinal).toBe(2)
+    expect(first.sticky).toBe(false)
+    expect(first.verdictReason).toBe('band-crossing')
+    expect(first.nextLastNudge).toBe(50_000)
+    expect(first.nextLastNudgeLevel).toBe('gentle')
   })
 
-  it('escalates immediately when the band advances', () => {
-    const next = decideReduceNudge({ tailToolTokens: 100_000, undroppedTokens: 70_000, realUserTurnCount: 4, lastBand: 'gentle', lastOrdinal: 1, lastOrdinalTurn: 3 })
-    expect(next.band).toBe('urgent')
+  it('holds a same-band reminder on the 5-real-user-turn sticky floor, then refires sticky', () => {
+    const base = channel1Input({
+      baselineU: 75_000, // 37.5% → still gentle; growth from 50k is exactly 25k
+      baselineT: 200_000,
+      lastNudgeUndropped: 50_000,
+      lastNudgeLevel: 'gentle',
+      lastFireOrdinal: 10,
+    })
+    const held = decideChannel1({ ...base, currentRealUserTurnCount: 14 })
+    expect(held.fire).toBe(false)
+    expect(held.dampeningState).toBe('sticky-floor')
+    expect(held.verdictReason).toBe('sticky-turn-floor')
+    expect(held.stickyTurnsRemaining).toBe(1)
+
+    const refired = decideChannel1({ ...base, currentRealUserTurnCount: 15 })
+    expect(refired.fire).toBe(true)
+    expect(refired.sticky).toBe(true)
+    expect(refired.verdictReason).toBe('cadence-refire')
+    expect(refired.cadenceGrowth).toBe(25_000)
+    expect(refired.nextLastNudge).toBe(75_000)
+  })
+
+  it('escalates immediately when the band advances, even inside the sticky gap', () => {
+    const next = decideChannel1(channel1Input({
+      baselineU: 130_000, // 65% → urgent over a 200k tail
+      baselineT: 200_000,
+      lastNudgeUndropped: 50_000,
+      lastNudgeLevel: 'gentle',
+      lastFireOrdinal: 10,
+      currentRealUserTurnCount: 11,
+    }))
+    expect(next.level).toBe('urgent')
     expect(next.fire).toBe(true)
     expect(next.sticky).toBe(false)
+    expect(next.verdictReason).toBe('band-crossing')
+  })
+
+  it('records a lower band quietly so a later climb renders one full reminder again', () => {
+    const quiet = decideChannel1(channel1Input({
+      baselineU: 50_000,
+      baselineT: 200_000,
+      lastNudgeUndropped: 130_000,
+      lastNudgeLevel: 'urgent',
+    }))
+    expect(quiet.fire).toBe(false)
+    expect(quiet.dampeningState).toBe('band-hysteresis')
+    expect(quiet.verdictReason).toBe('band-deescalation')
+    expect(quiet.nextLastNudgeLevel).toBe('gentle')
+    expect(quiet.nextLastNudge).toBe(50_000)
+  })
+
+  it('suppresses on recent reduce, agent drops, and post-reduce baseline capture', () => {
+    expect(decideChannel1(channel1Input({ hasRecentReduce: true })).verdictReason).toBe('recent-reduce-refresh')
+    expect(decideChannel1(channel1Input({ agentDropsAppliedThisPass: true })).verdictReason).toBe('agent-drops-applied')
+    expect(decideChannel1(channel1Input({ postReduceGracePending: true })).verdictReason)
+      .toBe('post-reduce-baseline-pending')
+  })
+
+  it('keeps post-reduce grace until regrowth reaches the refire threshold or the band escalates', () => {
+    const held = decideChannel1(channel1Input({
+      baselineU: 70_000, // +20k over the post-reduce 50k baseline; threshold is 25k
+      baselineT: 200_000,
+      lastNudgeUndropped: 50_000,
+      lastNudgeLevel: 'gentle',
+      lastFireOrdinal: 0,
+      currentRealUserTurnCount: 10,
+      postReduceGraceBaselineU: 50_000,
+      postReduceGracePreLevel: 'gentle',
+    }))
+    expect(held.fire).toBe(false)
+    expect(held.dampeningState).toBe('post-reduce-grace')
+    expect(held.verdictReason).toBe('post-reduce-compliance-grace')
+    expect(held.graceGrowth).toBe(20_000)
+
+    const released = decideChannel1(channel1Input({
+      baselineU: 80_000, // +30k ≥ growth threshold 25k
+      baselineT: 200_000,
+      lastNudgeUndropped: 50_000,
+      lastNudgeLevel: 'gentle',
+      lastFireOrdinal: 0,
+      currentRealUserTurnCount: 10,
+      postReduceGraceBaselineU: 50_000,
+      postReduceGracePreLevel: 'gentle',
+    }))
+    expect(released.fire).toBe(true)
+    expect(released.clearPostReduceGrace).toBe(true)
+    expect(released.verdictReason).toBe('post-reduce-regrowth-reached')
+    expect(released.graceGrowth).toBe(30_000)
   })
 })
 
 describe('reminder copy — MC texts', () => {
-  it('renders the three channel1 levels and the sticky variant', () => {
-    expect(buildChannel1Reminder('gentle', 87_000, 5)).toContain('Housekeeping: 5 spent tool outputs (~87k tokens) are reclaimable')
+  it('renders the upstream gentle copy, the other levels, and the sticky variant', () => {
+    expect(buildChannel1Reminder('gentle', 87_000, 5))
+      .toContain('Housekeeping: 5 spent tool outputs (~87k tokens) are reclaimable. In your next batch, add one ctx_reduce that names the ones you no longer need.')
     expect(buildChannel1Reminder('firm', 87_000, 5)).toContain('Make a ctx_reduce pass now')
     expect(buildChannel1Reminder('urgent', 87_000, 5)).toContain('Call ctx_reduce now, before your next tool call')
     expect(buildChannel1Reminder('gentle', 87_000, 5, undefined, true)).toContain('Still unstamped:')
   })
 
-  it('appends the oldest-tag hint and renders channel2 as an imperative', () => {
-    const hint = buildChannel1Reminder('gentle', 87_000, 5, [{ tagNumber: 10 }, { tagNumber: 12 }])
-    expect(hint).toContain('Oldest: §10§, §12§.')
-    expect(buildChannel2Reminder(102_000, 249, [{ tagNumber: 1602 }])).toContain('Your next step: call ctx_reduce on the outputs you\'ve already used (249 spent tool outputs (~102k tokens))')
+  it('appends the upstream oldest-reclaimable hint with tool names and renders channel2', () => {
+    const hint = buildChannel1Reminder('gentle', 87_000, 5, [
+      { tagNumber: 10, toolName: 'pwsh' },
+      { tagNumber: 12, toolName: 'read' },
+    ])
+    expect(hint).toContain('oldest reclaimable: §10§ pwsh · §12§ read.')
+    expect(buildChannel2Reminder(102_000, 249, [{ tagNumber: 1602, toolName: 'ctx_search' }]))
+      .toContain('249 spent tool outputs (~102k tokens)')
+    expect(buildChannel2Reminder(102_000, 249, [{ tagNumber: 1602, toolName: 'ctx_search' }]))
+      .toContain('oldest reclaimable: §1602§ ctx_search.')
   })
 
-  it('wraps every reminder in <system-reminder>', () => {
-    expect(buildChannel1Reminder('firm', 87_000, 5).startsWith('<system-reminder>')).toBe(true)
+  it('wraps Channel 1 with a leading blank line (tool-result append) and Channel 2 in a system-reminder', () => {
+    expect(buildChannel1Reminder('firm', 87_000, 5).startsWith('\n\n<system-reminder>')).toBe(true)
     expect(buildChannel2Reminder(87_000, 5).startsWith('<system-reminder>')).toBe(true)
+    expect(buildChannel1Reminder('firm', 87_000, 5).startsWith('<system-reminder>')).toBe(false)
+  })
+
+  it('appends the reminder to the last tool-result text block without mutating the input', () => {
+    const content = [
+      { type: 'text' as const, text: 'first' },
+      { type: 'text' as const, text: 'last' },
+    ]
+    const reminder = buildChannel1Reminder('gentle', 87_000, 5)
+    const withReminder = appendReminderToContent(content, reminder)
+    expect(content[1]?.text).toBe('last')
+    expect(withReminder[0]).toEqual({ type: 'text', text: 'first' })
+    expect(withReminder[1]).toEqual({ type: 'text', text: `last${reminder}` })
+    expect(contentTextTokens(withReminder)).toBe(Math.ceil(('firstlast' + reminder).length / 4))
+    expect(stripChannel1ReminderSpans(withReminder[1]?.type === 'text' ? withReminder[1].text : '')).toBe('last\n\n')
   })
 })
 
 describe('desk section', () => {
-  it('carries the long-term-partner frame, the stamping rules and the refire framing', () => {
+  it('carries the upstream v0.49.141 batching rules while keeping DSH user-message facts', () => {
     const desk = buildDeskSection(true)
     expect(desk).toContain('## Magic Context')
     expect(desk).toContain('long-term partner on this project')
     expect(desk).toContain('ctx_reduce')
-    expect(desk).toContain('Stamp as soon as an item has served its purpose, not at the end of the turn')
+    expect(desk).toContain('Stamp at most once per turn, at the end: add one `ctx_reduce` to the last batch of tool calls your turn makes')
+    expect(desk).toContain('naming every large item you no longer need for the work ahead')
+    expect(desk).toContain('A stamp takes effect only at the next sweep, so stamping on every step costs output and saves nothing')
+    expect(desk).toContain('Never call it on its own after your final answer')
+    expect(desk).toContain('takes one more model request, which reads the whole prompt again')
+    expect(desk).toContain("When Magic Context's reminder arrives in the middle of a turn, stamp in your next batch instead")
     expect(desk).toContain('you don\'t pick the moment, you only stamp')
     expect(desk).toContain('Reduction prompts are routine housekeeping')
     expect(desk).toContain('<system-reminder>')
+    expect(desk).not.toContain('Stamp as soon as an item has served its purpose, not at the end of the turn')
     // Handles belong to tool results only: a user message carries none, so the
     // copy must not promise one (the desk text is the model's contract).
     expect(desk).toContain('Every tool output lands on it')
     expect(desk).toContain('they carry no handle')
     expect(desk).not.toContain('Every message and every tool output')
-    expect(desk).not.toContain('Never stamp a user message')
+    expect(desk).not.toContain('a large paste inside one is fine')
     // Compaction belongs to the adapter: an observed runaway model (a long backend
     // session, 2026-10-08 16:48) answered a long turn with a Claude-Code `<analysis>`/
     // `<summary>` checkpoint block, i.e. it continued a compaction template. The
@@ -129,6 +248,49 @@ describe('tracker and message helpers', () => {
     expect(tracker.state('s2').realUserTurnCount).toBe(0)
   })
 
+  it('drives Channel 1 cadence through the tracker and holds after ctx_reduce until the next step refreshes', () => {
+    const tracker = new ReduceNudgeTracker()
+    const first = tracker.decideAfterTool('s1', { undroppedTokens: 50_000, tailTokens: 200_000 })
+    expect(first.fire).toBe(true)
+    expect(first.level).toBe('gentle')
+
+    const heldByCadence = tracker.decideAfterTool('s1', { undroppedTokens: 75_000, tailTokens: 200_000 })
+    expect(heldByCadence.fire).toBe(false)
+    expect(heldByCadence.verdictReason).toBe('sticky-turn-floor')
+    for (let turn = 1; turn <= 5; turn += 1) tracker.observeUserMessage('s1', `m${turn}`)
+    const refired = tracker.decideAfterTool('s1', { undroppedTokens: 75_000, tailTokens: 200_000 })
+    expect(refired.fire).toBe(true)
+    expect(refired.sticky).toBe(true)
+
+    tracker.markReduceCompleted('s1')
+    const recent = tracker.decideAfterTool('s1', { undroppedTokens: 20_000, tailTokens: 200_000 })
+    expect(recent.fire).toBe(false)
+    expect(recent.verdictReason).toBe('recent-reduce-refresh')
+
+    tracker.observePreStep('s1')
+    const grace = tracker.decideAfterTool('s1', { undroppedTokens: 20_000, tailTokens: 200_000 })
+    expect(grace.fire).toBe(false)
+    expect(grace.verdictReason).toBe('post-reduce-compliance-grace')
+    expect(tracker.state('s1').channel1.postReduceGraceBaselineU).toBe(20_000)
+  })
+
+  it('suppresses the pass that applied queued drops, then evaluates after the next pre-step', () => {
+    const tracker = new ReduceNudgeTracker()
+    tracker.observeUserMessage('s1', 'm1')
+    tracker.decideAfterTool('s1', { undroppedTokens: 80_000, tailTokens: 200_000 })
+    tracker.markReduceCompleted('s1')
+    tracker.observePreStep('s1')
+    tracker.notePassLandedDrops('s1', true)
+    const passApplied = tracker.decideAfterTool('s1', { undroppedTokens: 20_000, tailTokens: 200_000 })
+    expect(passApplied.fire).toBe(false)
+    expect(passApplied.verdictReason).toBe('agent-drops-applied')
+
+    tracker.observePreStep('s1')
+    const next = tracker.decideAfterTool('s1', { undroppedTokens: 20_000, tailTokens: 200_000 })
+    expect(next.fire).toBe(false)
+    expect(next.verdictReason).toBe('post-reduce-compliance-grace')
+  })
+
   it('detects the desk section and appends to the last text block', () => {
     const message = { id: 'm1', role: 'system', content: [{ type: 'text', text: 'system head' }] }
     expect(messageHasDeskSection(message)).toBe(false)
@@ -139,19 +301,13 @@ describe('tracker and message helpers', () => {
   })
 })
 
-describe('injectReduceGuidance wiring — the sticky gap survives the real call site', () => {
+describe('injectReduceGuidance wiring — only Channel 2 remains in system-prompt context', () => {
   /**
-   * 2026-10-25 live incident, pinned: the SystemPrompt context provider called
-   * reduceTracker.record(sessionId, nudge, 0) — a literal turn — so
-   * lastOrdinalTurn never advanced and the same-band sticky gap read as the
-   * WHOLE realUserTurnCount. Any session past 5 user turns re-fired its
-   * channel2 reminder on EVERY system-prompt assembly (33 reminders in 11
-   * minutes on one session, each double-journaled by the host's assemble →
-   * preStep-append → reassemble cycle). The pure decideReduceNudge tests above
-   * stayed green because they hand-feed lastOrdinalTurn; this test drives the
-   * actual wiring.
+   * Channel 1 moved to tools/post-execute (appended to the just-finished tool
+   * result). The SystemPrompt context provider now renders only Channel 2 and
+   * keeps the 5-real-user-turn sticky cadence that the real call site relies on.
    */
-  it('records the real user-turn count, so same-band reminders hold between assemblies and refire only after 5 user turns', () => {
+  it('fires Channel 2 once, holds on the host double assembly, and refires after 5 user turns', () => {
     // Capture the dynamic context provider registered with the SystemPrompt service.
     let render: ((assembly: unknown) => string) | undefined
     const systemPrompt = {
@@ -165,7 +321,7 @@ describe('injectReduceGuidance wiring — the sticky gap survives the real call 
     const ctx = { inject: (_deps: readonly string[], fn: (scope: unknown) => void) => { fn(scope) } }
 
     // One tagged, undropped tool result worth exactly 60k tokens: severity 100%
-    // over the 60k tail floor and past the 50k channel2 floor → band channel2.
+    // over the 60k tail floor and past the 50k Channel 2 floor.
     const session = {
       id: 's1',
       snapshotEvents: () => [
@@ -197,17 +353,16 @@ describe('injectReduceGuidance wiring — the sticky gap survives the real call 
     const text = render as (assembly: unknown) => string
     const nudges = () => entries.filter(entry => entry.summary.startsWith('reduce nudge')).length
 
-    // Six real user turns already — the precondition that made the literal-0
-    // call site fire on every single assembly.
+    // Six real user turns already.
     for (let turn = 1; turn <= 6; turn += 1) tracker.observeUserMessage('s1', `m${turn}`)
 
-    // First assembly of the turn: fires channel2 exactly once.
+    // First assembly of the turn: fires Channel 2 exactly once.
     expect(text(assembly)).toContain('Your next step: call ctx_reduce')
-    expect(tracker.state('s1').lastOrdinalTurn).toBe(6)
+    expect(tracker.state('s1').channel2.lastFireTurn).toBe(6)
+    expect(tracker.state('s1').channel2.ordinal).toBe(1)
     expect(nudges()).toBe(1)
 
-    // The host's per-step double assembly (assemble → preStep append →
-    // reassemble), same band, 0 turns later: held — no reminder, no journal row.
+    // The host's per-step double assembly, same band, 0 turns later: held — no reminder, no journal row.
     expect(text(assembly)).toBe('')
     expect(nudges()).toBe(1)
 
@@ -218,12 +373,11 @@ describe('injectReduceGuidance wiring — the sticky gap survives the real call 
     }
     expect(nudges()).toBe(1)
 
-    // The 5th user turn past the last ordinal: refires, ordinal 2, and the
-    // recorded turn advanced with it.
+    // The 5th user turn past the last fire: refires, ordinal 2, and the recorded turn advanced with it.
     tracker.observeUserMessage('s1', 'm11')
     expect(text(assembly)).toContain('Your next step: call ctx_reduce')
-    expect(tracker.state('s1').lastOrdinal).toBe(2)
-    expect(tracker.state('s1').lastOrdinalTurn).toBe(11)
+    expect(tracker.state('s1').channel2.lastFireTurn).toBe(11)
+    expect(tracker.state('s1').channel2.ordinal).toBe(2)
     expect(nudges()).toBe(2)
   })
 })

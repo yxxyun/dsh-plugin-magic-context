@@ -53,6 +53,7 @@ import {
   readUsageFields,
   requestContextOf,
   tagToolResultContent,
+  toolNameForCallId,
   type ContentBlock,
   type Session,
   type SessionEvent,
@@ -71,7 +72,12 @@ import {
 } from './dsh/tool-bridge.ts'
 import type { SessionQueryLike } from './core/message-search.ts'
 import type { SessionQueryReadLike } from './core/session-history.ts'
-import { ReduceNudgeTracker } from './dsh/reduce-guidance.ts'
+import {
+  appendReminderToContent,
+  buildChannel1Reminder,
+  contentTextTokens,
+  ReduceNudgeTracker,
+} from './dsh/reduce-guidance.ts'
 import { registerCtxStatusCommand } from './dsh/status-command.ts'
 import { registerCtxRecompCommand } from './dsh/recomp.ts'
 import { registerCtxFlushCommand } from './dsh/flush-command.ts'
@@ -87,7 +93,13 @@ import { liveJournal } from './dsh/live-journal.ts'
 import { createTelemetryService } from './dsh/telemetry.ts'
 import { createDashboardService } from './dsh/dashboard.ts'
 import { openMemoryLane } from './dsh/memory-lane.ts'
-import { injectReduceGuidance, observeSystemPrompt, preStepListener, type PreStepProjects } from './dsh/pre-step.ts'
+import {
+  injectReduceGuidance,
+  measureReduceTail,
+  observeSystemPrompt,
+  preStepListener,
+  type PreStepProjects,
+} from './dsh/pre-step.ts'
 import { ensureDreamSchedules, runDueDreamTasks } from './core/dream-runner.ts'
 import { buildDreamHandlers } from './dsh/dream-handlers.ts'
 import { resolveDreamConfig } from './dsh/dream-config.ts'
@@ -956,8 +968,9 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
   on(DSH_EVENTS.postToolExecute, async (exec: PostToolExecuteExec, result: PostToolExecuteResult, next: () => Promise<WaterfallDecision>) => {
     const decision = await next()
     if (decision.kind !== 'accept' || 'value' in decision || result.isError) return decision
-    const sessionId = exec.agent?.session.id
-    if (sessionId === undefined) return decision
+    const session = exec.agent?.session
+    if (session === undefined) return decision
+    const sessionId = session.id
     const base = decision.content ?? result.content
     // Nothing to tag (a result without content blocks); the decision is
     // already the host's, so it passes through unchanged.
@@ -983,7 +996,53 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
       })
       return decision
     }
-    return { kind: 'accept', content: tagToolResultContent(base, tagPrefix, tag) }
+    const taggedContent = tagToolResultContent(base, tagPrefix, tag)
+    if (liveBoolean(config.reduceGuidance, true)) {
+      let toolName: string | undefined
+      try {
+        toolName = toolNameForCallId(session, exec.callId)
+        if (toolName === 'ctx_reduce') {
+          // Upstream tool.execute.after: the queued drops belong to the next
+          // refresh; hold Channel 1 and remember the band visible before it.
+          reduceTracker.markReduceCompleted(sessionId)
+        } else {
+          const measurement = measureReduceTail(session, stores, sessionId)
+          const nudge = reduceTracker.decideAfterTool(sessionId, {
+            undroppedTokens: measurement.undroppedTokens,
+            // The just-finished result is not on the surface yet. Upstream
+            // counts it in T only (newest output is not reclaimable input U).
+            tailTokens: measurement.liveTailTokens + contentTextTokens(taggedContent),
+          })
+          if (nudge.fire) {
+            const reminder = buildChannel1Reminder(
+              nudge.level,
+              nudge.undroppedTokens,
+              measurement.reclaimableCount,
+              measurement.hints,
+              nudge.sticky,
+            )
+            journal?.info('pass', `reduce nudge (${nudge.level})`, {
+              decision: 'reduce-nudge',
+              band: nudge.band,
+              channel: 1,
+              tailToolTokens: nudge.tailTokens,
+              undroppedTokens: nudge.undroppedTokens,
+              verdict: nudge.verdictReason,
+              dampening: nudge.dampeningState,
+              sticky: nudge.sticky,
+            }, sessionId)
+            return { kind: 'accept', content: appendReminderToContent(taggedContent, reminder) }
+          }
+        }
+      } catch (error) {
+        // A nudge is advisory: a failed measurement must never fail the tool
+        // result or lose the §N§ tag that was already allocated above.
+        journal?.warn('pass', `reduce nudge skipped for ${toolName ?? 'tool'}: ${errText(error)}`, {
+          tool: toolName,
+        }, sessionId)
+      }
+    }
+    return { kind: 'accept', content: taggedContent }
   })
 
   // ── Reduce guidance through the SystemPrompt service (MC parity) ──────────

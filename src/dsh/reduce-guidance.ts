@@ -4,7 +4,8 @@
  *   - `agents/magic-context-prompt.ts`  (the desk section injected into the
  *     system prompt: long-term-partner frame + stamping mechanics),
  *   - `hooks/magic-context/ctx-reduce-nudge.ts` (Channel 1/2 reminders with
- *     the gentle/firm/urgent bands and their exact thresholds).
+ *     the gentle/firm/urgent bands, their exact thresholds, and the Channel 1
+ *     grace/cadence state machine).
  *
  * Why prompt at all: in this adapter `ctx_reduce` is AGENT-driven housekeeping
  * — routine tool outputs are reclaimed only on model stamps or in the
@@ -15,12 +16,17 @@
  *
  * Adapter deltas (each documented at the site): caveman is not ported here;
  * the markings list names OUR records; the memoryEnabled switch follows the
- * adapter's memory gate.
+ * adapter's memory gate; Channel 1 rides the just-finished tool result while
+ * Channel 2 keeps the existing system-prompt context delivery.
  */
+import type { ContentBlock } from './seams.ts'
 
 /** ── Thresholds (exact MC constants, ctx-reduce-nudge.ts) ───────────────── */
+export const CHANNEL1_SENTINEL = '<system-reminder>'
+export const TOKENS_PER_BYTE = 0.25
 export const CHANNEL1_MIN_TOKENS = 60_000
 export const CHANNEL1_FLOOR_TOKENS = 25_000
+export const CHANNEL1_REFIRE_FLOOR_TOKENS = 25_000
 const S_GENTLE = 0.2
 const S_FIRM = 0.4
 const S_URGENT = 0.6
@@ -29,93 +35,297 @@ export const CHANNEL2_FLOOR_TOKENS = 50_000
 /** Same-band sticky reminders re-fire at most every N real user turns. */
 export const CHANNEL1_STICKY_REAL_USER_TURN_GAP = 5
 
-export type NudgeLevel = 'gentle' | 'firm' | 'urgent'
-export type NudgeBand = 'quiet' | NudgeLevel | 'channel2'
+export type Channel1Level = 'gentle' | 'firm' | 'urgent'
+export type NudgeLevel = Channel1Level
+export type NudgeBand = 'quiet' | Channel1Level | 'channel2'
+export type Channel1Band = Exclude<NudgeBand, 'channel2'>
 
-export interface ReduceNudgeInput {
-  /** Tokens of ALL tagged tool outputs in the tail (dropped ones excluded). */
-  readonly tailToolTokens: number
-  /** Tokens of tagged tool outputs that are NOT yet placeholders. */
-  readonly undroppedTokens: number
-  /** Monotonic count of real user turns observed so far. */
-  readonly realUserTurnCount: number
-  /** The previous decision's band/ordinal (absent before the first nudge). */
-  readonly lastBand?: NudgeBand
-  readonly lastOrdinal?: number
-  readonly lastOrdinalTurn?: number
+export function channel1RefireTokens(tailTokens: number): number {
+  const scaled = Math.round(0.08 * Math.max(0, tailTokens))
+  return Math.max(CHANNEL1_REFIRE_FLOOR_TOKENS, scaled)
 }
 
-export interface ReduceNudgeDecision {
-  readonly band: NudgeBand
-  /** Fire a reminder this pass (band !== quiet and the refire rules allow). */
-  readonly fire: boolean
-  readonly level?: NudgeLevel | 'channel2'
-  readonly sticky: boolean
-  readonly ordinal: number
+export function isDroppedToolOutput(output: string): boolean {
+  const head = output
+    .trimStart()
+    .replace(/^§\d+§\s*/, '')
+    .slice(0, 16)
+    .toLowerCase()
+  return head.startsWith('[dropped') || head.startsWith('[truncated')
 }
 
-/** MC nudgeBand: the severity ladder over the undropped share of the tail. */
-export function nudgeBand(undroppedTokens: number, tailToolTokens: number): NudgeBand {
-  if (tailToolTokens < CHANNEL1_MIN_TOKENS || undroppedTokens < CHANNEL1_FLOOR_TOKENS) {
+const CHANNEL1_REMINDER_CLOSE = '</system-reminder>'
+
+/** Upstream tail-hygiene-walk.ts: reminders appended to a tool result are
+ *  talking to the model, not reclaimable tool content. */
+export function stripChannel1ReminderSpans(output: string): string {
+  let stripped = output
+  while (stripped.endsWith(CHANNEL1_REMINDER_CLOSE)) {
+    const opener = stripped.lastIndexOf(CHANNEL1_SENTINEL)
+    if (opener < 0) break
+    stripped = stripped.slice(0, opener)
+  }
+  return stripped
+}
+
+export function tailToolTokensFromStrings(outputs: readonly string[]): number {
+  let bytes = 0
+  for (const output of outputs) {
+    if (isDroppedToolOutput(stripChannel1ReminderSpans(output))) continue
+    bytes += Buffer.byteLength(stripChannel1ReminderSpans(output))
+  }
+  return Math.round(bytes * TOKENS_PER_BYTE)
+}
+
+export function toolOutputTokens(output: string): number {
+  return Math.ceil(stripChannel1ReminderSpans(output).length / 4)
+}
+
+/** The MC severity ladder over the undropped share of the tail. */
+function channel1Band(undroppedTokens: number, tailTokens: number): Channel1Band {
+  if (tailTokens < CHANNEL1_MIN_TOKENS || undroppedTokens < CHANNEL1_FLOOR_TOKENS) {
     return 'quiet'
   }
-  const severity = Math.min(1, Math.max(0, undroppedTokens / Math.max(tailToolTokens, 1)))
-  if (undroppedTokens >= CHANNEL2_FLOOR_TOKENS && severity >= CHANNEL2_SEVERITY_THRESHOLD) return 'channel2'
+  const severity = Math.min(1, Math.max(0, undroppedTokens / Math.max(tailTokens, 1)))
   if (severity >= S_URGENT) return 'urgent'
   if (severity >= S_FIRM) return 'firm'
   if (severity >= S_GENTLE) return 'gentle'
   return 'quiet'
 }
 
-function bandRank(band: NudgeBand | undefined): number {
-  if (band === undefined || band === 'quiet') return 0
-  if (band === 'channel2') return 4
-  return { gentle: 1, firm: 2, urgent: 3 }[band]
+export function nudgeBand(undroppedTokens: number, tailTokens: number): NudgeBand {
+  const base = channel1Band(undroppedTokens, tailTokens)
+  const severity = Math.min(1, Math.max(0, undroppedTokens / Math.max(tailTokens, 1)))
+  return base === 'urgent' &&
+    undroppedTokens >= CHANNEL2_FLOOR_TOKENS &&
+    severity >= CHANNEL2_SEVERITY_THRESHOLD
+    ? 'channel2'
+    : base
 }
 
-/**
- * MC decideChannel1: band + the refire rules (a new or higher band always
- * fires; the same band only re-fires every STICKY_GAP user turns).
- */
-export function decideReduceNudge(input: ReduceNudgeInput): ReduceNudgeDecision {
-  const band = nudgeBand(input.undroppedTokens, input.tailToolTokens)
-  const lastOrdinal = input.lastOrdinal ?? 0
-  if (band === 'quiet') return { band, fire: false, sticky: false, ordinal: lastOrdinal }
-  const sameBand = input.lastBand === band && lastOrdinal > 0
-  const advanced = bandRank(band) > bandRank(input.lastBand)
-  const deescalated = lastOrdinal > 0 && bandRank(band) < bandRank(input.lastBand)
-  const turnGap = input.realUserTurnCount - (input.lastOrdinalTurn ?? Number.NEGATIVE_INFINITY)
-  // MC: same-band and de-escalated bands are sticky — re-fire at most every GAP turns.
-  const fire = (!sameBand && !deescalated) || advanced || turnGap >= CHANNEL1_STICKY_REAL_USER_TURN_GAP
+const LEVEL_RANK: Record<Channel1Level, number> = { gentle: 1, firm: 2, urgent: 3 }
+
+export type Channel1DampeningState =
+  | 'none'
+  | 'baseline-hold'
+  | 'post-reduce-grace'
+  | 'band-hysteresis'
+  | 'cadence'
+  | 'sticky-floor'
+
+export type Channel1VerdictReason =
+  | 'baseline-unevaluable'
+  | 'recent-reduce-refresh'
+  | 'agent-drops-applied'
+  | 'post-reduce-baseline-pending'
+  | 'post-reduce-compliance-grace'
+  | 'tail-below-minimum'
+  | 'reclaimable-below-floor'
+  | 'ratio-below-gentle'
+  | 'band-deescalation'
+  | 'cadence-growth'
+  | 'sticky-turn-floor'
+  | 'band-crossing'
+  | 'cadence-refire'
+  | 'post-reduce-regrowth-reached'
+  | 'post-reduce-band-escalation'
+
+export interface Channel1DecisionInput {
+  readonly baselineU: number
+  readonly baselineT: number
+  readonly turnDeltaU: number
+  readonly turnDeltaT: number
+  readonly lastNudgeUndropped: number
+  readonly lastNudgeLevel: Channel1Level | ''
+  readonly lastFireOrdinal?: number
+  readonly currentRealUserTurnCount?: number
+  readonly hasRecentReduce: boolean
+  readonly agentDropsAppliedThisPass?: boolean
+  readonly postReduceGracePending?: boolean
+  readonly postReduceGraceBaselineU?: number
+  readonly postReduceGracePreLevel?: Channel1Level | ''
+  readonly evaluable?: boolean
+  readonly generationInvalidated?: boolean
+}
+
+export interface Channel1Decision {
+  readonly fire: boolean
+  /** Re-fires inside an already-observed band always use the calm one-line copy. */
+  readonly sticky: boolean
+  readonly level: Channel1Level
+  readonly band: Channel1Band
+  readonly undroppedTokens: number
+  readonly tailTokens: number
+  readonly severity: number
+  readonly graceBaselineU: number | null
+  readonly graceGrowth: number
+  readonly growthThreshold: number
+  readonly cadenceGrowth: number
+  readonly stickyTurnsRemaining: number
+  readonly dampeningState: Channel1DampeningState
+  readonly verdictReason: Channel1VerdictReason
+  readonly nextLastNudge: number
+  /** The currently observed band, not merely the last band that emitted copy. */
+  readonly nextLastNudgeLevel: Channel1Level | ''
+  /** True once post-reduce grace has ended and its durable fields should be cleared. */
+  readonly clearPostReduceGrace: boolean
+}
+
+/** Exact upstream v0.49.141 `decideChannel1` state machine. The DSH adapter
+ *  supplies currently measured tail totals as baselineU/T with zero delta;
+ *  grace, cadence, hysteresis and sticky-turn rules live here unchanged. */
+export function decideChannel1(input: Channel1DecisionInput): Channel1Decision {
+  const tailTokens = Math.max(0, input.baselineT + input.turnDeltaT)
+  const undroppedTokens = Math.min(tailTokens, Math.max(0, input.baselineU + input.turnDeltaU))
+  const severity = Math.min(1, Math.max(0, undroppedTokens / Math.max(tailTokens, 1)))
+  const previousLevel = input.lastNudgeLevel
+  let lastNudge = Math.max(0, input.lastNudgeUndropped)
+  let nextLevel = previousLevel
+  let clearPostReduceGrace = false
+  const growthThreshold = channel1RefireTokens(tailTokens)
+  const graceBaselineU =
+    input.postReduceGraceBaselineU === undefined
+      ? null
+      : Math.max(0, input.postReduceGraceBaselineU)
+  const graceGrowth = graceBaselineU === null ? 0 : undroppedTokens - graceBaselineU
+  const cadenceGrowth = undroppedTokens - lastNudge
+  const currentTurn = input.currentRealUserTurnCount
+  const lastFireTurn = input.lastFireOrdinal
+  const stickyTurnsRemaining =
+    currentTurn === undefined || lastFireTurn === undefined || lastFireTurn > currentTurn
+      ? 0
+      : Math.max(0, CHANNEL1_STICKY_REAL_USER_TURN_GAP - (currentTurn - lastFireTurn))
+  const measuredBand = channel1Band(undroppedTokens, tailTokens)
+  const quiet = (
+    reason: Channel1VerdictReason,
+    dampeningState: Channel1DampeningState,
+    level: Channel1Level = measuredBand === 'quiet' ? 'gentle' : measuredBand,
+  ): Channel1Decision => ({
+    fire: false,
+    sticky: false,
+    level,
+    band: measuredBand,
+    undroppedTokens,
+    tailTokens,
+    severity,
+    graceBaselineU,
+    graceGrowth,
+    growthThreshold,
+    cadenceGrowth,
+    stickyTurnsRemaining,
+    dampeningState,
+    verdictReason: reason,
+    nextLastNudge: lastNudge,
+    nextLastNudgeLevel: nextLevel,
+    clearPostReduceGrace,
+  })
+
+  if (input.evaluable === false || input.generationInvalidated === true) {
+    return quiet('baseline-unevaluable', 'baseline-hold')
+  }
+  if (input.hasRecentReduce) return quiet('recent-reduce-refresh', 'baseline-hold')
+  if (input.agentDropsAppliedThisPass) {
+    return quiet('agent-drops-applied', 'baseline-hold')
+  }
+  if (input.postReduceGracePending) {
+    return quiet('post-reduce-baseline-pending', 'baseline-hold')
+  }
+
+  const level: Channel1Level | '' = measuredBand === 'quiet' ? '' : measuredBand
+  const previousRank = previousLevel === '' ? 0 : LEVEL_RANK[previousLevel]
+  const currentRank = level === '' ? 0 : LEVEL_RANK[level]
+  let graceReleaseReason: Channel1VerdictReason | null = null
+  if (graceBaselineU !== null) {
+    const preReduceLevel = input.postReduceGracePreLevel ?? previousLevel
+    const preReduceRank = preReduceLevel === '' ? 0 : LEVEL_RANK[preReduceLevel]
+    const regrowthReached = graceGrowth >= growthThreshold
+    const escalatedAbovePreReduceBand = currentRank > preReduceRank
+    if (!regrowthReached && !escalatedAbovePreReduceBand) {
+      return quiet('post-reduce-compliance-grace', 'post-reduce-grace')
+    }
+    clearPostReduceGrace = true
+    graceReleaseReason = regrowthReached
+      ? 'post-reduce-regrowth-reached'
+      : 'post-reduce-band-escalation'
+  }
+
+  if (level === '') {
+    nextLevel = ''
+    lastNudge = 0
+    if (tailTokens < CHANNEL1_MIN_TOKENS) {
+      return quiet('tail-below-minimum', 'none')
+    }
+    if (undroppedTokens < CHANNEL1_FLOOR_TOKENS) {
+      return quiet('reclaimable-below-floor', 'none')
+    }
+    return quiet('ratio-below-gentle', 'none')
+  }
+
+  // A drop into a lower band is an observation, not a fresh crossing. Recording
+  // it quietly lets a later upward transition render one full reminder again.
+  if (currentRank < previousRank) {
+    nextLevel = level
+    lastNudge = undroppedTokens
+    return quiet('band-deescalation', 'band-hysteresis', level)
+  }
+
+  const crossedFromBelow = currentRank > previousRank
+  const cadenceReached = currentRank === previousRank && cadenceGrowth >= growthThreshold
+  const stickyTurnGapReached = stickyTurnsRemaining === 0
+  if (!crossedFromBelow && !cadenceReached) {
+    return quiet('cadence-growth', 'cadence', level)
+  }
+  if (!crossedFromBelow && !stickyTurnGapReached) {
+    return quiet('sticky-turn-floor', 'sticky-floor', level)
+  }
+
   return {
-    band,
-    fire,
-    ...(fire ? { level: band } : {}),
-    sticky: (sameBand || deescalated) && !advanced,
-    ordinal: fire ? lastOrdinal + 1 : lastOrdinal,
+    fire: true,
+    sticky: !crossedFromBelow,
+    level,
+    band: measuredBand,
+    undroppedTokens,
+    tailTokens,
+    severity,
+    graceBaselineU,
+    graceGrowth,
+    growthThreshold,
+    cadenceGrowth,
+    stickyTurnsRemaining,
+    dampeningState: 'none',
+    verdictReason: graceReleaseReason ?? (crossedFromBelow ? 'band-crossing' : 'cadence-refire'),
+    nextLastNudge: undroppedTokens,
+    nextLastNudgeLevel: level,
+    clearPostReduceGrace,
   }
 }
 
 /** ── Reminder copy (exact MC texts, buildChannel1/2Reminder) ─────────────── */
 export interface ReclaimHint {
   readonly tagNumber: number
+  readonly toolName?: string | null
 }
 
 function formatReclaimableOutputSummary(count: number, tokens: number): string {
-  const outputs = count <= 0
+  const outputCount = Math.max(0, Math.floor(count))
+  const outputs = outputCount === 0
     ? 'spent tool outputs'
-    : `${count} spent tool output${count === 1 ? '' : 's'}`
+    : `${outputCount} spent tool output${outputCount === 1 ? '' : 's'}`
   const thousands = Math.round(tokens / 1000)
   return `${outputs} (~${thousands}k tokens)`
 }
 
 function formatOldestReclaimableHint(hints?: readonly ReclaimHint[]): string {
   if (hints === undefined || hints.length === 0) return ''
-  return ` Oldest: ${hints.slice(0, 4).map(hint => `§${hint.tagNumber}§`).join(', ')}.`
+  const rendered = hints
+    .slice(0, 4)
+    .map(hint => `§${hint.tagNumber}§ ${hint.toolName ?? 'tool'}`)
+    .join(' · ')
+  return rendered.length > 0 ? `\noldest reclaimable: ${rendered}.` : ''
 }
 
 export function buildChannel1Reminder(
-  level: NudgeLevel,
+  level: Channel1Level,
   undroppedTokens: number,
   reclaimableOutputs: number,
   hints?: readonly ReclaimHint[],
@@ -124,14 +334,21 @@ export function buildChannel1Reminder(
   const summary = formatReclaimableOutputSummary(reclaimableOutputs, undroppedTokens)
   const hintText = formatOldestReclaimableHint(hints)
   if (sticky) {
-    return `<system-reminder>\nStill unstamped: ${summary}. Stamp the ones you've used with ctx_reduce now.${hintText}\n</system-reminder>`
+    return `\n\n<system-reminder>\nStill unstamped: ${summary}. Stamp the ones you've used with ctx_reduce now.${hintText}\n</system-reminder>`
   }
-  const body = level === 'gentle'
-    ? `Housekeeping: ${summary} are reclaimable. Stamp each output with ctx_reduce as soon as you've taken what you need from it; don't wait for the task to finish.`
-    : level === 'firm'
-      ? `${summary} are reclaimable. Make a ctx_reduce pass now over the outputs you've already used, then continue.`
-      : `${summary} are still unstamped. Call ctx_reduce now, before your next tool call, on every output you've already used.`
-  return `<system-reminder>\n${body}${hintText}\n</system-reminder>`
+  let body: string
+  switch (level) {
+    case 'gentle':
+      body = `Housekeeping: ${summary} are reclaimable. In your next batch, add one ctx_reduce that names the ones you no longer need.`
+      break
+    case 'firm':
+      body = `${summary} are reclaimable. Make a ctx_reduce pass now over the outputs you've already used, then continue.`
+      break
+    case 'urgent':
+      body = `${summary} are still unstamped. Call ctx_reduce now, before your next tool call, on every output you've already used.`
+      break
+  }
+  return `\n\n<system-reminder>\n${body}${hintText}\n</system-reminder>`
 }
 
 export function buildChannel2Reminder(
@@ -144,14 +361,38 @@ export function buildChannel2Reminder(
   return `<system-reminder>\nYour next step: call ctx_reduce on the outputs you've already used (${summary}). Then continue your task.${hintText}\n</system-reminder>`
 }
 
+/** ── Tool-result content helpers (Channel 1 lands on the tool output) ───── */
+export function appendReminderToContent(
+  content: readonly ContentBlock[],
+  reminder: string,
+): ContentBlock[] {
+  const blocks = content.map(block => (block.type === 'text' ? { ...block } : block))
+  for (let index = blocks.length - 1; index >= 0; index -= 1) {
+    const block = blocks[index]
+    if (block?.type === 'text') {
+      blocks[index] = { ...block, text: `${block.text}${reminder}` }
+      return blocks
+    }
+  }
+  return [...blocks, { type: 'text', text: reminder }]
+}
+
+export function contentTextTokens(content: readonly ContentBlock[]): number {
+  let chars = 0
+  for (const block of content) {
+    if (block.type === 'text') chars += block.text.length
+  }
+  return Math.ceil(chars / 4)
+}
+
 /** ── The desk section (system prompt; MC BASE_INTRO, adapter-markings) ──── */
 export function buildDeskSection(memoryEnabled: boolean): string {
   // MC text trimmed to the adapter's real surface: ctx_note/dreamer/caveman do
   // not exist here; the markings list names OUR records; `<session-history>`
-  // is our compartment/§C§ summary. The long-term-partner frame is kept in
-  // full — it exists to counter two trained priors (context scarcity, session
-  // = one task) that would otherwise make the agent treat reduce hints as
-  // danger signs.
+  // is our compartment/§C§ summary. The stamping paragraph follows upstream
+  // v0.49.141 (at most once per turn, last tool batch, never alone after the
+  // final answer); only the user-paste sentence is adapted to DSH's fact that
+  // user messages carry no tag.
   return `## Magic Context
 
 ### You are the user's long-term partner on this project — not a one-off hire
@@ -168,7 +409,7 @@ Because of this:
 
 Think of your context as a desk. Every tool output lands on it, and each item arrives with a §N§ tag (§1§, §42§) — the tag is the item's handle. The user's own messages are the conversation itself, not desk items: they carry no handle.
 
-When an item no longer needs to stay on the desk for the work ahead, stamp it: \`ctx_reduce\` with its tag. Stamping does not remove anything — the item stays on the desk, fully readable. From time to time, when stamped items have piled up and the desk needs room, Magic Context clears them all in one sweep; you don't pick the moment, you only stamp. Stamp as soon as an item has served its purpose, not at the end of the turn, and do it silently: nobody wants to read "I'll drop these outputs". An output is used once you've taken what you need from it into your reasoning or your answer.
+When an item no longer needs to stay on the desk for the work ahead, stamp it: \`ctx_reduce\` with its tag. Stamping does not remove anything — the item stays on the desk, fully readable. From time to time, when stamped items have piled up and the desk needs room, Magic Context clears them all in one sweep; you don't pick the moment, you only stamp. Stamp at most once per turn, at the end: add one \`ctx_reduce\` to the last batch of tool calls your turn makes, naming every large item you no longer need for the work ahead. A stamp takes effect only at the next sweep, so stamping on every step costs output and saves nothing. Never call it on its own after your final answer: a turn that ends in a tool call takes one more model request, which reads the whole prompt again. When Magic Context's reminder arrives in the middle of a turn, stamp in your next batch instead. Do it silently: nobody wants to read "I'll drop these outputs". Only tagged tool outputs can be stamped here: the user's own messages are not desk items. An output is used once you've taken what you need from it into your reasoning or your answer.
 
 Nothing stamped is ever lost. A cleared item goes to the archive — a recent one leaves a \`[dropped §N§]\` placeholder on the desk, an older one leaves nothing — and \`ctx_expand\` brings it back whole: text, tool input, tool output. Now and then Magic Context leaves a short reminder on the desk saying how much unstamped material is lying around. A reminder means stamping is overdue: act on it in your next step. It isn't a warning about the desk's size. The desk never gets smaller for it.
 
@@ -209,13 +450,50 @@ export function appendToLastText<M extends GuidanceMessage>(message: M, suffix: 
   return message
 }
 
-/** The per-session tracker (process memory; a restart just resets the counts) */
+/** ── Per-session tracker (process memory; a restart resets the counters) ── */
+export interface Channel1TrackerState {
+  lastNudgeUndropped: number
+  lastNudgeLevel: Channel1Level | ''
+  lastFireOrdinal?: number
+  postReduceGracePending: boolean
+  postReduceGraceBaselineU?: number
+  postReduceGracePreLevel?: Channel1Level | ''
+  reducedSinceRefresh: boolean
+  agentDropsAppliedThisPass: boolean
+}
+
+export interface Channel2TrackerState {
+  lastBand?: NudgeBand
+  ordinal: number
+  lastFireTurn?: number
+}
+
 export interface ReduceTrackerState {
   realUserTurnCount: number
   lastUserId?: string
-  lastBand?: NudgeBand
-  lastOrdinal: number
-  lastOrdinalTurn?: number
+  channel1: Channel1TrackerState
+  channel2: Channel2TrackerState
+}
+
+export interface ReduceTailMetrics {
+  undroppedTokens: number
+  tailTokens: number
+}
+
+export interface Channel2NudgeDecision {
+  readonly band: NudgeBand
+  readonly fire: boolean
+  readonly ordinal: number
+}
+
+function emptyChannel1(): Channel1TrackerState {
+  return {
+    lastNudgeUndropped: 0,
+    lastNudgeLevel: '',
+    postReduceGracePending: false,
+    reducedSinceRefresh: false,
+    agentDropsAppliedThisPass: false,
+  }
 }
 
 export class ReduceNudgeTracker {
@@ -233,19 +511,105 @@ export class ReduceNudgeTracker {
   state(sessionId: string): ReduceTrackerState {
     let state = this.sessions.get(sessionId)
     if (state === undefined) {
-      state = { realUserTurnCount: 0, lastOrdinal: 0 }
+      state = {
+        realUserTurnCount: 0,
+        channel1: emptyChannel1(),
+        channel2: { ordinal: 0 },
+      }
       this.sessions.set(sessionId, state)
     }
     return state
   }
 
-  record(sessionId: string, decision: ReduceNudgeDecision, turn: number): void {
-    const state = this.state(sessionId)
-    if (decision.fire) {
-      state.lastBand = decision.band
-      state.lastOrdinalTurn = turn
+  /** A new model request starts. A reduce hold lasts through the step that
+   *  called ctx_reduce; the next request is the refresh point at which the
+   *  queued drops have landed, so post-reduce grace can capture its baseline. */
+  observePreStep(sessionId: string): void {
+    const channel1 = this.state(sessionId).channel1
+    channel1.agentDropsAppliedThisPass = false
+    if (channel1.reducedSinceRefresh) {
+      channel1.reducedSinceRefresh = false
+      channel1.postReduceGracePending = true
     }
-    state.lastOrdinal = decision.ordinal
+  }
+
+  /** Record whether this pass's landPendingDrops actually replaced nodes. */
+  notePassLandedDrops(sessionId: string, landed: boolean): void {
+    if (!landed) return
+    const channel1 = this.state(sessionId).channel1
+    channel1.agentDropsAppliedThisPass = true
+    channel1.reducedSinceRefresh = false
+    channel1.postReduceGracePending = true
+  }
+
+  /** The ctx_reduce tool just completed: its queued drops belong to the next
+   *  refresh, so hold Channel 1 until then and remember the pre-reduce band. */
+  markReduceCompleted(sessionId: string, preReduceLevel?: Channel1Level): void {
+    const channel1 = this.state(sessionId).channel1
+    channel1.reducedSinceRefresh = true
+    channel1.postReduceGracePending = true
+    channel1.postReduceGraceBaselineU = undefined
+    channel1.postReduceGracePreLevel = preReduceLevel ?? channel1.lastNudgeLevel
+  }
+
+  /** Evaluate + record Channel 1 at a tool-result boundary. The just-finished
+   *  output is excluded by the caller from undroppedTokens and included in
+   *  tailTokens (it is the newest, not-yet-protected part of T). */
+  decideAfterTool(sessionId: string, metrics: ReduceTailMetrics): Channel1Decision {
+    const state = this.state(sessionId)
+    const channel1 = state.channel1
+    if (!channel1.reducedSinceRefresh && !channel1.agentDropsAppliedThisPass && channel1.postReduceGracePending) {
+      // Upstream captures the post-reduce baseline on the first measured
+      // refresh; DSH's next tool boundary is its first such measurement.
+      channel1.postReduceGracePending = false
+      channel1.postReduceGraceBaselineU = metrics.undroppedTokens
+    }
+    const decision = decideChannel1({
+      baselineU: metrics.undroppedTokens,
+      baselineT: metrics.tailTokens,
+      turnDeltaU: 0,
+      turnDeltaT: 0,
+      lastNudgeUndropped: channel1.lastNudgeUndropped,
+      lastNudgeLevel: channel1.lastNudgeLevel,
+      ...channel1.lastFireOrdinal === undefined ? {} : { lastFireOrdinal: channel1.lastFireOrdinal },
+      currentRealUserTurnCount: state.realUserTurnCount,
+      hasRecentReduce: channel1.reducedSinceRefresh,
+      ...channel1.agentDropsAppliedThisPass ? { agentDropsAppliedThisPass: true } : {},
+      ...channel1.postReduceGracePending ? { postReduceGracePending: true } : {},
+      ...channel1.postReduceGraceBaselineU === undefined ? {} : { postReduceGraceBaselineU: channel1.postReduceGraceBaselineU },
+      ...channel1.postReduceGracePreLevel === undefined ? {} : { postReduceGracePreLevel: channel1.postReduceGracePreLevel },
+    })
+    channel1.lastNudgeUndropped = decision.nextLastNudge
+    channel1.lastNudgeLevel = decision.nextLastNudgeLevel
+    if (decision.clearPostReduceGrace) {
+      channel1.postReduceGracePending = false
+      channel1.postReduceGraceBaselineU = undefined
+      channel1.postReduceGracePreLevel = undefined
+    }
+    if (decision.fire) channel1.lastFireOrdinal = state.realUserTurnCount
+    return decision
+  }
+
+  /** Channel 2 keeps its system-prompt-context delivery and the existing
+   *  same-band sticky cadence (at most once per 5 real user turns). */
+  decideChannel2(sessionId: string, metrics: ReduceTailMetrics): Channel2NudgeDecision {
+    const state = this.state(sessionId)
+    const channel1 = state.channel1
+    if (channel1.reducedSinceRefresh || channel1.agentDropsAppliedThisPass) {
+      return { band: 'quiet', fire: false, ordinal: state.channel2.ordinal }
+    }
+    const band = nudgeBand(metrics.undroppedTokens, metrics.tailTokens)
+    if (band !== 'channel2') return { band, fire: false, ordinal: state.channel2.ordinal }
+    const channel2 = state.channel2
+    const advanced = channel2.lastBand !== 'channel2'
+    const gap = state.realUserTurnCount - (channel2.lastFireTurn ?? Number.NEGATIVE_INFINITY)
+    const fire = advanced || gap >= CHANNEL1_STICKY_REAL_USER_TURN_GAP
+    if (fire) {
+      channel2.lastBand = 'channel2'
+      channel2.lastFireTurn = state.realUserTurnCount
+      channel2.ordinal += 1
+    }
+    return { band, fire, ordinal: channel2.ordinal }
   }
 
   forget(sessionId: string): void {
