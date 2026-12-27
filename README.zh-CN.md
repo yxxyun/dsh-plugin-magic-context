@@ -13,16 +13,32 @@ m[0]/m[1] 基线。
 
 本仓库是 **yxxyun 的独立线**（`github.com/yxxyun/dsh-plugin-magic-context`），2026-12-15 已脱离
 原 fork 网络。对齐账本跟进到 Magic Context **v0.49.141**，宿主基线 **DSH 0.4.0-rc.1**（兼容
-0.3.0-rc.4+）。本提交状态：adapter **0.12.1**、自有 store **schema v22**、**208 个测试文件 / 2,050 个用例**。
+0.3.0-rc.4+）。本提交状态：adapter **0.12.1**、自有 store **schema v23**、**208 个测试文件 / 2,055 个用例**。
 
-> **请从本仓库安装，不要从 npm registry 安装。** npm 上的同名包
+> **本线请从插件市场索引或本地 checkout 安装，不要从 npm registry 安装。** npm 上的同名包
 > `dsh-plugin-magic-context` 目前属于原作者仓库（`wk544863858/dsh-plugin-magic-context`，
-> 0.11.4），不含本线改动。本线尚未以自己的 npm 包名发布；发布渠道、命名约束与发版步骤见
+> 0.11.4），不含本线改动。本线以固定提交的预构建 Git 快照分发；发布渠道、命名约束与发版步骤见
 > [docs/publishing.md](docs/publishing.md)。
 
 需要 **Node ≥ 22.19**（CI 覆盖 22.x / 24.x）以及 **DSH `^0.3.0-rc.4 || ^0.4.0-rc.1`** 宿主。
 
 ## 安装
+
+### 推荐：从插件市场索引安装
+
+在 DSH 中添加这个 format-1 索引源：
+
+```text
+https://yxxyun.github.io/dsh-plugin-magic-context/index.json
+```
+
+打开 **插件 → 实验性插件 → 自定义插件市场 → 发现 → 添加索引源**，粘贴该地址，然后安装 **Magic Context**。
+仓库的 Pages 来源设为 **GitHub Actions** 且稳定版 tag 跑完 `Publish plugin market` 工作流后，该索引由 GitHub Pages 提供。
+
+索引中的版本固定到 `market-packages` 分支上的完整 Git 提交，该提交的树就是解包后的预构建发行包，
+因此不依赖原作者名下的 npm 包名，也无需在本地构建。
+
+### 从本地 checkout 安装
 
 ```bash
 git clone https://github.com/yxxyun/dsh-plugin-magic-context
@@ -188,7 +204,7 @@ src/
 ```
 
 - **两个 SQLite 库**，都在 `~/.local/share/cortexkit/magic-context-dsh-poc/`：
-  - `dsh-magic-context.db` — 适配器库，**schema v22**（tags、usage、pending drops、compartments、
+  - `dsh-magic-context.db` — 适配器库，**schema v23**（tags、usage、pending drops、compartments、
     baseline state、domains、dream schedule、journal 等）
   - `memories.db` — 自有语料库，**schema v96**（`MEMORY_SCHEMA_MAX_VERSION = 96`，在继承的
     v95 续号上加了 v96 一步）：项目记忆、全域行、画像、向量。与上游 `context.db` 无存储兼容义务。

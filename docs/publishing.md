@@ -2,6 +2,19 @@
 
 本文只记录当前可核查的事实与入口；各市场规则会变，操作前以对应仓库的 `CONTRIBUTING.md` / README 为准。
 
+## 2026-12-28 更新：自有 Git 快照索引（与 dsh-purge 同路线）
+
+- `.github/workflows/market.yml` 在推送稳定版 tag（`vX.Y.Z`）时执行完整门禁、构建、`npm pack`，把解包后的预构建包树提交到 `market-packages` 分支；每个快照提交不可变，提交信息为 `vX.Y.Z sha256:<tgz>`。
+- 随后 `scripts/build-market.mjs` 从这些快照生成官方 format-1 索引（`source.type="git"`，固定到完整 40 位 commit，`engines.dsh` 取自快照的 `package.json`），`market/validate.mjs` 用官方 `@deepseek-ai/dsh-plugin-market-index@0.4.0-rc.1` 校验并打印 `marketInstallTarget`。
+- 索引地址（仓库启用 Pages 并完成首次部署后）：`https://yxxyun.github.io/dsh-plugin-magic-context/index.json`。在 DSH「插件 → 实验性插件 → 自定义插件市场 → 发现 → 添加索引源」添加，然后安装 **Magic Context**。
+- 为什么不用 npm：`dsh-plugin-magic-context` 同名 npm 包仍属于原作者（2026-12-28 查 latest `0.11.5`，maintainer `wk544863858`），本仓库 `package.json` 为 `0.12.1` 且 `lib/` 在 `.gitignore` 中。Git 快照路线既不需要抢 npm 包名，也不需要用户构建 TypeScript。
+- 一次性设置：GitHub 仓库 **Settings → Pages → Build and deployment → Source** 选 **GitHub Actions**。2026-12-28 查该仓库 `has_pages: false`，尚未启用；启用前 workflow 的 Pages 部署步骤会失败。
+- 发布新版：提交改动后 `git tag v0.12.1 && git push origin v0.12.1`。市场工作流不依赖 npm 发布是否成功；tag 必须是 `main` 历史且与 `package.json` 版本一致。
+- `market-packages` 尚未创建；首次稳定版 tag 的 `snapshot` job 会创建它。预发布 tag（含 `-`）不会生成市场快照。
+- 现有 `.github/workflows/release.yml` 仍是 npm 路线，同名包归属原作者，推送 tag 时其中的 `npm publish` 可能失败；市场索引工作流独立运行，不依赖它成功。
+
+下文是 2026-12-21 的渠道核查与社区目录投稿路线；npm 同名冲突的判断仍然成立，自有索引采用上面的 Git 快照方案。
+
 ## 结论
 
 **npm 不是硬门槛，但它是这条线最省事的分发方式。** DSH 的打包指南给出三种分发方式：npm 预构建包、GitHub Release 的 `.tgz`、GitHub 源码（需要 `prepare` 脚本，且用户要为构建授权）。对本仓库来说：

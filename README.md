@@ -14,18 +14,37 @@ four-tier digests, reversible context reclaim, and a cache-aware m[0]/m[1] basel
 This is the **yxxyun standalone line** (`github.com/yxxyun/dsh-plugin-magic-context`). It was
 detached from the original fork network on 2026-12-15; the upstream parity ledger is tracked
 against Magic Context **v0.49.141** and the host against **DSH 0.4.0-rc.1** (with 0.3.0-rc.4+
-compatibility). State at this commit: adapter **0.12.1**, own store **schema v22**,
-**208 spec files / 2,050 tests**.
+compatibility). State at this commit: adapter **0.12.1**, own store **schema v23**,
+**208 spec files / 2,055 tests**.
 
-> **Install from this repository, not from npm.** The npm package name
+> **Install this line from the plugin market index or a local checkout, not from npm.** The npm package name
 > `dsh-plugin-magic-context` belongs to the original author's repository
 > (`wk544863858/dsh-plugin-magic-context`, 0.11.4) and does not contain this line's changes.
-> This line has not been published under its own npm name yet; channels, naming constraints
+> This line is distributed as pinned prebuilt Git snapshots; channels, naming constraints
 > and the release steps are in [docs/publishing.md](docs/publishing.md).
 
 Requires **Node ≥ 22.19** (CI covers 22.x and 24.x) and a **DSH `^0.3.0-rc.4 || ^0.4.0-rc.1`** host.
 
 ## Install
+
+### Recommended: install from the plugin market index
+
+Add this format-1 index source in DSH:
+
+```text
+https://yxxyun.github.io/dsh-plugin-magic-context/index.json
+```
+
+Open **Plugins → Experimental plugins → Custom plugin market → Discover → Add index source**,
+paste the URL, then install **Magic Context**. The index is served by GitHub Pages after the
+repository's Pages source is set to **GitHub Actions** and a stable release tag has run the
+`Publish plugin market` workflow.
+
+Index entries pin a full commit on the `market-packages` branch; that commit's tree is the
+unpacked prebuilt package, so the install does not depend on the npm package name owned by the
+upstream author and does not require a local build.
+
+### Install from a local checkout
 
 ```bash
 git clone https://github.com/yxxyun/dsh-plugin-magic-context
@@ -200,7 +219,7 @@ src/
 ```
 
 - **Two SQLite databases** in `~/.local/share/cortexkit/magic-context-dsh-poc/`:
-  - `dsh-magic-context.db` — adapter store, **schema v22** (tags, usage, pending drops,
+  - `dsh-magic-context.db` — adapter store, **schema v23** (tags, usage, pending drops,
     compartments, baseline state, domains, dream schedule, journal, …)
   - `memories.db` — own corpus, **schema v96** (`MEMORY_SCHEMA_MAX_VERSION = 96`, inherited
     v95 numbering plus the v96 step); project memories, global-domain rows, profile,
