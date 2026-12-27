@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Magic context">
+  <title>Magic context</title>
+  <defs>
+    <linearGradient id="mc-spark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7c5cff"/>
+      <stop offset="1" stop-color="#39c6ff"/>
+    </linearGradient>
+    <!-- The reclaimed slice: a real cut in the top layer, so the gap shows the
+         background instead of a white patch on dark themes. -->
+    <mask id="mc-cut">
+      <rect x="0" y="0" width="64" height="64" fill="#fff"/>
+      <path d="M26.4 13 L32 26.6 L37.6 13 Z" fill="#000"/>
+    </mask>
+  </defs>
+  <!-- Three stacked context layers, the top one parted by the cut. -->
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 40 L32 51 L52 40" stroke="#9aa4b2" stroke-width="4" opacity="0.55"/>
+    <path d="M12 32 L32 43 L52 32" stroke="#9aa4b2" stroke-width="4" opacity="0.8"/>
+    <path d="M12 24 L32 35 L52 24" stroke="url(#mc-spark)" stroke-width="4"/>
+    <path d="M12 16 L32 27 L52 16" stroke="url(#mc-spark)" stroke-width="4" mask="url(#mc-cut)"/>
+  </g>
+  <!-- The reclamation spark, above the parted layer. -->
+  <path d="M32 3 L33.6 9.4 L40 11 L33.6 12.6 L32 19 L30.4 12.6 L24 11 L30.4 9.4 Z" fill="url(#mc-spark)"/>
+</svg>

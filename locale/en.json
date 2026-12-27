@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Magic context",
+    "description": "Reclaim context without losing it: tool results and turns are tagged (§N§), ctx_reduce queues them for reclaim, the next reclaim pass replaces them with placeholders while ctx_expand restores the original text; an out-of-band historian folds older turns into compartments, and project memories live in the plugin's own local SQLite corpus, accessed with ctx_memory, ctx_note and ctx_search. The MC status pill in the composer dock opens the Magic Context panel; settings and the read-only dashboard live under Settings → Magic Context. The historian and background memory tasks make additional model requests on your configured route using the summarized conversation excerpts; plugin state is stored in local SQLite files under ~/.local/share/cortexkit/magic-context-dsh-poc/. Turning the plugin off stops injection and model requests and leaves the host's own compaction in charge; existing data is kept."
+  }
+}
