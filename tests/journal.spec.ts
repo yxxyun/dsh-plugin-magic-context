@@ -208,7 +208,10 @@ describe('journal integration (real agent loop)', () => {
     })
     ctx.llm.registerAdapter(['mock'], adapter)
     await registerEchoTool(ctx)
-    const agent: Agent = await ctx.agentLoop.create(SessionId('mc-journal-1'), { provider: 'mock', model: 'mock' })
+    const agent: Agent = (await ctx.agents.create({
+      sessionId: SessionId('mc-journal-1'),
+      agentOptions: { provider: 'mock', model: 'mock' },
+    })).agent
     try {
       agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
       await new Promise<void>((resolve) => {

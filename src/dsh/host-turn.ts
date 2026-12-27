@@ -21,9 +21,9 @@
  *
  * ## The three calls
  *
- *   createAgent(ownerCtx, { sessionId })   → { agent, dispose }
- *   agent.ctx.tools.restrict({ allow })    → the read-only subset
- *   agent.followup({ content })            → wake, then `await agent.activityDone`
+ *   ctx.agents.create({ sessionId, agentOptions }) → { agent, dispose }
+ *   agent.ctx.tools.restrict({ allow })            → the read-only subset
+ *   agent.followup(userMessage)                    → wake, then `await agent.whenIdle()`
  *
  * The answer is read back from the child session's `assistant/message` events rather
  * than from a return value, because that is where the loop records what the model said.
@@ -36,10 +36,14 @@
  * fact; the point of this shape is that one run reveals all of them.
  */
 
+import { randomUUID } from 'node:crypto'
+
 /** A message the child agent accepts: text parts only, which is all a dream need is. */
 export interface HostTurnMessage {
+  readonly id: string
   readonly role: 'user'
   readonly content: ReadonlyArray<{ readonly type: 'text'; readonly text: string }>
+  readonly source: { readonly kind: 'user' }
 }
 
 /** What one host-driven turn observed. */
@@ -80,27 +84,34 @@ export interface HostTurnResult {
   readonly report: HostTurnReport
 }
 
-/** The minimal shape of the host's agent loop that this module needs. */
-export interface HostAgentLoop {
-  /**
-   * Give the child its model route.
-   *
-   * A freshly created agent has NO model selected, so its driver wakes and has nothing to
-   * call: the child session stays at its one-line header. Measured 2026-11-30 02:46 —
-   * every `dream-turn-*` session compressed to exactly `{"type":"session"}`, one line,
-   * no messages, while the turn reported all five stages complete.
-   */
-  applyConfiguredRoute?(
-    agent: unknown,
-    options: { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string },
-  ): void
-  createAgent(
-    ownerCtx: unknown,
-    options: { readonly sessionId: string },
-  ): Promise<{
+/** The route shape accepted by the host's `CreateAgentOptions.agentOptions`. */
+export interface HostAgentOptions {
+  readonly provider?: string
+  readonly model?: string
+  readonly reasoningEffort?: string
+}
+
+/**
+ * The minimal shape of the host's `ctx.agents` registry that this module needs.
+ *
+ * DSH 0.4 removed `AgentLoop.createAgent` / `applyConfiguredRoute`: creation
+ * now goes through the caller-owned AgentHandle from `ctx.agents.create`, and
+ * the model route is passed as `agentOptions` at creation time.
+ */
+export interface HostAgentRegistry {
+  create(options: {
+    readonly sessionId: string
+    readonly agentOptions?: HostAgentOptions
+  }): Promise<{
     readonly agent: {
-      readonly session?: { readonly events?: readonly { readonly type?: unknown }[] }
+      readonly session?: {
+        readonly snapshotEvents?: () => readonly { readonly type?: unknown }[]
+        readonly events?: unknown
+        readonly messages?: unknown
+        readonly surface?: unknown
+      }
       readonly ctx?: { readonly tools?: { restrict?: (filter: { allow: readonly string[] }) => unknown } }
+      readonly whenIdle?: () => Promise<unknown>
       readonly activityDone?: Promise<unknown>
       followup?: (message: unknown) => void
       steer?: (message: unknown) => void
@@ -110,9 +121,8 @@ export interface HostAgentLoop {
 }
 
 export interface HostTurnDeps {
-  readonly agentLoop?: HostAgentLoop | undefined
-  /** The context that owns the child's lifecycle (the plugin's own ctx). */
-  readonly ownerCtx?: unknown
+  /** `ctx.agents`; creation with the caller's context makes the handle caller-owned. */
+  readonly agents?: HostAgentRegistry | undefined
   readonly journal?: {
     info(kind: string, message: string, data?: Readonly<Record<string, unknown>>): void
     warn(kind: string, message: string, data?: Readonly<Record<string, unknown>>): void
@@ -145,36 +155,38 @@ export async function runHostTurn(
     report: { sessionId, stages, allowedTools: [], events: 0, assistantMessages: 0, error },
   })
 
-  if (deps.agentLoop === undefined || deps.ownerCtx === undefined) {
-    return empty('no agent loop or no owner context')
+  if (deps.agents === undefined) {
+    return empty('no agents registry')
   }
 
-  let created: Awaited<ReturnType<HostAgentLoop['createAgent']>>
+  const agentOptions: HostAgentOptions | undefined = request.route === undefined
+    ? undefined
+    : {
+        ...request.route.provider === undefined ? {} : { provider: request.route.provider },
+        ...request.route.model === undefined ? {} : { model: request.route.model },
+        ...request.route.reasoningEffort === undefined ? {} : { reasoningEffort: request.route.reasoningEffort },
+      }
+
+  let created: Awaited<ReturnType<HostAgentRegistry['create']>>
   try {
-    stages.push('createAgent')
-    created = await deps.agentLoop.createAgent(deps.ownerCtx, { sessionId })
+    stages.push('create')
+    created = await deps.agents.create({
+      sessionId,
+      ...agentOptions === undefined ? {} : { agentOptions },
+    })
   } catch (error) {
-    return empty(`createAgent: ${text(error)}`)
+    return empty(`create: ${text(error)}`)
   }
 
   const { agent, dispose } = created
 
-  // Before anything else: the child needs a model. `followup` wakes a driver, and a
-  // driver with no route produces no turn at all — silently, which is why the first
-  // attempts read as "0 events" instead of an error.
+  // The route is part of creation in 0.4; report whether the caller provided one.
   let routeApplied: string | undefined
-  try {
-    if (deps.agentLoop.applyConfiguredRoute !== undefined && request.route !== undefined) {
-      stages.push('route')
-      deps.agentLoop.applyConfiguredRoute(agent, request.route)
-      routeApplied = `${request.route.provider ?? '?'}/${request.route.model ?? '?'}`
-    } else {
-      stages.push('route-unavailable')
-    }
-  } catch (error) {
-    stages.push('route-failed')
-    routeApplied = undefined
-    void error
+  if (agentOptions !== undefined) {
+    stages.push('route')
+    routeApplied = `${agentOptions.provider ?? '?'}/${agentOptions.model ?? '?'}`
+  } else {
+    stages.push('route-unavailable')
   }
   const allowedTools: string[] = []
   /** Why the read-only filter was not applied, when the host refused to apply it. */
@@ -193,7 +205,7 @@ export async function runHostTurn(
         // `scopeOf(this.ctx)` and refuses when that is not an agent scope. Detaching the
         // method loses the binding and the call reports "requires a scoped context" even
         // though it was made through a scoped accessor. Measured 2026-11-30 02:18 —
-        // `createAgent → restrict → restrict-failed`, with the fix being one `.call()`.
+        // `create → restrict → restrict-failed`, with the fix being one `.call()`.
         tools.restrict({ allow: request.allowTools })
         allowedTools.push(...request.allowTools)
       } catch (error) {
@@ -223,15 +235,17 @@ export async function runHostTurn(
 
     stages.push('followup')
     wake.call(agent, {
+      id: randomUUID(),
       role: 'user',
       content: [{ type: 'text', text: request.prompt }],
+      source: { kind: 'user' },
     } satisfies HostTurnMessage)
 
     stages.push('await')
-    const idle = agent.activityDone
+    const idle = typeof agent.whenIdle === 'function' ? agent.whenIdle() : agent.activityDone
     if (idle !== undefined) {
       await Promise.race([
-        idle,
+        Promise.resolve(idle),
         new Promise(resolve => setTimeout(resolve, request.timeoutMs ?? 120_000)),
       ])
     }
@@ -288,8 +302,23 @@ function readSession(agent: {
   readonly session?: unknown
 }): { readonly events: readonly { readonly type?: unknown }[]; readonly source: string } {
   const session = agent.session as
-    | { events?: unknown; messages?: unknown; surface?: unknown }
+    | {
+        snapshotEvents?: () => readonly { readonly type?: unknown }[]
+        events?: unknown
+        messages?: unknown
+        surface?: unknown
+      }
     | undefined
+  if (typeof session?.snapshotEvents === 'function') {
+    try {
+      const value = session.snapshotEvents()
+      if (Array.isArray(value) && value.length > 0) {
+        return { events: value, source: 'session.snapshotEvents' }
+      }
+    } catch {
+      // A session that cannot snapshot falls through to the legacy accessors.
+    }
+  }
   for (const [source, value] of [
     ['session.events', session?.events],
     ['session.messages', session?.messages],
@@ -307,8 +336,13 @@ function lastAssistantText(events: readonly { readonly type?: unknown }[]): stri
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index]
     if (event?.type !== 'assistant/message') continue
+    const eventData = (event as {
+      data?: { message?: { content?: unknown }; content?: unknown }
+    }).data
     const content = (event as { message?: { content?: unknown } }).message?.content
+      ?? eventData?.message?.content
       ?? (event as { content?: unknown }).content
+      ?? eventData?.content
     if (!Array.isArray(content)) return ''
     const parts: string[] = []
     for (const block of content) {

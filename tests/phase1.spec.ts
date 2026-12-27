@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import LlmRuntime, { createUserMessage, type LlmResolvedModelInfo } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { createUserMessage, type LlmResolvedModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { SessionId } from '@deepseek-ai/dsh-session'
@@ -32,6 +32,7 @@ import mcDshPlugin, {
   reclaimForEmergency,
 } from '../src/index.ts'
 import { parseTagRanges, pressureWindowTokens } from '../src/core/policy.ts'
+import { runHostTurn, type HostAgentRegistry } from '../src/dsh/host-turn.ts'
 import { enumerateSurfaceToolResults } from '../src/dsh/seams.ts'
 import { registerEchoTool } from './helpers/echo-tool'
 import * as nativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
@@ -125,7 +126,10 @@ describe('magic-context dsh adapter (phase 1: management loop)', () => {
     ], 12)
     const ctx = await boot(adapter, dataDir)
     await registerEchoTool(ctx)
-    const agent = await ctx.agentLoop.create(SessionId('mc-p1-1'), { provider: 'mock', model: 'mock' })
+    const agent = (await ctx.agents.create({
+      sessionId: SessionId('mc-p1-1'),
+      agentOptions: { provider: 'mock', model: 'mock' },
+    })).agent
     const sessionId = agent.session.id
 
     try {
@@ -190,7 +194,10 @@ describe('magic-context dsh adapter (phase 1: management loop)', () => {
     ], 12)
     const ctx = await boot(adapter, dataDir)
     await registerEchoTool(ctx)
-    const agent = await ctx.agentLoop.create(SessionId('mc-p1-2'), { provider: 'mock', model: 'mock' })
+    const agent = (await ctx.agents.create({
+      sessionId: SessionId('mc-p1-2'),
+      agentOptions: { provider: 'mock', model: 'mock' },
+    })).agent
 
     try {
       send(agent, 'generate three outputs')
@@ -212,6 +219,103 @@ describe('magic-context dsh adapter (phase 1: management loop)', () => {
       const texts = derivedTools.map(message => textOf(message))
       // The protected newest node keeps its full content — tag prefix included.
       expect(texts).toEqual(['[dropped §1§]', '[dropped §2§]', '§3§ echo:third output'])
+    } finally {
+      try {
+        await ctx.fiber.dispose()
+      } catch {
+        /* best effort */
+      }
+      try {
+        rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+      } catch {
+        /* OS temp sweep covers residue */
+      }
+    }
+  })
+
+  it('recovers from a DSH 0.4 request-finish overflow and retries the same step', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'mc-dsh-p1-rf-'))
+    const overflowFinish: StreamChunk[] = [
+      { type: 'block-start', index: 0, blockType: 'text' },
+      { type: 'block-end', index: 0, block: { type: 'text', text: 'partial' } },
+      { type: 'usage', usage: { inputTokens: 10, outputTokens: 1 } },
+      {
+        type: 'finish',
+        reason: {
+          kind: 'error',
+          failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'context window exceeded: 12000' },
+        },
+      },
+    ]
+    const adapter = new WindowedAdapter([
+      toolCallResponse('call-rf-1', 'echo', { text: `first output ${'x'.repeat(12000)}` }),
+      toolCallResponse('call-rf-2', 'echo', { text: `second output ${'x'.repeat(12000)}` }),
+      overflowFinish,
+      textResponse('recovered'),
+    ], 12000)
+    const ctx = await boot(adapter, dataDir, {
+      ...TEST_POLICY, executeThreshold: 90, forceThreshold: 95, protectedToolResults: 1,
+    })
+    await registerEchoTool(ctx)
+    const agent = (await ctx.agents.create({
+      sessionId: SessionId('mc-p1-finish'),
+      agentOptions: { provider: 'mock', model: 'mock' },
+    })).agent
+
+    try {
+      send(agent, 'generate outputs then overflow')
+      await waitForIdle(ctx, agent)
+
+      // The failed attempt is retried once by the host; the retried request
+      // carries the durable placeholder, not the original first tool output.
+      expect(adapter.requests.length).toBe(4)
+      expect(toolTexts(adapter.requests[3])).toContain('[dropped §1§]')
+      expect(toolTexts(adapter.requests[3]).join('\n')).toContain('second output')
+      const events = agent.session.snapshotEvents()
+      const placeholder = events.findLast(event => event.type === 'tool/result'
+        && (event.data.message.content[0] as { text?: string } | undefined)?.text === '[dropped §1§]')
+      expect(placeholder?.sourceEventSeqs?.length).toBe(1)
+
+      const reader = openStores(dataDir)
+      try {
+        expect(reader.getDrainState(agent.session.id).overflowOrigin).toBe('provider_overflow')
+      } finally {
+        reader.close()
+      }
+    } finally {
+      try {
+        await ctx.fiber.dispose()
+      } catch {
+        /* best effort */
+      }
+      try {
+        rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+      } catch {
+        /* OS temp sweep covers residue */
+      }
+    }
+  })
+
+  it('runs a real host-turn through ctx.agents.create, agentOptions, whenIdle and snapshotEvents', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'mc-dsh-p1-hostturn-'))
+    const adapter = new MockAdapter([textResponse('host answer')])
+    const ctx = await boot(adapter, dataDir)
+    try {
+      const result = await runHostTurn(
+        { agents: (ctx as unknown as { agents?: HostAgentRegistry }).agents },
+        {
+          prompt: 'say host answer',
+          allowTools: [],
+          timeoutMs: 5_000,
+          route: { provider: 'mock', model: 'mock' },
+        },
+      )
+      expect(result.report.error).toBeUndefined()
+      expect(result.text).toBe('host answer')
+      expect(result.report.route).toBe('mock/mock')
+      expect(result.report.readback).toBe('session.snapshotEvents')
+      expect(result.report.stages).toEqual(expect.arrayContaining(['create', 'route', 'followup', 'await', 'read']))
+      expect(adapter.requests).toHaveLength(1)
     } finally {
       try {
         await ctx.fiber.dispose()
@@ -252,7 +356,10 @@ describe('magic-context dsh adapter (phase 1: management loop)', () => {
     ])
     const ctx = await boot(adapter, dataDir, { ...TEST_POLICY, assumedContextWindow: 12 })
     await registerEchoTool(ctx)
-    const agent = await ctx.agentLoop.create(SessionId('mc-p1-3'), { provider: 'mock', model: 'mock' })
+    const agent = (await ctx.agents.create({
+      sessionId: SessionId('mc-p1-3'),
+      agentOptions: { provider: 'mock', model: 'mock' },
+    })).agent
 
     try {
       send(agent, 'hello world')
@@ -298,4 +405,3 @@ describe('magic-context dsh adapter (phase 1: management loop)', () => {
     expect(parseTagRanges('x,y,4-')).toEqual([])
   })
 })
-

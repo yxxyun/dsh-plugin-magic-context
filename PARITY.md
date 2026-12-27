@@ -392,8 +392,9 @@ this sweep queues none of them (mural PNG verdict is in its row).
   WASM embedding stack ships with the package and this adapter owns the
   single-writer store (`src/dsh/config.ts:180-193`, `src/dsh/memory-lane.ts:339`).
   The old "opt-in because it loads a local model" note was stale.
-- Emergency reclaim rides the `agent/request-error` waterfall rather than a
-  pre-request decision (`src/dsh/emergency.ts:3`, `src/dsh/seams.ts:43`).
+- Emergency reclaim rides the `agent/request-finish` waterfall (legacy
+  `agent/request-error` on DSH 0.3) rather than a pre-request decision
+  (`src/dsh/emergency.ts:3`, `src/dsh/seams.ts:44`).
 
 ## E. Pending parity (observation, no verdict yet)
 
@@ -429,9 +430,9 @@ OpenCode 2's setup/draft/context-hook adapter, not a new shared core.
 | `v2/fold/idle.ts`, `fold/policy.ts` | After the idle TTL and ≥1,000 rows past the host checkpoint, asks the host to run `session.compact`. | Host-imposed: DSH has no `session.compact` host API. Our TTL HARD rebuild lives in `agent/pre-step` + management pass. |
 | `v2/fold/instruction-supersession.ts`, `v2/checkpoint-instruction-status.ts` | Retires superseded OpenCode 2 `session_message` rows whose `metadata.notice === 'instructions'` after a checkpoint/undo. | Not applicable: DSH carries instructions in the system prompt; this adapter writes no instruction-notice rows. Our `systemHashChanged` already gates a HARD fold. |
 | `v2/hooks/event-subscription-worker.ts` | Reconnect loop for the OpenCode 2 event stream. | Not applicable: DSH events are in-process cordis `ctx.on`; no external stream subscription exists. |
-| `v2/hooks/http-refusal-count.ts` + `hooks/magic-context/provider-refusal-count.ts` | Pairs an in-flight OpenCode 2 HTTP request with a provider "request too large" refusal to count tokens for the retry. | **Partial analogue only.** DSH has no plugin-level HTTP seam. We classify model failures in `src/core/refusal-signal.ts` (batch adaptation) and handle provider request errors via the `agent/request-error` emergency lane (`src/dsh/emergency.ts`). Refusal→request-shrink accounting is not implemented. |
+| `v2/hooks/http-refusal-count.ts` + `hooks/magic-context/provider-refusal-count.ts` | Pairs an in-flight OpenCode 2 HTTP request with a provider "request too large" refusal to count tokens for the retry. | **Partial analogue only.** DSH has no plugin-level HTTP seam. We classify model failures in `src/core/refusal-signal.ts` (batch adaptation) and handle provider request failures via the `agent/request-finish` emergency lane (`src/dsh/emergency.ts`; legacy `agent/request-error` on DSH 0.3). Refusal→request-shrink accounting is not implemented. |
 | `v2/hooks/image-budget.ts` | Mirrors OpenCode 2.4.6+ 25/15 MiB image budget applied after the hook. | Host/version-specific, not portable. The general rule — image value ≈ 0.70 tokens per character of encoded data (issue 1087) — is a **portable candidate**; our token estimate does not price images today. |
-| `v2/hidden-*`, `v2/shutdown-budget.ts`, `v2/tool-result.ts` | Hidden child sessions through a `generate` executor; bounded shutdown wait. | Not applicable: DSH already gives us `agentLoop.createAgent` hidden children and our own session sweep (`src/core/session-sweep.ts`). |
+| `v2/hidden-*`, `v2/shutdown-budget.ts`, `v2/tool-result.ts` | Hidden child sessions through a `generate` executor; bounded shutdown wait. | Not applicable: DSH already gives us `ctx.agents.create` caller-owned child handles and our own session sweep (`src/core/session-sweep.ts`). |
 | `v2/fold/native-replay-v3.ts` admission/effort controls, `v2/fold/manual-baseline.ts` | Admission evidence, source digests, effort-control positions preserved across folds. | OpenCode-only. DSH's counterpart of a baseline proof is `baseline_state` epoch + `system_hash`; no action. |
 
 **Conclusion: `v2/` is entirely the OpenCode 2 host adapter — no file in it is a

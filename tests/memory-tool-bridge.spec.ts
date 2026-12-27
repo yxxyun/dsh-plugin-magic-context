@@ -307,10 +307,13 @@ async function bootPlugin(options: {
     }
   })
 
-  const agent = await ctx.agentLoop.create(SessionId(`mc-toolbridge-${String(Date.now())}`), {
-    provider: 'mock',
-    model: 'mock',
-  })
+  const agent = (await ctx.agents.create({
+    sessionId: SessionId(`mc-toolbridge-${String(Date.now())}`),
+    agentOptions: {
+      provider: 'mock',
+      model: 'mock',
+    },
+  })).agent
   const requestsText = (): string => (adapter.requests.at(-1)?.messages ?? [])
     .flatMap(message => message.content ?? [])
     .filter(block => block.type === 'text')

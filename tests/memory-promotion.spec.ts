@@ -137,7 +137,10 @@ async function boot(options: {
   ctx.llm.registerAdapter(['mock'], adapter)
   ctx.llm.registerAdapter(['mock-historian'], historian)
   await registerEchoTool(ctx)
-  const agent = await ctx.agentLoop.create(SessionId(`mc-memwrite-${String(Date.now())}`), { provider: 'mock', model: 'mock' })
+  const agent = (await ctx.agents.create({
+    sessionId: SessionId(`mc-memwrite-${String(Date.now())}`),
+    agentOptions: { provider: 'mock', model: 'mock' },
+  })).agent
   cleanups.push(async () => {
     try {
       await ctx.fiber.dispose()

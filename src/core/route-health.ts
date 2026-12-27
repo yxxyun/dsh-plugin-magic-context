@@ -12,7 +12,8 @@
  *     same distinction).
  *
  *  2. **How long one observation holds.** A fixed hold, nothing persisted. The
- *     signal's owner is real traffic — the host's `agent/request-error` events
+ *     signal's owner is real traffic — the host's `agent/request-finish` events
+ *     (and the legacy `agent/request-error` on DSH 0.3)
  *     keep re-arming it while the main conversation keeps failing on that
  *     route, and it simply expires after the hold when nothing does. That is
  *     the whole point: an externally reset quota (admin reset, pay-as-you-go

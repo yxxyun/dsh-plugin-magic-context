@@ -1,6 +1,6 @@
 /**
  * Emergency reclaim — the DSH spelling of Magic Context's ≥95% emergency
- * band. Runs under the `agent/request-error` waterfall after a
+ * band. Runs under the `agent/request-finish` waterfall (legacy `agent/request-error` on 0.3) after a
  * CONTEXT_WINDOW_EXCEEDED failure: drop reclaimable tool-result nodes beyond
  * the protected window, worst-tier and oldest first, and let the caller retry
  * when the surface replacement generation advanced (the compaction-basic

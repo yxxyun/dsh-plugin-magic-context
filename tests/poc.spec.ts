@@ -86,7 +86,10 @@ describe('magic-context dsh adapter (phase 0 PoC)', () => {
     ])
     const ctx = await boot(adapter, dataDir)
     await registerEchoTool(ctx)
-    const agent = await ctx.agentLoop.create(SessionId('mc-poc-1'), { provider: 'mock', model: 'mock' })
+    const agent = (await ctx.agents.create({
+      sessionId: SessionId('mc-poc-1'),
+      agentOptions: { provider: 'mock', model: 'mock' },
+    })).agent
     const sessionId = agent.session.id
 
     try {
@@ -177,7 +180,10 @@ describe('magic-context dsh adapter (phase 0 PoC)', () => {
     ])
     const ctx = await boot(adapter, dataDir)
     await registerEchoTool(ctx)
-    const agent = await ctx.agentLoop.create(SessionId('mc-poc-channel1'), { provider: 'mock', model: 'mock' })
+    const agent = (await ctx.agents.create({
+      sessionId: SessionId('mc-poc-channel1'),
+      agentOptions: { provider: 'mock', model: 'mock' },
+    })).agent
 
     try {
       send(agent, 'produce two tool results')

@@ -10,6 +10,24 @@
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-27
+
+**兼容 DSH 0.4.0-rc.1：迁移请求结束事件与 Agent 创建 API，同时保留 DSH 0.3 宿主路径。**
+
+### Changed
+
+- **`agent/request-error` → `agent/request-finish`**：0.4 对每次请求尝试都派发 `request-finish`，不再派发 `request-error`。新增监听只处理 `reason.kind` 为 `error` / `aborted` 的失败尝试，从 `reason.failure` 读取失败码与消息、从 `config.provider` 读取供应商；成功、`stop`、`tool-calls`、`max-tokens` 直接 `next()`，不会误重发。旧 `agent/request-error` 监听保留给 0.3 宿主。
+- **`ctx.agentLoop.createAgent` → `ctx.agents.create`**：host-turn 改用调用方拥有的 `AgentHandle`，模型路由作为 `agentOptions` 在创建时传入；`inject` 增加 `agents`。不再调用 0.4 已移除的 `applyConfiguredRoute`。
+- **host-turn 实际执行路径对齐 0.4**：等待 `agent.whenIdle()`（旧 `activityDone` 仅作 0.3 回退），prompt 使用带 `id` / `source` 的合法 `UserMessage`，读回优先调用 `session.snapshotEvents()`。
+- **版本声明与测试基线**：`engines.dsh` 放宽为 `^0.3.0-rc.4 || ^0.4.0-rc.1`；devDependencies 与 lockfile 升级到 DSH `0.4.0-rc.1`、Cordis `4.3.0`、Schemastery `3.21.0`；包版本升至 `0.12.1`。测试中的 Agent 创建全部迁移到 `ctx.agents.create`。
+
+### Verification
+
+- DSH `0.4.0-rc.1` 隔离环境：`npm run typecheck`、`npm run build`、`npm run check:i18n` 通过；`npm test` 208 个文件 / 2,050 个用例全通过。
+- DSH `0.3.0-rc.5` 隔离环境：`npm run typecheck` 通过；`npm test` 208 个文件 / 2,050 个用例全通过。
+- 新增 `request-finish` 集成用例走真实 AgentLoop + MockAdapter 错误 `finish`：宿主同一 step 只重发一次，重发请求携带 `[dropped §1§]` 占位并保留受保护的新结果；该用例在 0.4 走新事件、在 0.3 走旧事件均通过。
+- 新增真实 host-turn 集成用例：在真实 `AgentRegistry` / `AgentLoop` 上验证 `ctx.agents.create`、`agentOptions` 路由、`whenIdle()` 等待、`snapshotEvents()` 读取及 `event.data.message.content` 文本提取，两套宿主均返回模型文本。
+
 ## [0.12.0] - 2026-12-22
 
 **面板不再被右侧边栏裁切；m[1] 有了自己的节点，soft refresh 不再重写缓存前缀。**

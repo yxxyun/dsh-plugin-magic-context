@@ -41,7 +41,7 @@
  */
 import { join } from 'node:path'
 import { parseProviderLimitTokens, provenLimitKey } from './core/provider-limit.ts'
-import { runHostTurn } from './dsh/host-turn.ts'
+import { runHostTurn, type HostAgentRegistry } from './dsh/host-turn.ts'
 import { READ_ONLY_TOOL_NAMES } from './dsh/tool-host.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import {
@@ -152,12 +152,37 @@ interface PostToolExecuteResult {
   readonly content?: readonly ContentBlock[]
 }
 
-/** `agent/request-error` — the overflow path and the quota feed read it. */
+/** Failure facts shared by the legacy request-error and 0.4 request-finish payloads. */
+interface RequestFailure {
+  readonly code?: string
+  readonly message?: string
+}
+
+interface RequestSignal {
+  readonly aborted?: boolean
+}
+
+interface RequestAgent {
+  readonly session?: Session
+}
+
+/** DSH 0.3 `agent/request-error` — only failed attempts reach this event. */
 interface RequestErrorPayload {
-  readonly failure: { readonly code: string; readonly message?: string }
+  readonly failure?: RequestFailure
   readonly provider?: string
-  readonly signal: { readonly aborted: boolean }
-  readonly agent: { readonly session: Session }
+  readonly signal?: RequestSignal
+  readonly agent?: RequestAgent
+}
+
+/** DSH 0.4 `agent/request-finish` — fired for every attempt, success included. */
+interface RequestFinishPayload {
+  readonly reason?: {
+    readonly kind?: string
+    readonly failure?: RequestFailure
+  }
+  readonly config?: { readonly provider?: string }
+  readonly signal?: RequestSignal
+  readonly agent?: RequestAgent
 }
 
 export type { MagicContextDshConfig, MagicContextDshConfigDefineTool }
@@ -188,7 +213,7 @@ export const name = 'magic-context-dsh-poc'
  * access inside apply. A host without a tools registry or LLM seam pends this
  * plugin visibly instead of half-mounting it.
  */
-export const inject = ['tools', 'llm']
+export const inject = ['tools', 'llm', 'agents']
 
 interface Registrar {
   register(definition: unknown): unknown
@@ -574,17 +599,13 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
       // this closure is built.
       projectRootOf: (identity: string) => dreamRoots.get(identity),
       config: readDreamConfig,
-      // The HOST's loop, preferred over `tools` below.
+      // The HOST's agent registry, preferred over `tools` below.
       //
-      // Assigned rather than inlined so `verify` can pass its own allowlist and deadline;
-      // `runHostTurn` reports every stage it reached, so one run says which host call
-      // refused instead of costing a reload per question.
+      // DSH 0.4 removed AgentLoop.createAgent: ctx.agents.create returns the
+      // caller-owned handle and takes the model route as agentOptions.
       hostTurn: async (request) => runHostTurn(
         {
-          agentLoop: (ctx as unknown as {
-            get?: (name: string) => { createAgent?: unknown } | undefined
-          }).get?.('agentLoop') as never,
-          ownerCtx: ctx,
+          agents: (ctx as unknown as { agents?: HostAgentRegistry }).agents,
           journal,
         },
         request,
@@ -913,7 +934,7 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
   const searchHints = new SearchHintTracker()
 
   // The main conversation's latest route (last-seen-wins across sessions) and
-  // the volatile per-provider quota observations fed from `agent/request-error`.
+  // the volatile per-provider quota observations fed from request-finish / legacy request-error.
   // The maintenance lane follows the route when unpinned, and skips its LLM
   // steps while the route's latest observation is an exhausted quota — the
   // signal is owned by real traffic and never persisted, so an externally
@@ -1074,14 +1095,18 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
   })
 
   // ── Emergency reclaim + retry on provider-confirmed overflow ──────────────
-  on(DSH_EVENTS.requestError, async (payload: RequestErrorPayload, next: () => Promise<WaterfallDecision>) => {
+  const handleRequestFailure = async (
+    failure: RequestFailure | undefined,
+    provider: string | undefined,
+    agent: RequestAgent | undefined,
+    signal: RequestSignal | undefined,
+    next: () => Promise<WaterfallDecision | undefined>,
+  ): Promise<WaterfallDecision | undefined> => {
     // Route-health feed, best-effort by design: these reads sit BEFORE the
     // band try/catch below, so a drifted payload shape would throw into the
-    // host's request-error waterfall. An exhausted-quota wording for a known
+    // host's request-finish waterfall. An exhausted-quota wording for a known
     // provider arms the maintenance lane's skip; anything else is ignored.
     try {
-      const provider = payload?.provider
-      const failure = payload?.failure
       if (typeof provider === 'string' && provider.length > 0 && failure !== undefined) {
         const detail = `${failure.code ?? ''} ${failure.message ?? ''}`
         if (isQuotaExhaustedDetail(detail)) routeHealth.observeQuotaFailure(provider, Date.now())
@@ -1090,10 +1115,10 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
       ctx.logger.warn(`magic-context: route-health feed failed: ${errText(feedError)}`)
     }
     // Shape-tolerant guard: these reads sit BEFORE the band try/catch below, so
-    // a drifted payload shape would throw into the host's request-error
+    // a drifted payload shape would throw into the host's request-finish
     // waterfall. Degrade to pass-through instead — the emergency lane simply
     // stays idle, and the doctor heartbeat is what surfaces the drift.
-    if (payload?.failure?.code !== CONTEXT_WINDOW_EXCEEDED_CODE || payload?.signal?.aborted) return next()
+    if (failure?.code !== CONTEXT_WINDOW_EXCEEDED_CODE || signal?.aborted) return next()
     // Record the limit the provider just stated. It is the only trustworthy
     // source for this route (`providerProvenLimitTokens`): a catalog value may
     // describe a different deployment, and the emergency latch refuses to disarm
@@ -1105,23 +1130,23 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
     // provider's own error with ours, and the person would lose the message that
     // said what actually went wrong.
     try {
-      const context = payload.agent?.session === undefined
+      const context = agent?.session === undefined
         ? undefined
-        : requestContextOf(payload.agent.session)
-      const proven = parseProviderLimitTokens(payload.failure.message)
+        : requestContextOf(agent.session)
+      const proven = parseProviderLimitTokens(failure.message)
       if (proven !== undefined && context?.provider !== undefined && context.model !== undefined) {
         stores.setMeta(provenLimitKey(context.provider, context.model), String(proven))
         journal?.info(
           'provider-limit',
           `provider stated a ${String(proven)} token limit for ${context.provider}/${context.model}`,
           { provider: context.provider, model: context.model, limit: proven },
-          payload.agent?.session?.id,
+          agent?.session?.id,
         )
       }
     } catch (limitError) {
       ctx.logger.warn(`magic-context: proving the provider limit failed: ${errText(limitError)}`)
     }
-    const session = payload.agent?.session
+    const session = agent?.session
     const sessionId = session?.id
     if (session === undefined || sessionId === undefined) return next()
     const before = session.surface.replaceGeneration
@@ -1241,10 +1266,34 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
     }
     // Durable surface progress is the retry proof (compaction-basic pattern):
     // a retry re-derives the request from the shrunken surface.
-    if (!payload?.signal?.aborted && session.surface.replaceGeneration > before) {
+    if (!signal?.aborted && session.surface.replaceGeneration > before) {
       return { kind: 'retry' }
     }
     return next()
+  }
+
+  // DSH 0.3 only; 0.4 removed this event. Keeping the legacy listener lets the
+  // same adapter run on both host lines.
+  on(DSH_EVENTS.requestError, async (
+    payload: RequestErrorPayload,
+    next: () => Promise<WaterfallDecision | undefined>,
+  ) => handleRequestFailure(payload?.failure, payload?.provider, payload?.agent, payload?.signal, next))
+
+  // DSH 0.4 fires request-finish after every attempt, including successful
+  // ones; only failed attempts (error / aborted with a failure) enter recovery.
+  on(DSH_EVENTS.requestFinish, async (
+    payload: RequestFinishPayload,
+    next: () => Promise<WaterfallDecision | undefined>,
+  ) => {
+    const reason = payload?.reason
+    if (reason?.kind !== 'error' && reason?.kind !== 'aborted') return next()
+    return handleRequestFailure(
+      reason.failure,
+      payload?.config?.provider,
+      payload?.agent,
+      payload?.signal,
+      next,
+    )
   })
 
   // ── Tools + command ────────────────────────────────────────────────────────

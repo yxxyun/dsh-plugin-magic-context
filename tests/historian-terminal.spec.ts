@@ -677,7 +677,10 @@ describe('historian terminal events (real agent loop)', () => {
     ctx.llm.registerAdapter(['mock'], adapter)
     ctx.llm.registerAdapter(['rejecting'], new RejectingAdapter([]))
     await registerEchoTool(ctx)
-    const agent = await ctx.agentLoop.create(SessionId(`mc-historian-loop-${String(Date.now())}`), { provider: 'mock', model: 'mock' })
+    const agent = (await ctx.agents.create({
+      sessionId: SessionId(`mc-historian-loop-${String(Date.now())}`),
+      agentOptions: { provider: 'mock', model: 'mock' },
+    })).agent
     const reader = openStores(dataDir)
     try {
       // Enough narratable正文 to clear the historian's chunk floor

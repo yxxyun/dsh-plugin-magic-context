@@ -574,12 +574,12 @@ function publishCompartments(input: PublishCompartmentsInput): {
 
 /**
  * Publish ready compartments OUTSIDE a management pass — the provider-overflow
- * path (index.ts `agent/request-error`) lands the bank before it drops tool
+ * path (index.ts overflow handler on `agent/request-finish` / legacy `agent/request-error`) lands the bank before it drops tool
  * results: one replacement reclaims a whole digested span, an emergency drop
  * only individual tool results, and the request has already failed once, so
  * the bust cannot lose more than the failed retry did.
  *
- * The request-error lane is a forced execute band in everything but name —
+ * The overflow lane is a forced execute band in everything but name —
  * the same exception family as the wire-repair iron rule (the provider
  * rejected the wire as-is). Same surface discipline as the pass's publish
  * lane (pairing closure, m[0]-baseline defer). NO baseline refresh and NO

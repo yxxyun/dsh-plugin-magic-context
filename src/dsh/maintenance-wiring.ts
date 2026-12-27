@@ -94,7 +94,7 @@ export function wireMaintenance(input: {
   profileWriter: ProfileWriter | undefined
   /** WP11: the lane's backfill closure; absent when the lane is unusable. */
   vectorBackfill?: (limit: number, journal: Journal) => Promise<VectorBackfillOutcome | undefined>
-  /** Volatile per-provider quota observations, fed from `agent/request-error`. */
+  /** Volatile per-provider quota observations, fed from `agent/request-finish` (or legacy `agent/request-error`). */
   routeHealth: RouteHealth
   /** The main conversation's latest route; the tick follows it when unpinned. */
   lastSessionRoute: () => RouteChoice | undefined

@@ -41,6 +41,8 @@ export const DSH_EVENTS = {
   preStep: 'agent/pre-step',
   postToolExecute: 'tools/post-execute',
   sessionEvent: 'session/event',
+  requestFinish: 'agent/request-finish',
+  /** DSH 0.3 only; 0.4 emits requestFinish for every request attempt. */
   requestError: 'agent/request-error',
 } as const
 

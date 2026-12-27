@@ -3,7 +3,7 @@
 [![CI](https://github.com/yxxyun/dsh-plugin-magic-context/actions/workflows/ci.yml/badge.svg)](https://github.com/yxxyun/dsh-plugin-magic-context/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.19-brightgreen.svg)](package.json)
-[![DeepSeek Harness](https://img.shields.io/badge/DSH-0.3.0--rc.4-blue.svg)](package.json)
+[![DeepSeek Harness](https://img.shields.io/badge/DSH-0.4.0--rc.1-blue.svg)](package.json)
 
 > **English** | [简体中文](README.zh-CN.md)
 
@@ -13,8 +13,9 @@ four-tier digests, reversible context reclaim, and a cache-aware m[0]/m[1] basel
 
 This is the **yxxyun standalone line** (`github.com/yxxyun/dsh-plugin-magic-context`). It was
 detached from the original fork network on 2026-12-15; the upstream parity ledger is tracked
-against Magic Context **v0.49.141** and the host against **DSH 0.3.0-rc.4**. State at this
-commit: adapter **0.12.0**, own store **schema v22**, **207 spec files / 1,997 tests**.
+against Magic Context **v0.49.141** and the host against **DSH 0.4.0-rc.1** (with 0.3.0-rc.4+
+compatibility). State at this commit: adapter **0.12.1**, own store **schema v22**,
+**208 spec files / 2,050 tests**.
 
 > **Install from this repository, not from npm.** The npm package name
 > `dsh-plugin-magic-context` belongs to the original author's repository
@@ -22,7 +23,7 @@ commit: adapter **0.12.0**, own store **schema v22**, **207 spec files / 1,997 t
 > This line has not been published under its own npm name yet; channels, naming constraints
 > and the release steps are in [docs/publishing.md](docs/publishing.md).
 
-Requires **Node ≥ 22.19** (CI covers 22.x and 24.x) and a **DSH `^0.3.0-rc.4`** host.
+Requires **Node ≥ 22.19** (CI covers 22.x and 24.x) and a **DSH `^0.3.0-rc.4 || ^0.4.0-rc.1`** host.
 
 ## Install
 
@@ -204,7 +205,7 @@ src/
   - `memories.db` — own corpus, **schema v96** (`MEMORY_SCHEMA_MAX_VERSION = 96`, inherited
     v95 numbering plus the v96 step); project memories, global-domain rows, profile,
     embeddings. No storage compatibility with upstream `context.db`.
-- **Host seams**: `agent/pre-step`, `agent/request-error`, `tools`, `commands`, `webServer`,
+- **Host seams**: `agent/pre-step`, `agent/request-finish` (DSH 0.4; legacy `agent/request-error` on 0.3), `tools`, `commands`, `webServer`,
   settings slots; DSH 0.3 service injection is honoured (tools register inside `ctx.inject`).
 - **Upstream parity ledger**: [PARITY.md](PARITY.md) tracks the effective-behavior contract
   against OpenCode/Pi (aligned / host-imposed / intentional), baseline **v0.49.141** (sweep in
@@ -226,8 +227,8 @@ src/
 - `review_global` approval cards must be raised inside an agent turn; a headless run refuses
   without state change.
 - Compaction takeover is off by default; keeping the host `compaction-basic` is the shipped mode.
-- DSH is in preview; this line declares `engines.dsh: ^0.3.0-rc.4` and is verified on DSH
-  `0.3.0-rc.4`.
+- DSH is in preview; this line declares `engines.dsh: ^0.3.0-rc.4 || ^0.4.0-rc.1` and is verified
+  on DSH `0.4.0-rc.1` and `0.3.0-rc.5`.
 
 ## Contributing & docs
 
@@ -256,8 +257,8 @@ Node 22.x and 24.x. Only `package-lock.json` (npm) is authoritative.
 - **magic-context** (MIT © 2025 Ufuk Altinok): the derivative origin. Early code was extracted
   from upstream tag v0.46.0 (`651c105a9`) and the adapter's commits replayed from `e34eda955`;
   the parity target is now **v0.49.141** (`3fce18ff2`). See [NOTICE](NOTICE).
-- **DeepSeek Harness** (MIT): consumed as a dependency. This line targets **0.3.0-rc.4**
-  (`engines.dsh: ^0.3.0-rc.4`; devDependencies stay pinned to the 0.3.0-rc.1 release line).
+- **DeepSeek Harness** (MIT): consumed as a dependency. This line targets **0.4.0-rc.1**
+  (`engines.dsh: ^0.3.0-rc.4 || ^0.4.0-rc.1`; devDependencies are pinned to the 0.4.0-rc.1 release line).
 - Vendored: `vendor/onnx/` (onnxruntime-web WASM subset, MIT © Microsoft),
   `tests/helpers/mock-adapter.ts` (DSH test tree, verbatim). Details in [NOTICE](NOTICE),
   license in [LICENSE](LICENSE).
