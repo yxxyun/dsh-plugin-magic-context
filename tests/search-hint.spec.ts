@@ -383,6 +383,23 @@ describe('planSearchHint', () => {
     const boom = async (): Promise<readonly SearchHintCandidate[]> => { throw new Error('fts exploded') }
     expect((await run({ search: boom })).outcome).toMatchObject({ action: 'failed', reason: 'search-failed' })
   })
+
+  it('aborts the in-flight search signal at the deadline, like the upstream withAutoSearchDeadline', async () => {
+    let observed: AbortSignal | undefined
+    let onAbort: (() => void) | undefined
+    const aborted = new Promise<void>(resolve => { onAbort = resolve })
+    const { outcome } = await run({
+      timeoutMs: 20,
+      search: (_session: unknown, _query: string, _limit: number, signal?: AbortSignal) => {
+        observed = signal
+        signal?.addEventListener('abort', () => onAbort?.(), { once: true })
+        return new Promise<readonly SearchHintCandidate[]>(() => {})
+      },
+    })
+    expect(outcome).toMatchObject({ action: 'failed', reason: 'timeout' })
+    await aborted
+    expect(observed?.aborted).toBe(true)
+  })
 })
 
 describe('memory-lane searchForSession integration', () => {
@@ -422,18 +439,30 @@ describe('memory-lane searchForSession integration', () => {
     }
 
     const stores = openStores(dir)
-    let seenFilters: unknown
+    let seenFields: unknown
+    let legacyCalled = false
+    let sessionSignal: AbortSignal | undefined
     const sessionQuery = {
-      searchEvents: async (request: { filters?: unknown }) => {
-        seenFilters = request.filters
+      searchEvents: async () => {
+        legacyCalled = true
+        throw new Error('legacy sessionQuery must not run when DSH 0.4 sessionSearch is present')
+      },
+    }
+    const sessionSearch = {
+      capabilities: () => ({ enabled: true, maxLimit: 100 }),
+      searchSession: async (request: { fields?: unknown }, options?: { signal?: AbortSignal }) => {
+        seenFields = request.fields
+        sessionSignal = options?.signal
         return {
-          items: [{ seq: 3, type: 'user/message', time: Date.now() - 60_000, snippet: 'historian cache wiring details' }],
+          items: [{ field: 'prompt', seq: 3, time: Date.now() - 60_000, snippet: 'historian cache wiring details' }],
         }
       },
     }
     const ctx = {
       logger: { info: () => {}, warn: () => {}, error: () => {} },
-      get: (service: string) => (service === 'sessionQuery' ? sessionQuery : undefined),
+      get: (service: string) => service === 'sessionSearch'
+        ? sessionSearch
+        : service === 'sessionQuery' ? sessionQuery : undefined,
     }
     const lane = openMemoryLane(
       ctx as never,
@@ -442,10 +471,12 @@ describe('memory-lane searchForSession integration', () => {
     )
     try {
       expect(lane.searchForSession).toBeDefined()
+      const controller = new AbortController()
       const candidates = await lane.searchForSession!(
         { id: 'ses-1', header: { cwd: 'D:/work/repo' } },
         'historian cache wiring',
         10,
+        controller.signal,
       )
       // All three lanes contributed candidates.
       expect(candidates.some(c => c.source === undefined || c.source === 'memory')).toBe(true)
@@ -458,9 +489,11 @@ describe('memory-lane searchForSession integration', () => {
       expect(mem.preview).not.toContain('historian cache wiring')
       expect(autoSearchRelevance('historian cache wiring', mem)).toBeCloseTo(0.8, 10)
 
-      // Auto-search's message lane uses upstream's message index scope, not
-      // tool/system events that the host also indexes.
-      expect(seenFilters).toEqual([{ kind: 'type', values: ['user/message', 'assistant/message'] }])
+      // Auto-search's message lane uses upstream's message scope: only prompt
+      // and response, not tool/system events the host also indexes.
+      expect(seenFields).toEqual(['prompt', 'response'])
+      expect(legacyCalled).toBe(false)
+      expect(sessionSignal).toBe(controller.signal)
 
       // Upstream `countRetrievals: false`: auto-search must NOT record hits in memory_stats.
       expect(stores.listMemoryStats(projectIdentity)).toEqual([])

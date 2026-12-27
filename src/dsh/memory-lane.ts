@@ -32,7 +32,11 @@ import { openProfileWriter, type ProfileWriter } from '../core/profile-write.ts'
 import { coldStartModelId, planBackfill } from '../core/vector-lane.ts'
 import { runVectorBackfill, type VectorBackfillOutcome } from '../core/vector-backfill.ts'
 import { openMemorySearch, type MemorySearch } from '../core/memory-search.ts'
-import { searchMessageHistory, type SessionQueryLike } from '../core/message-search.ts'
+import {
+  searchMessageHistory,
+  type SessionQueryLike,
+  type SessionSearchLike,
+} from '../core/message-search.ts'
 import {
   cosineSimilarity,
   defaultEmbeddingCacheDir,
@@ -90,7 +94,12 @@ export interface MemoryLane {
    * hybrid when vectors are ready, `countRetrievals: false`). `undefined` when
    * the memory lane is off.
    */
-  searchForSession: ((session: unknown, query: string, limit: number) => Promise<readonly SearchHintCandidate[]>) | undefined
+  searchForSession: ((
+    session: unknown,
+    query: string,
+    limit: number,
+    signal?: AbortSignal,
+  ) => Promise<readonly SearchHintCandidate[]>) | undefined
   /**
    * The S(t) scoring input for one resolved identity (live config + sidecar
    * stats), or an all-disabled/empty one when the lane is off. The stats are
@@ -556,18 +565,22 @@ export function openMemoryLane(
   const embedQueryBounded = async (
     query: string,
     includeCommits: boolean,
+    signal?: AbortSignal,
   ): Promise<{ vector: Float32Array; memoryModelId: string | null; commitModelId: string | null } | null> => {
+    const isAborted = (): boolean => signal?.aborted === true
     // Never trigger a cold 90MB model download from the turn-latency-sensitive
     // hint path; explicit `ctx_search` and background `vectorBackfill` populate
     // the local cache, after which hints use it immediately (~10ms warm).
-    if (embedder === undefined || !hasCachedEmbeddingAssets(embedCacheDir)) return null
+    if (isAborted() || embedder === undefined || !hasCachedEmbeddingAssets(embedCacheDir)) return null
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       return await Promise.race([
         (async () => {
           const { modelId } = await resolveSharedSpace()
+          if (isAborted()) return null
           if (modelId === null && !includeCommits) return null
           const [vector] = await embedder.embed([query])
+          if (isAborted()) return null
           if (vector === undefined) return null
           return {
             vector,
@@ -594,7 +607,9 @@ export function openMemoryLane(
    */
   const searchForSession: MemoryLane['searchForSession'] = memorySearch === undefined || memoryRecall === undefined
     ? undefined
-    : async (session, query, limit) => {
+    : async (session, query, limit, signal) => {
+      const isAborted = (): boolean => signal?.aborted === true
+      if (isAborted()) return []
       const sessionView = session as { id?: string; header?: { cwd?: string } }
       const cwd = sessionView.header?.cwd
       const spec = config.memory?.project ?? cwd
@@ -613,16 +628,20 @@ export function openMemoryLane(
       // Start the single query embedding and the host message-history search
       // together (matching upstream `search.ts`: never embed twice, and let
       // message FTS run while embedding is in flight).
-      const embedPromise = embedQueryBounded(query, commitsActive)
+      const embedPromise = embedQueryBounded(query, commitsActive, signal)
       const messagePromise: Promise<SearchHintCandidate[]> = (async () => {
         if (sessionId === undefined) return []
         let sessionQuery: SessionQueryLike | undefined
+        let sessionSearch: SessionSearchLike | undefined
         try {
-          sessionQuery = (ctx as unknown as { get?: (name: string) => unknown }).get?.('sessionQuery') as SessionQueryLike | undefined
+          const get = (ctx as unknown as { get?: (name: string) => unknown }).get
+          sessionQuery = get?.('sessionQuery') as SessionQueryLike | undefined
+          sessionSearch = get?.('sessionSearch') as SessionSearchLike | undefined
         } catch {
           sessionQuery = undefined
+          sessionSearch = undefined
         }
-        if (sessionQuery === undefined) return []
+        if (sessionQuery === undefined && sessionSearch === undefined) return []
         const live = new Set<number>()
         try {
           for (const node of enumerateSurfaceNodes(session as Session)) {
@@ -632,15 +651,20 @@ export function openMemoryLane(
         } catch {
           /* no surface view: proceed without live-seq exclusion */
         }
-        const outcome = await searchMessageHistory(sessionQuery, {
-          sessionId,
-          query,
-          limit,
-          // Upstream's auto-search message lane is the message index
-          // (user/assistant turns); tool/system events are not recall candidates.
-          eventTypes: ['user/message', 'assistant/message'],
-          ...live.size === 0 ? {} : { liveSeqs: live },
-        })
+        const outcome = await searchMessageHistory(
+          sessionQuery,
+          {
+            sessionId,
+            query,
+            limit,
+            // Upstream's auto-search message lane is the message index
+            // (user/assistant turns); tool/system events are not recall candidates.
+            eventTypes: ['user/message', 'assistant/message'],
+            ...live.size === 0 ? {} : { liveSeqs: live },
+            ...signal === undefined ? {} : { signal },
+          },
+          sessionSearch,
+        )
         if (!outcome.ok || outcome.hits.length === 0) return []
         return outcome.hits.map((hit, index): SearchHintCandidate => ({
           source: 'message',
@@ -654,6 +678,7 @@ export function openMemoryLane(
       })().catch(() => [])
 
       const [embedded, messageHits] = await Promise.all([embedPromise, messagePromise])
+      if (isAborted()) return []
       const queryEmbedding = embedded?.vector ?? null
       const memoryModelId = embedded?.memoryModelId ?? null
       const commitModelId = embedded?.commitModelId ?? null
@@ -674,12 +699,13 @@ export function openMemoryLane(
         queryModelId: memoryModelId,
         ...visible === undefined || visible.size === 0 ? {} : { visibleMemoryIds: visible },
       })
+      if (isAborted()) return []
       const memoryHits: readonly SearchHintCandidate[] = memoryOutcome.ok ? memoryOutcome.hits : []
 
       // Git commit lane: reuse the same query vector, fail-open if index table
       // is absent or corpus unavailable.
       let commitHits: SearchHintCandidate[] = []
-      if (commitsActive && cwd !== undefined) {
+      if (!isAborted() && commitsActive && cwd !== undefined) {
         try {
           const db = commitDb()
           if (db !== undefined) {

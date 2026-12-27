@@ -271,7 +271,12 @@ export class SearchHintTracker {
 
 export interface SearchHintDeps {
   /** `lane.searchForSession`; undefined turns the lane off. */
-  readonly search: ((session: unknown, query: string, limit: number) => Promise<readonly SearchHintCandidate[]>) | undefined
+  readonly search: ((
+    session: unknown,
+    query: string,
+    limit: number,
+    signal?: AbortSignal,
+  ) => Promise<readonly SearchHintCandidate[]>) | undefined
   readonly journal?: Journal
   readonly tracker?: SearchHintTracker
   readonly minChars?: number
@@ -287,14 +292,23 @@ export type SearchHintOutcome =
   | { readonly action: 'quiet'; readonly reason: 'too-short' | 'not-a-prompt' | 'already-hinted' | 'no-hits' | 'below-threshold' | 'lane-off' }
   | { readonly action: 'failed'; readonly reason: 'timeout' | 'search-failed' }
 
-/** Bound a promise so a slow search can never hold the turn. */
-async function withDeadline<T>(work: Promise<T>, timeoutMs: number): Promise<T | undefined> {
+/**
+ * Bound one search by the upstream deadline and abort its in-flight work on
+ * expiry, so a slow host index cannot keep running behind later turns.
+ */
+async function withDeadline<T>(work: (signal: AbortSignal) => Promise<T>, timeoutMs: number): Promise<T | undefined> {
+  const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([
-      work,
+      Promise.resolve()
+        .then(() => work(controller.signal))
+        .then(result => controller.signal.aborted ? undefined : result),
       new Promise<undefined>(resolve => {
-        timer = setTimeout(() => { resolve(undefined) }, timeoutMs)
+        timer = setTimeout(() => {
+          controller.abort()
+          resolve(undefined)
+        }, timeoutMs)
       }),
     ])
   } finally {
@@ -363,7 +377,7 @@ export async function planSearchHint(
   let hits: readonly SearchHintCandidate[]
   try {
     const found = await withDeadline(
-      deps.search(input.session, query, deps.limit ?? HINT_SEARCH_LIMIT),
+      signal => deps.search!(input.session, query, deps.limit ?? HINT_SEARCH_LIMIT, signal),
       deps.timeoutMs ?? HINT_TIMEOUT_MS,
     )
     if (found === undefined) return record({ action: 'failed', reason: 'timeout' }, { ms: now() - started })

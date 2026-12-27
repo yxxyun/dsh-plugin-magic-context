@@ -1668,7 +1668,7 @@ window.__ModuleLoader__.load({
     // Telemetry-only kinds: real signals, but never operation rows — they
     // would flood the feed (context-pressure fires per distinct reading) or
     // read as raw English summaries under the archive fallback.
-    const NOISE_KINDS = { pass: true, boot: true, 'session-first-seen': true, engine: true, 'context-pressure': true, 'memory-recall': true }
+    const NOISE_KINDS = { pass: true, boot: true, 'session-first-seen': true, engine: true, 'context-pressure': true, 'memory-recall': true, 'search-hint': true }
     /** How many records the panel lists (the stream keeps `MAX_RECENT`). */
     const MAX_RECORDS = 12
 

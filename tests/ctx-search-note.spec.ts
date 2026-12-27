@@ -307,7 +307,7 @@ describe('ctx_search', () => {
     expect(text).toContain('(message: the host exposes no session index)')
   })
 
-  it('reports the openAt: never deployment in the agent\'s own words', async () => {
+  it('reports a disabled host search deployment in the agent\'s own words', async () => {
     const stores = tempStore()
     const tool = capture<{ query: string; sources?: readonly string[] }>(
       defineTool => defineCtxSearchTool({
@@ -320,7 +320,7 @@ describe('ctx_search', () => {
     )
     const result = await tool.options.execute({ query: 'anything', sources: ['message'] }, execAt())
     expect(textOf(tool.options.output.render({ query: 'anything' }, result)))
-      .toContain('the session index is disabled in this deployment (openAt: never)')
+      .toContain('session search is disabled in this deployment')
   })
 
   it('renders history hits with their seq so ctx_expand can reach them', async () => {
@@ -341,6 +341,47 @@ describe('ctx_search', () => {
     expect(text).toContain('[1] [message] seq=87 type=user/message')
     expect(text).toContain('we settled on 65 percent')
     expect(text).toContain('History (1 hit)')
+  })
+
+  it('uses DSH 0.4 sessionSearch ahead of a legacy sessionQuery backend', async () => {
+    const stores = tempStore()
+    let legacyCalled = false
+    let seenRequest: unknown
+    const tool = capture<{ query: string; sources?: readonly string[] }>(
+      defineTool => defineCtxSearchTool({
+        defineTool,
+        stores,
+        sessionQueryOf: () => ({
+          searchEvents: async () => {
+            legacyCalled = true
+            return { items: [] }
+          },
+        }),
+        sessionSearchOf: () => ({
+          capabilities: () => ({ enabled: true, maxLimit: 100 }),
+          searchSession: async (request: unknown) => {
+            seenRequest = request
+            return {
+              sessionId: 'ses-1',
+              items: [
+                { field: 'prompt', seq: 87, time: 5, snippet: 'we settled on 65 percent', highlights: [] },
+                { field: 'title', seq: null, time: 5, snippet: 'metadata match', highlights: [] },
+              ],
+              hasMore: false,
+              complete: true,
+            }
+          },
+        }),
+      }),
+    )
+    const result = await tool.options.execute({ query: 'settled', sources: ['message'] }, execAt())
+    const text = textOf(tool.options.output.render({ query: 'settled' }, result))
+    expect(text).toContain('[1] [message] seq=87 type=user/message')
+    expect(text).toContain('we settled on 65 percent')
+    expect(text).toContain('History (1 hit)')
+    expect(legacyCalled).toBe(false)
+    expect(seenRequest).toMatchObject({ query: 'settled', limit: 24 })
+    expect((seenRequest as { fields?: unknown }).fields).toBeUndefined()
   })
 
   it('hands the memory lane the project identity and reuses its rendered text', async () => {

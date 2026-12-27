@@ -26,7 +26,11 @@ import type { Journal } from '../core/journal.ts'
 import type { MemoryWriter } from '../core/memory-write.ts'
 import { parseTagRanges } from '../core/policy.ts'
 import type { AdapterStores, NoteRow } from '../core/stores.ts'
-import { searchMessageHistory, type SessionQueryLike } from '../core/message-search.ts'
+import {
+  searchMessageHistory,
+  type SessionQueryLike,
+  type SessionSearchLike,
+} from '../core/message-search.ts'
 import type { GitCommitHit as CommitSearchHit } from '../core/git-commit-search.ts'
 import type { PrimerHit } from '../core/primer-search.ts'
 import { parseSearchDateRange, SearchDateRangeError } from '../core/date-range.ts'
@@ -916,7 +920,7 @@ export function defineCtxMemoryTool(deps: MemoryToolDeps): unknown {
  * renders it, so searching it returns what the model is reading.
  *
  * Failure discipline: every lane is independent and reports its own state. A
- * disabled session index (the host ships `openAt: never`) must not fail the
+ * disabled host session search must not fail the
  * whole call — memory, commits and notes still answer, with one line saying
  * history was not searched and why.
  */
@@ -945,6 +949,8 @@ export interface SearchToolDeps {
    * value captured at mount.
    */
   readonly sessionQueryOf?: (exec?: MemoryToolRunContext) => SessionQueryLike | undefined
+  /** DSH 0.4's standalone single-session search service (`ctx.sessionSearch`). */
+  readonly sessionSearchOf?: (exec?: MemoryToolRunContext) => SessionSearchLike | undefined
   /**
    * Git commit search, when the lane is mounted. Absent = commits are not
    * indexed, and the lane says so rather than pretending there are no matches.
@@ -1155,14 +1161,18 @@ export function defineCtxSearchTool(deps: SearchToolDeps): unknown {
         } catch {
           /* no session view: no exclusion, worst case a redundant hit */
         }
-        const outcome = await searchMessageHistory(deps.sessionQueryOf?.(exec), {
-          sessionId,
-          query,
-          limit,
-          ...live.size === 0 ? {} : { liveSeqs: live },
-          ...range.from === undefined ? {} : { from: range.from },
-          ...range.to === undefined ? {} : { to: range.to },
-        })
+        const outcome = await searchMessageHistory(
+          deps.sessionQueryOf?.(exec),
+          {
+            sessionId,
+            query,
+            limit,
+            ...live.size === 0 ? {} : { liveSeqs: live },
+            ...range.from === undefined ? {} : { from: range.from },
+            ...range.to === undefined ? {} : { to: range.to },
+          },
+          deps.sessionSearchOf?.(exec),
+        )
         if (outcome.ok) {
           if (outcome.hits.length > 0) {
             const rendered = outcome.hits.map((hit, index) =>
@@ -1170,7 +1180,7 @@ export function defineCtxSearchTool(deps: SearchToolDeps): unknown {
             blocks.push(`History (${String(outcome.hits.length)} hit${outcome.hits.length === 1 ? '' : 's'}):\n\n${rendered.join('\n\n')}`)
           }
         } else if (outcome.reason === 'disabled') {
-          notes.push('message history: the session index is disabled in this deployment (openAt: never)')
+          notes.push('message history: session search is disabled in this deployment')
         } else {
           notes.push(`message: ${outcome.reason}`)
         }

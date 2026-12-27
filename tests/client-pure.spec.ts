@@ -218,6 +218,23 @@ describe('tool-call records — the reclamation lane the panel used to drop', ()
     expect(recordOf({ kind: 'tool-call', data: { tool: 'ctx_memory', action: 'list' } })!.category).toBe('read')
     expect(recordOf({ kind: 'tool-call', data: { tool: 'ctx_memory', action: 'not-an-action' } })).toBeNull()
   })
+
+  it('keeps auto-search diagnostics out of the operation records', () => {
+    expect(recordOf({
+      at: 4,
+      level: 'info',
+      kind: 'search-hint',
+      summary: 'auto-search hint: failed',
+      data: { action: 'failed', reason: 'timeout', ms: 1042 },
+    })).toBeNull()
+    expect(recordOf({
+      at: 5,
+      level: 'info',
+      kind: 'search-hint',
+      summary: 'auto-search hint: too-short',
+      data: { action: 'quiet', reason: 'too-short', chars: 0 },
+    })).toBeNull()
+  })
 })
 
 describe('trimSummary — the badge whitelist', () => {

@@ -66,6 +66,7 @@ import { liveBoolean, liveNumber, liveRoute } from './volatile.ts'
 import {
   HINT_MIN_PROMPT_CHARS,
   HINT_SCORE_THRESHOLD,
+  extractUserPromptText,
   planSearchHint,
   type SearchHintTracker,
 } from './search-hint.ts'
@@ -208,17 +209,37 @@ export interface PreStepDeps {
 
 /**
  * The newest REAL user prompt in this request, for the auto-search hint. Host
- * context nodes and this adapter's own entries are user-role messages too, so they
- * are skipped by their markers instead of by role alone.
+ * context nodes are user-role messages too; DSH labels their producer in
+ * `source`, so non-user sources/forms, ignored blocks and messages that reduce
+ * to markup-only text are not user prompts. The newest meaningful message must
+ * be that user prompt: once an assistant/tool/system/developer message follows
+ * it, this is a mid-turn pass and a new hint must not be computed (upstream
+ * `findLatestMeaningfulUserMessage` + tail check).
  */
 function latestUserPromptText(
   messages: readonly unknown[],
 ): { readonly text: string; readonly turnKey: string } | undefined {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index] as { id?: unknown; role?: unknown; content?: unknown } | undefined
-    if (message === undefined || message.role !== 'user' || !Array.isArray(message.content)) continue
+    const message = messages[index] as {
+      id?: unknown
+      role?: unknown
+      content?: unknown
+      source?: unknown
+    } | undefined
+    if (message === undefined || typeof message.role !== 'string') continue
+    if (message.role !== 'user') {
+      if (message.role === 'assistant' || message.role === 'tool' || message.role === 'toolResult'
+        || message.role === 'developer' || message.role === 'system') return undefined
+      continue
+    }
+    if (!Array.isArray(message.content)) continue
+    const source = message.source as { readonly kind?: unknown; readonly form?: unknown } | undefined
+    if (source !== undefined && source !== null) {
+      if (typeof source.kind === 'string' && source.kind !== 'user') continue
+      if (source.form !== undefined) continue
+    }
     const text = (message.content as Array<{ type?: string; text?: unknown }>)
-      .filter(block => block.type === 'text' && typeof block.text === 'string')
+      .filter(block => block.type === 'text' && typeof block.text === 'string' && (block as { ignored?: unknown }).ignored !== true)
       .map(block => block.text as string)
       .join('\n')
     if (text.trim().length === 0) continue
@@ -227,6 +248,7 @@ function latestUserPromptText(
       || text.includes('<magic-context-delta>')
       || text.startsWith('Magic Context ·')
     ) continue
+    if (extractUserPromptText(text).length === 0) continue
     return { text, turnKey: typeof message.id === 'string' ? message.id : text.slice(0, 64) }
   }
   return undefined

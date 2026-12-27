@@ -70,7 +70,7 @@ import {
   defineCtxNoteTool,
   type LocalDefineTool,
 } from './dsh/tool-bridge.ts'
-import type { SessionQueryLike } from './core/message-search.ts'
+import type { SessionQueryLike, SessionSearchLike } from './core/message-search.ts'
 import type { SessionQueryReadLike } from './core/session-history.ts'
 import {
   appendReminderToContent,
@@ -1314,17 +1314,25 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
       // The host's `defineTool` takes a wider option type than the subset this
       // package authors; `tool-bridge`'s seam names that subset so the three
       // tool bodies keep their argument types (see `LocalDefineTool`).
-      // The session lane is OPTIONAL: `ctx.sessionQuery` is a soft service (the
-      // host mounts it, but ships its search index with `openAt: never`), so it
-      // is read per call through `ctx.get` rather than declared in `inject` —
-      // declaring it would pend this whole plugin on a service that is only
-      // present in compositions that opted into the query backend. Two tools
-      // ride it now: ctx_search (message lane) and ctx_expand (history channel,
-      // the only way back to an output whose placeholder left the surface).
+      // Both session services are soft: `ctx.sessionQuery` supplies exact
+      // history reads on 0.3/0.4, while `ctx.sessionSearch` supplies full-text
+      // message search on 0.4. Resolve them per call through `ctx.get` so a
+      // composition without either backend degrades instead of pending mount.
       const sessionQueryOf = (): SessionQueryLike | undefined => {
         try {
           const query = (ctx as unknown as { get?: (name: string) => unknown }).get?.('sessionQuery')
           return query as SessionQueryLike | undefined
+        } catch {
+          return undefined
+        }
+      }
+      // DSH 0.4 replaced session-history content search with the standalone
+      // `ctx.sessionSearch`; it is soft too, so resolve it per call and let
+      // 0.3 hosts without the service fall back to `sessionQuery`.
+      const sessionSearchOf = (): SessionSearchLike | undefined => {
+        try {
+          const search = (ctx as unknown as { get?: (name: string) => unknown }).get?.('sessionSearch')
+          return search as SessionSearchLike | undefined
         } catch {
           return undefined
         }
@@ -1368,6 +1376,7 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
         ...lane.searchCommits === undefined ? {} : { searchCommits: lane.searchCommits },
         ...lane.searchPrimers === undefined ? {} : { searchPrimers: lane.searchPrimers },
         sessionQueryOf,
+        sessionSearchOf,
       }))
       // ctx_note — the pending-intention queue (write/read/update/dismiss). The
       // anchor ordinal records where in the session the note was written so a
