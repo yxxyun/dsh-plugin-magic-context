@@ -1,0 +1,107 @@
+name: Publish plugin market snapshot
+
+# A stable tag builds and snapshots the exact npm-pack output on market-packages.
+# Deployment runs separately on the default branch because the github-pages
+# environment does not allow tag refs to deploy.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  snapshot:
+    if: >-
+      github.repository == 'yxxyun/dsh-plugin-magic-context' &&
+      startsWith(github.ref_name, 'v') && !contains(github.ref_name, '-')
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Verify tag, package identity and main ancestry
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="$(node -p "require('./package.json').name")"
+          version="$(node -p "require('./package.json').version")"
+          test "$name" = "dsh-plugin-magic-context"
+          test "$GITHUB_REF_NAME" = "v$version"
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Check i18n dictionaries
+        run: npm run check:i18n
+
+      - name: Pack and verify the built release
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          packdir="$RUNNER_TEMP/pack"
+          package="$RUNNER_TEMP/market-package"
+          mkdir -p "$packdir" "$package"
+          npm pack --ignore-scripts --pack-destination "$packdir"
+          tarball="$packdir/dsh-plugin-magic-context-$version.tgz"
+          test -f "$tarball"
+          tar -xzf "$tarball" --strip-components=1 -C "$package"
+          for file in lib/index.js lib/client.js cordis.patch.yml locale/en.json locale/zh.json icon.svg; do
+            test -f "$package/$file"
+          done
+          echo "SNAPSHOT_VERSION=$version" >> "$GITHUB_ENV"
+          echo "SNAPSHOT_SHA256=$(sha256sum "$tarball" | cut -d ' ' -f1)" >> "$GITHUB_ENV"
+          echo "packed dsh-plugin-magic-context-$version.tgz"
+
+      - name: Publish immutable built snapshot on market-packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="$RUNNER_TEMP/market-package"
+          version="$SNAPSHOT_VERSION"
+          digest="$SNAPSHOT_SHA256"
+          ref=refs/heads/market-packages
+          parent=
+          if git ls-remote --exit-code origin "$ref" >/dev/null 2>&1; then
+            git fetch --no-tags origin "$ref"
+            parent="$(git rev-parse FETCH_HEAD)"
+            existing="$(git log "$parent" --format='%s' | awk -v want="v$version" '$1 == want { print; exit }')"
+            if [[ -n "$existing" ]]; then
+              echo "Snapshot for v$version already exists: $existing"
+              exit 0
+            fi
+          fi
+
+          export GIT_INDEX_FILE="$RUNNER_TEMP/market-package.index"
+          git read-tree --empty
+          git --work-tree="$package" ls-files --others -z | git --work-tree="$package" update-index --add -z --stdin
+          tree="$(git write-tree)"
+          message="v$version sha256:$digest"
+          if [[ -n "$parent" ]]; then
+            snapshot="$(git -c 'user.name=github-actions[bot]' -c 'user.email=41898282+github-actions[bot]@users.noreply.github.com' commit-tree "$tree" -p "$parent" -m "$message")"
+          else
+            snapshot="$(git -c 'user.name=github-actions[bot]' -c 'user.email=41898282+github-actions[bot]@users.noreply.github.com' commit-tree "$tree" -m "$message")"
+          fi
+          git push origin "$snapshot:$ref"
+          echo "Published snapshot $snapshot for v$version"

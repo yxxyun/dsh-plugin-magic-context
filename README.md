@@ -38,7 +38,7 @@ https://yxxyun.github.io/dsh-plugin-magic-context/index.json
 Open **Plugins → Experimental plugins → Custom plugin market → Discover → Add index source**,
 paste the URL, then install **Magic Context**. The index is served by GitHub Pages after the
 repository's Pages source is set to **GitHub Actions** and a stable release tag has run the
-`Publish plugin market` workflow.
+market snapshot and publish workflows.
 
 Index entries pin a full commit on the `market-packages` branch; that commit's tree is the
 unpacked prebuilt package, so the install does not depend on the npm package name owned by the

@@ -33,7 +33,7 @@ https://yxxyun.github.io/dsh-plugin-magic-context/index.json
 ```
 
 打开 **插件 → 实验性插件 → 自定义插件市场 → 发现 → 添加索引源**，粘贴该地址，然后安装 **Magic Context**。
-仓库的 Pages 来源设为 **GitHub Actions** 且稳定版 tag 跑完 `Publish plugin market` 工作流后，该索引由 GitHub Pages 提供。
+仓库的 Pages 来源设为 **GitHub Actions** 且稳定版 tag 跑完市场快照与发布工作流后，该索引由 GitHub Pages 提供。
 
 索引中的版本固定到 `market-packages` 分支上的完整 Git 提交，该提交的树就是解包后的预构建发行包，
 因此不依赖原作者名下的 npm 包名，也无需在本地构建。
