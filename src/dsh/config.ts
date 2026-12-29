@@ -317,6 +317,14 @@ export interface MagicContextDshConfig {
      * broken one. Omitted ⇒ upstream's two names, so the default stays aligned.
      */
     docFiles?: string[]
+    /**
+     * Inject `docFiles` (default `ARCHITECTURE.md` / `STRUCTURE.md`) at the very
+     * front of m[0] as `<project-docs>` (upstream `dreamer.inject_docs`). Default
+     * false so existing prefixes stay unchanged unless opted in.
+     */
+    injectDocs?: boolean
+    /** Token ceiling for `<project-docs>` injection when `injectDocs` is true (default 4000). */
+    injectDocsMaxTokens?: number
   }
   /**
    * Host-supplied CompactionEngine base class (in-tree glue injects it; when

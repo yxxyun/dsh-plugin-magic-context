@@ -25,6 +25,8 @@ export interface CompartmentTiers {
 export interface CompartmentDraft {
   readonly tiers: CompartmentTiers
   readonly importance: number
+  /** Optional short descriptive title for the compartment header (`<compartment title="...">`). */
+  readonly title?: string
   /** Categorized facts — the only shape Magic Context can promote. */
   readonly facts: readonly MemoryFact[]
   readonly events: readonly string[]
@@ -166,7 +168,10 @@ export function tierText(compartment: Compartment, positionalAge: number): { tie
  * is already legible without spelling out the tier.
  */
 export function compartmentHeader(compartment: Compartment): string {
-  return `§C${compartment.compartmentId}§`
+  const title = compartment.title?.trim()
+  return title !== undefined && title.length > 0
+    ? `§C${compartment.compartmentId}§ · ${title}`
+    : `§C${compartment.compartmentId}§`
 }
 
 /**
@@ -468,6 +473,12 @@ export function renderBaseline(input: {
    */
   readonly forcedMemoryLines?: readonly string[]
   /**
+   * Optional `<project-docs>` entries injected at the very front of m[0]
+   * (upstream `dreamer.inject_docs`: project-docs -> user-profile ->
+   * session-history -> project-memory -> mural).
+   */
+  readonly projectDocs?: readonly { readonly path: string; readonly content: string }[]
+  /**
    * WP8: the user-profile lines that belong to m[0] (`<user-profile>`). The
    * profile has no activation rule — it is global to the person, exactly as in
    * Magic Context — so it renders ABOVE the project memories: who the person is
@@ -499,6 +510,15 @@ export function renderBaseline(input: {
   const sections: string[] = []
   /** m[1]: the delta region. Changes without touching m[0]. */
   const deltaSections: string[] = []
+  const projectDocs = input.projectDocs ?? []
+  if (wantsM0 && projectDocs.length > 0) {
+    const docBlocks = projectDocs
+      .filter(doc => doc.content.trim().length > 0)
+      .map(doc => `<doc path="${escapeAttribute(doc.path)}">\n${doc.content.trim()}\n</doc>`)
+    if (docBlocks.length > 0) {
+      sections.push(['<project-docs>', ...docBlocks, '</project-docs>'].join('\n'))
+    }
+  }
   const profileLines = input.profileLines ?? []
   if (wantsM0 && profileLines.length > 0) {
     sections.push(['<user-profile>', ...profileLines, '</user-profile>'].join('\n'))
@@ -1218,6 +1238,14 @@ export function parseHistorianEnvelope(text: string): CompartmentDraft {
   const importance = Number.isFinite(rawImportance)
     ? Math.min(100, Math.max(0, Math.round(rawImportance)))
     : 50
+  const rawTitle = first.attrs.title === undefined
+    ? ''
+    : decodeEntities(first.attrs.title).replace(/\s+/g, ' ').trim()
+  const title = rawTitle.length === 0
+    ? undefined
+    : rawTitle.length > 100
+      ? `${rawTitle.slice(0, 99).trimEnd()}…`
+      : rawTitle
   // Side channels live OUTSIDE the compartment body. A paragraph that QUOTES
   // `<facts>` or `<user_observations>` (golden case 5) must not manufacture
   // fifteen facts out of one sentence.
@@ -1348,6 +1376,7 @@ export function parseHistorianEnvelope(text: string): CompartmentDraft {
       p4: tierOf('p4') || content,
     },
     importance,
+    ...title === undefined ? {} : { title },
     facts,
     events,
     ...userObservations.length === 0 ? {} : { userObservations },
@@ -1397,6 +1426,12 @@ export function parseHistorianOutput(text: string): CompartmentDraft {
       ? 50
       : undefined
   if (importance === undefined) throw new HistorianOutputError('importance must be a number when present')
+  const jsonTitleRaw = typeof record.title === 'string' ? record.title.replace(/\s+/g, ' ').trim() : ''
+  const jsonTitle = jsonTitleRaw.length === 0
+    ? undefined
+    : jsonTitleRaw.length > 100
+      ? `${jsonTitleRaw.slice(0, 99).trimEnd()}…`
+      : jsonTitleRaw
   return {
     tiers: {
       p1: asTier(tiers.p1, 'p1'),
@@ -1405,6 +1440,7 @@ export function parseHistorianOutput(text: string): CompartmentDraft {
       p4: asTier(tiers.p4, 'p4'),
     },
     importance,
+    ...jsonTitle === undefined ? {} : { title: jsonTitle },
     facts: asFactArray(record.facts),
     events: asStringArray(record.events),
     // WP5: absent on every digest written before the field existed, and on any

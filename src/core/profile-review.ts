@@ -296,6 +296,8 @@ export interface ProfileReviewOutcome {
    * was the absence of a warn line.
    */
   readonly kept?: number
+  /** Candidates skipped at write-back because they changed or disappeared during the LLM call (upstream v0.49.182). */
+  readonly skippedStale?: number
   readonly reason?:
     | 'writer-unavailable'
     | 'no-candidates'
@@ -506,17 +508,37 @@ export async function runProfileReview(deps: ProfileReviewDeps): Promise<Profile
     return { ...empty, expired, reason: 'invalid-output' }
   }
 
-  const plan = planProfileReview({ candidates, existing, verdict })
+  // Upstream v0.49.182 optimistic concurrency check: re-read active profiles and
+  // the batch's candidates after the LLM returns so a line modified or removed
+  // while the model was answering is left alone instead of overwritten/deleted.
+  const latestExisting = writer.listActiveProfiles().map(row => row.content)
+  const latestCandidates = (() => {
+    let rechecked = writer.listCandidatesAfter(cursor, batch)
+    if (rechecked.length < batch && cursor > 0) {
+      rechecked = [...rechecked, ...writer.listCandidatesAfter(0, batch - rechecked.length)]
+    }
+    return new Map(rechecked.map(row => [row.id, row.content] as const))
+  })()
+  const unchangedCandidates = candidates.filter(row => {
+    const live = latestCandidates.get(row.id)
+    return live !== undefined && live === row.content
+  })
+  const skippedStale = candidates.length - unchangedCandidates.length
+  const plan = planProfileReview({
+    candidates: unchangedCandidates,
+    existing: latestExisting,
+    verdict,
+  })
   const provenance = JSON.stringify({
-    sessions: [...new Set(candidates.map(row => row.sessionId))],
-    candidateIds: candidates.map(row => row.id),
+    sessions: [...new Set(unchangedCandidates.map(row => row.sessionId))],
+    candidateIds: unchangedCandidates.map(row => row.id),
   })
   // Per-promotion cross-session gate: the batch check above only proves that TWO
   // sessions contributed SOMETHING; a promotion must itself rest on more than one
   // session's observations. One that does not is held back here — and its
   // candidates are deliberately NOT consumed, so it can be judged again once
   // another session corroborates it.
-  const byId = new Map(candidates.map(row => [row.id, row] as const))
+  const byId = new Map(unchangedCandidates.map(row => [row.id, row] as const))
   const kept: Array<{ content: string; consume: readonly number[] }> = []
   const heldBack: number[] = []
   for (const promotion of plan.promotions) {
@@ -556,7 +578,7 @@ export async function runProfileReview(deps: ProfileReviewDeps): Promise<Profile
   // Rejections AND duplicate-matched candidates (consumed by `planProfileReview`
   // because an existing profile row already covers them) are deleted — while
   // single-session `heldBack` promotions stay untouched for future corroboration.
-  const rejected = verdict.reject.filter(id => candidates.some(row => row.id === id))
+  const rejected = verdict.reject.filter(id => unchangedCandidates.some(row => row.id === id))
   const plannedPromotionConsume = new Set(plan.promotions.flatMap(promotion => promotion.consume))
   const duplicateConsumed = plan.consumed.filter(id => !plannedPromotionConsume.has(id))
   const toDelete = [...new Set([...landed, ...rejected, ...duplicateConsumed])]
@@ -573,11 +595,12 @@ export async function runProfileReview(deps: ProfileReviewDeps): Promise<Profile
     : undefined
   // Candidates the model saw and left alone: neither promoted nor rejected. This
   // is the number that makes "0 promoted" readable.
-  const leftAlone = candidates.length - new Set([...landed, ...rejected]).size
+  const leftAlone = unchangedCandidates.length - new Set([...landed, ...rejected]).size
   deps.journal.info(
     'profile-review',
     `profile review: ${String(promotedIds.length)} promoted, ${String(consumed)} candidate(s) consumed`
       + `, ${String(leftAlone)} kept`
+      + `${skippedStale > 0 ? `, ${String(skippedStale)} skipped-stale` : ''}`
       + `${expired > 0 ? `, ${String(expired)} expired` : ''}`,
     {
       ran: true,
@@ -588,9 +611,18 @@ export async function runProfileReview(deps: ProfileReviewDeps): Promise<Profile
       consumed,
       rejected: rejected.length,
       kept: leftAlone,
+      ...skippedStale === 0 ? {} : { skippedStale },
       cursor: lastJudged ?? 0, wrapped,
       ...usage === undefined ? {} : { usage },
     },
   )
-  return { expired, ran: true, attempted: true, promoted: promotedIds.length, consumed, kept: leftAlone }
+  return {
+    expired,
+    ran: true,
+    attempted: true,
+    promoted: promotedIds.length,
+    consumed,
+    kept: leftAlone,
+    ...skippedStale === 0 ? {} : { skippedStale },
+  }
 }

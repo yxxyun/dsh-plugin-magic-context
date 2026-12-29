@@ -731,7 +731,7 @@ describe('adapter store: the per-session mutation cursor (schema v6)', () => {
     const dataDir = tempDir('mc-delta-store-')
     // v23 added `session_mute`; this pin is about the cursor table surviving the
     // chain, so it moves with every migration.
-    expect(SCHEMA_VERSION).toBe(23)
+    expect(SCHEMA_VERSION).toBe(24)
     const stores = openStores(dataDir)
     try {
       stores.saveBaselineState({
@@ -812,7 +812,7 @@ describe('adapter store: the per-session mutation cursor (schema v6)', () => {
     const check = new DatabaseSync(dbPath, { readOnly: true })
     try {
       const version = check.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string }
-      expect(version.value).toBe('23')
+      expect(version.value).toBe('24')
       const names = new Set(
         (check.prepare('PRAGMA table_info(baseline_state)').all() as Array<{ name: string }>).map(row => row.name),
       )

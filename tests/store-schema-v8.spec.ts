@@ -81,8 +81,8 @@ describe('schema v8 migration', () => {
   it('is the current version and upgrades a v7 store without losing rows', () => {
     const dir = tempDir()
     const store = openStore(dir)
-    // Moves with every migration; v23 added `session_mute` (the /ctx-off table).
-    expect(SCHEMA_VERSION).toBe(23)
+    // Moves with every migration; v24 added `compartments.title`.
+    expect(SCHEMA_VERSION).toBe(24)
     store.allocateTag('s1', { kind: 'user-message', messageId: 'm1' }, NOW)
     store.saveBaselineState({
       sessionId: 's1',

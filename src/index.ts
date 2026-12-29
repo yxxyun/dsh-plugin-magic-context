@@ -145,7 +145,27 @@ interface WaterfallDecision {
 /** `tools/post-execute` — the landing waterfall for a tool result. */
 interface PostToolExecuteExec {
   readonly callId: string
+  /** Root model-requested call id; differs from `callId` on nested PTC calls. */
+  readonly rootCallId?: string
+  /** Present on nested programmatic tool calls (DSH PTC `run_code` inner calls). */
+  readonly parent?: unknown
+  readonly name?: string
   readonly agent?: { readonly session: Session }
+}
+
+/**
+ * True when a tool call is an inner programmatic/scripted call (`exec.parent`
+ * set by DSH's PTC runtime, or nested under a different `rootCallId`).
+ *
+ * Upstream v0.49.149: appending `§N§` tags or Channel 1 `<system-reminder>`
+ * blocks to inner script tool results corrupts programmatic parsing and creates
+ * dead handles (inner calls do not land as top-level surface tool results).
+ */
+export function isProgrammaticToolCall(
+  exec: Pick<PostToolExecuteExec, 'callId' | 'rootCallId' | 'parent'>,
+): boolean {
+  if (exec.parent !== undefined) return true
+  return exec.rootCallId !== undefined && exec.rootCallId !== exec.callId
 }
 interface PostToolExecuteResult {
   readonly isError: boolean
@@ -989,6 +1009,7 @@ export async function apply(ctx: Context, config: MagicContextDshConfig = {}): P
   on(DSH_EVENTS.postToolExecute, async (exec: PostToolExecuteExec, result: PostToolExecuteResult, next: () => Promise<WaterfallDecision>) => {
     const decision = await next()
     if (decision.kind !== 'accept' || 'value' in decision || result.isError) return decision
+    if (isProgrammaticToolCall(exec)) return decision
     const session = exec.agent?.session
     if (session === undefined) return decision
     const sessionId = session.id

@@ -52,6 +52,11 @@ const WORKFLOW_IMPERATIVE =
   /(?:^|[.!?]\s+|\n\s*)(?:[-*]\s+|\d+[.)]\s+)?(?:please\s+)?(?:run|use|check|ask|avoid|prefer|ensure|keep|follow|brief|report|inspect|search|open|read|review|validate|confirm|delegate|stop|start|remember)\b/i
 const DECISION_AUTHORITY =
   /\b(?:the\s+)?(?:user|operator|maintainer|owner)\s+(?:decides|chooses|approves|has\s+(?:the\s+)?final\s+say)\b/i
+// Upstream `memory-claim-safety.ts:15` (v0.49.138): Chinese has no whitespace
+// boundary after a modal, so require a clause start and exclude error prefixes
+// (e.g. `报错：参数必须为整数` is a technical constraint, not a team workflow rule).
+const CHINESE_DIRECTIVE =
+  /(?:^|[。！？；，\n]|(?<!错误|錯誤|错误消息|錯誤訊息|错误信息|錯誤信息|报错|報錯|错误提示|錯誤提示)[：:])\s*(?:[-*•]|\d+[.)、])?\s*[请請]?(?:必[须須]|[务務]必|不得|禁止|[严嚴]禁|切勿|不要|(?:用[户戶]|使用者)明[确確]要求)[^\S\r\n]*[^\s。！？；：，]/u
 
 /**
  * True when a PROJECT_RULES row is phrased as an instruction.
@@ -70,6 +75,7 @@ export function isDirectiveShapedProjectRule(category: string, content: string):
     || BEHAVIORAL_WHEN_CLAUSE.test(text)
     || WORKFLOW_IMPERATIVE.test(text)
     || DECISION_AUTHORITY.test(text)
+    || CHINESE_DIRECTIVE.test(text)
   )
 }
 

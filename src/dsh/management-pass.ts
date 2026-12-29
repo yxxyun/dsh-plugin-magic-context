@@ -217,6 +217,8 @@ export interface ManagementPassInput {
    * a stale profile block forever is worse than one rebuild.
    */
   readonly profile?: ProfileRecallResult
+  /** Optional `<project-docs>` files to render at the front of m[0] (`dream.injectDocs`). */
+  readonly projectDocs?: readonly { readonly path: string; readonly content: string }[]
   /** Historian fact promotion into the shared memory store (optional). */
   readonly memoryPromote?: (input: {
     readonly identity: string
@@ -290,6 +292,13 @@ export interface ManagementPassResult {
   readonly factsPromoted: number
   /** Facts that deduplicated against existing rows (seen_count bumped). */
   readonly factsSeenAgain: number
+  /**
+   * Memory ids confirmed rendered on the live surface after this pass
+   * (upstream v0.49.172 #1214). Undefined when baseline refresh was skipped or
+   * deferred (e.g. `historianBusy` or no anchor), so callers keep the previous
+   * visible set instead of hiding memories the model cannot yet see.
+   */
+  readonly renderedMemoryIds?: readonly number[]
 }
 
 /** Estimated tokens of every current surface node (shared with the emergency
@@ -646,10 +655,15 @@ const HISTORIAN_MIN_CHUNK_TOKENS = 1_000
 /** Upstream `SKELETON_REAL_INPUT_MAX_BYTES` (tool-input-size.ts:17). */
 const SKELETON_REAL_INPUT_MAX_BYTES = 1_024
 
+interface RefreshBaselineOutcome {
+  readonly updated: boolean
+  readonly renderedMemoryIds?: readonly number[]
+}
+
 function refreshBaseline(
   input: ManagementPassInput,
   nodes: readonly SurfaceNode[],
-): boolean {
+): RefreshBaselineOutcome {
   const now = input.now?.() ?? Date.now()
   const compartments = input.stores.listCompartments(input.sessionId)
   const memories = input.memories
@@ -869,6 +883,9 @@ function refreshBaseline(
     baseline: sets.baseline,
     delta: sets.delta,
     memories: memories?.lines ?? [],
+    ...input.projectDocs === undefined || input.projectDocs.length === 0
+      ? {}
+      : { projectDocs: input.projectDocs },
     ...memories?.groups === undefined || memories.groups.length === 0
       ? {}
       : { memoryGroups: memories.groups },
@@ -901,7 +918,16 @@ function refreshBaseline(
   // node in place, not insert a message before the history.
   const m0Block = renderBaseline({ ...renderInput, region: 'm0' })
   const m1Block = renderBaseline({ ...renderInput, region: 'm1' })
-  if (m0Block.length === 0 && m1Block.length === 0) return false
+  const renderedMemoryIds: number[] = memories === undefined
+    ? []
+    : [...new Set([
+      ...(memories.baselineIds ?? []),
+      ...(memories.newMemoryIds ?? []),
+      ...forcedRows.map(row => row.id),
+    ])]
+  if (m0Block.length === 0 && m1Block.length === 0) {
+    return { updated: false, ...(memories === undefined ? {} : { renderedMemoryIds }) }
+  }
 
   // The baseline rides the first ordinary user node — never a compaction
   // checkpoint (host or engine). Attaching it to a checkpoint let that
@@ -940,7 +966,7 @@ function refreshBaseline(
       },
       input.sessionId,
     )
-    return false
+    return { updated: false }
   }
   // The m[1] anchor: a synthetic `magic-context` notice at the TAIL, found by the
   // seq v22 remembers. Not "the last ordinary user node" — that was the previous
@@ -981,7 +1007,7 @@ function refreshBaseline(
         ...input.systemHash === undefined ? {} : { systemHash: input.systemHash },
       })
     }
-    return false
+    return { updated: false, ...(memories === undefined ? {} : { renderedMemoryIds }) }
   }
 
   const writeNode = (node: SurfaceNode, blocks: readonly string[], label: string): number =>
@@ -1109,7 +1135,7 @@ function refreshBaseline(
     },
     input.sessionId,
   )
-  return true
+  return { updated: true, ...(memories === undefined ? {} : { renderedMemoryIds }) }
 }
 
 /** Upper bound of wire repairs per pass, so a pathological surface cannot monopolize the bust. */
@@ -1303,7 +1329,10 @@ export function runManagementPass(input: ManagementPassInput): ManagementPassRes
     const { ids: published, factsPromoted, factsSeenAgain } = publishCompartments(input)
     const afterPublish = published.length === 0 ? nodes : enumerateSurfaceNodes(input.session)
     const deferForHistorian = input.historianBusy === true && published.length === 0
-    const baselineUpdated = deferForHistorian ? false : refreshBaseline(input, afterPublish)
+    const refreshOutcome: RefreshBaselineOutcome = deferForHistorian
+      ? { updated: false }
+      : refreshBaseline(input, afterPublish)
+    const baselineUpdated = refreshOutcome.updated
     if (deferForHistorian) {
       input.journal?.info(
         'baseline',
@@ -1640,6 +1669,7 @@ export function runManagementPass(input: ManagementPassInput): ManagementPassRes
           : { baselineNodeSeq: input.stores.baselineState(input.sessionId)?.nodeSeq as SessionSeq },
         ...input.contextWindow === undefined ? {} : { contextWindow: input.contextWindow },
         ...input.route === undefined ? {} : { route: input.route },
+        ...input.memories === undefined ? { memoryEnabled: false } : {},
         onStart: () => { historianStarted = true },
         reserveRun,
         ...input.pressure === undefined ? {} : { usagePercentage: input.pressure },
@@ -1804,6 +1834,9 @@ export function runManagementPass(input: ManagementPassInput): ManagementPassRes
       tokensAfter: surfaceTokens(input.session),
       factsPromoted,
       factsSeenAgain,
+      ...refreshOutcome.renderedMemoryIds === undefined
+        ? {}
+        : { renderedMemoryIds: refreshOutcome.renderedMemoryIds },
     }
   } catch (error) {
     // A failed management pass must never wedge the turn: log and continue

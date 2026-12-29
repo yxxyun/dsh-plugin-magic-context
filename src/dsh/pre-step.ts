@@ -27,6 +27,7 @@ import { PROFILE_M0_BUDGET_TOKENS, resolveIdentitySpec } from '../core/memory-br
 import type { MemoryFact } from '../core/memory-categories.ts'
 import { errText } from '../core/types.ts'
 import { estimateTokens } from '../core/compartments.ts'
+import { DEFAULT_PROJECT_DOCS_MAX_TOKENS, loadProjectDocs } from '../core/project-docs.ts'
 import { renderHistorianMemoryBlock } from '../core/memory-bridge.ts'
 import {
   DSH_EVENTS,
@@ -612,21 +613,11 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
               ? {}
               : { maxId: stores.baselineState(sessionId)?.profileWatermark },
           })
-        // A2 (MC getVisibleMemoryIds): the ids the injected block renders NOW
-        // are what the memory search lane (`ctx_search` sources:["memory"])
-        // suppresses as already-visible. Replaced
-        // per pass, process-memory only, fail-open when absent.
-        if (memories !== undefined) {
-          visibleMemoryIdsBySession.delete(sessionId)
-          visibleMemoryIdsBySession.set(sessionId, new Set<number>([
-            ...memories.rows.map(row => row.id),
-            ...memories.newRows.map(row => row.id),
-          ]))
-          if (visibleMemoryIdsBySession.size > 256) {
-            const oldest = visibleMemoryIdsBySession.keys().next().value
-            if (oldest !== undefined) visibleMemoryIdsBySession.delete(oldest)
-          }
-        }
+        // A2 (MC getVisibleMemoryIds, v0.49.172 #1214): visible memory ids are
+        // updated AFTER runManagementPass confirms the baseline was rendered or
+        // byte-identical on the live surface, never before — otherwise a pass
+        // deferred for an in-flight historian would hide newly saved memories
+        // from `ctx_search` before the model can actually see them.
         // S(t) sidecar (schema v7): recall injections strengthen the rows for
         // future ranking, and the orphan sweep drops stats rows whose memory
         // left the visible pool. Shadow collection — runs whether or not the
@@ -739,11 +730,20 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
             sessionId,
           )
         }
+        const projectDocs = liveBoolean(config.dream?.injectDocs, false)
+          && payload.agent.session.header.cwd !== undefined
+          ? loadProjectDocs(
+            payload.agent.session.header.cwd,
+            config.dream?.docFiles,
+            liveNumber(config.dream?.injectDocsMaxTokens, DEFAULT_PROJECT_DOCS_MAX_TOKENS),
+          )
+          : undefined
         // The generation pin is a live settings-form field: re-read it every
         // pass, and treat a half-filled pair as "follow the session route".
         const generationRoute = liveRoute(config.historian?.provider, config.historian?.model)
         const outcome = runManagementPass({
           session: payload.agent.session,
+          ...projectDocs === undefined || projectDocs.length === 0 ? {} : { projectDocs },
           ...historianInFlight(sessionId) === undefined ? {} : { historianBusy: true },
           sessionId,
           stores,
@@ -891,6 +891,14 @@ export function preStepListener(deps: PreStepDeps): PreStepListener {
             },
           },
         })
+        if (outcome.renderedMemoryIds !== undefined) {
+          visibleMemoryIdsBySession.delete(sessionId)
+          visibleMemoryIdsBySession.set(sessionId, new Set<number>(outcome.renderedMemoryIds))
+          if (visibleMemoryIdsBySession.size > 256) {
+            const oldest = visibleMemoryIdsBySession.keys().next().value
+            if (oldest !== undefined) visibleMemoryIdsBySession.delete(oldest)
+          }
+        }
         if (liveBoolean(config.reduceGuidance, true)) {
           try {
             reduceTracker.notePassLandedDrops(sessionId, outcome.landedDrops.length > 0)
@@ -1256,13 +1264,24 @@ export function injectReduceGuidance(deps: PreStepDeps): void {
   if (liveBoolean(config.reduceGuidance, true) === false) return
   ctx.inject(['systemPrompt'], (scope) => {
     const systemPrompt = (scope as { systemPrompt?: {
-      section(section: { name: string; text: string; order?: number }): () => void
+      section(section: { name: string; text: string | ((assembly: unknown) => string); order?: number }): () => void
       context(context: { name: string; order: number; text: (assembly: unknown) => string }): () => void
     } }).systemPrompt
     if (systemPrompt === undefined) return
     scope.effect(() => systemPrompt.section({
       name: 'magic-context-desk',
-      text: buildDeskSection(lane.memoryEnabled),
+      text: (assembly: unknown) => {
+        const header = (assembly as {
+          session?: { header?: { origin?: string; delegationDepth?: number } }
+          agent?: { session?: { header?: { origin?: string; delegationDepth?: number } } }
+        } | undefined)?.session?.header
+          ?? (assembly as {
+            agent?: { session?: { header?: { origin?: string; delegationDepth?: number } } }
+          } | undefined)?.agent?.session?.header
+        const subagentMode = header?.origin === 'subagent'
+          || (typeof header?.delegationDepth === 'number' && header.delegationDepth > 0)
+        return buildDeskSection(lane.memoryEnabled, { subagentMode })
+      },
       order: 900,
     }))
     scope.effect(() => systemPrompt.context({

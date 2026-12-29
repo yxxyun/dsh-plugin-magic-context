@@ -23,7 +23,7 @@ import { openCompartmentLease, type CompartmentLease, type LeaseDatabase } from 
 import { openDreamLease, type DreamLease, type DreamLeaseOptions } from './dream-lease.ts'
 import type { TagRecord, TagTarget, UsageRecord } from './types.ts'
 
-export const SCHEMA_VERSION = 23
+export const SCHEMA_VERSION = 24
 
 /** The m[0]/m[1] baseline identity for one session. */
 export interface BaselineState {
@@ -1399,6 +1399,17 @@ const MIGRATIONS: readonly Migration[] = [
       `)
     },
   },
+  {
+    // v24: optional descriptive `title` on compartments (`<compartment title="...">`)
+    // so rendered headers carry human/model-readable context like upstream's
+    // `## start-end · title` without altering existing rows (NULL stays untitled).
+    version: 24,
+    up: (db) => {
+      const columns = db.prepare('PRAGMA table_info(compartments)').all() as Array<{ name: string }>
+      if (columns.some(column => column.name === 'title')) return
+      db.exec('ALTER TABLE compartments ADD COLUMN title TEXT')
+    },
+  },
 ]
 
 /**
@@ -1885,7 +1896,7 @@ export function openStores(dataDir: string): AdapterStores {
   interface CompartmentRow {
     session_id: string; compartment_id: number; created_at: number
     covered_start_seq: number; covered_end_seq: number; covered_seqs: string
-    covered_tokens: number; importance: number
+    covered_tokens: number; importance: number; title?: string | null
     tier_p1: string; tier_p2: string; tier_p3: string; tier_p4: string
     facts: string; events: string; baseline_epoch: number; landed_event_seq: number | null
     landed_reason: string | null; superseded: number
@@ -1900,6 +1911,7 @@ export function openStores(dataDir: string): AdapterStores {
     coveredSeqs: JSON.parse(row.covered_seqs) as number[],
     coveredTokens: row.covered_tokens,
     importance: row.importance,
+    ...row.title === undefined || row.title === null || row.title.trim().length === 0 ? {} : { title: row.title },
     tiers: { p1: row.tier_p1, p2: row.tier_p2, p3: row.tier_p3, p4: row.tier_p4 },
     facts: JSON.parse(row.facts) as MemoryFact[],
     events: JSON.parse(row.events) as string[],
@@ -1923,10 +1935,11 @@ export function openStores(dataDir: string): AdapterStores {
           + 'RETURNING next_compartment - 1',
       ).get(sessionId) as { 'next_compartment - 1': number } | undefined
       const compartmentId = bumped === undefined ? 1 : bumped['next_compartment - 1']
+      const title = draft.title !== undefined && draft.title.trim().length > 0 ? draft.title.trim() : null
       db.prepare(
         'INSERT INTO compartments(session_id, compartment_id, created_at, covered_start_seq, covered_end_seq, '
-          + 'covered_seqs, covered_tokens, importance, tier_p1, tier_p2, tier_p3, tier_p4, facts, events, baseline_epoch) '
-          + 'VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          + 'covered_seqs, covered_tokens, importance, title, tier_p1, tier_p2, tier_p3, tier_p4, facts, events, baseline_epoch) '
+          + 'VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       ).run(
         sessionId,
         compartmentId,
@@ -1936,6 +1949,7 @@ export function openStores(dataDir: string): AdapterStores {
         JSON.stringify([...covered.seqs]),
         covered.tokens,
         draft.importance,
+        title,
         draft.tiers.p1,
         draft.tiers.p2,
         draft.tiers.p3,
@@ -1954,6 +1968,7 @@ export function openStores(dataDir: string): AdapterStores {
         coveredSeqs: [...covered.seqs],
         coveredTokens: covered.tokens,
         importance: draft.importance,
+        ...title === null ? {} : { title },
         tiers: draft.tiers,
         facts: [...draft.facts],
         events: [...draft.events],
@@ -1994,11 +2009,13 @@ export function openStores(dataDir: string): AdapterStores {
   }
 
   const replaceCompartmentDraft = (sessionId: string, compartmentId: number, draft: CompartmentDraft): void => {
+    const title = draft.title !== undefined && draft.title.trim().length > 0 ? draft.title.trim() : null
     db.prepare(
-      'UPDATE compartments SET importance = ?, tier_p1 = ?, tier_p2 = ?, tier_p3 = ?, tier_p4 = ?, facts = ?, events = ? '
+      'UPDATE compartments SET importance = ?, title = ?, tier_p1 = ?, tier_p2 = ?, tier_p3 = ?, tier_p4 = ?, facts = ?, events = ? '
         + 'WHERE session_id = ? AND compartment_id = ?',
     ).run(
       draft.importance,
+      title,
       draft.tiers.p1,
       draft.tiers.p2,
       draft.tiers.p3,

@@ -3,16 +3,16 @@
 This document records the **effective-behavior contract** between the DSH adapter
 (`src/` in this repository) and the two upstream adapters — OpenCode 1/2
 (`packages/plugin`) and Pi (`packages/pi-plugin`). Comparison target as of
-**2026-12-15: upstream v0.49.141, re-verified release by release from
-v0.49.92** (46 release notes; sweep in §F). The host anchor is the
-0.3.0-rc.1 desktop line (`package.json` `engines.dsh: ^0.3.0-rc.1`).
+**2026-12-29: upstream v0.49.182, re-verified release by release from
+v0.49.141** (40 release notes; sweep in §G). The host anchor is the
+0.4.0-rc.2 desktop line (`package.json` `engines.dsh: ^0.3.0-rc.4 || ^0.4.0-rc.1`).
 
 | Item | Value |
 |---|---|
-| Magic Context | **v0.49.141** (`C:\data\code\mc-upstream` FETCH_HEAD `3fce18ff2cf4a98fa38fe3ba505892a24435a824`, message `release: v0.49.141`, 2026-12-14; `packages/plugin/package.json` version `0.49.141`) |
+| Magic Context | **v0.49.182** (`C:\data\code\mc-upstream` tag `v0.49.182`, commit `3417173f12d2317aedc44e31cc4bb05a3f1aa53b`, 2026-12-29) |
 | MC store contract | shape inherited at the v95 cutover, **own lineage since 2026-10-13** (`src/core/memory-bridge.ts:45`; `MEMORY_SCHEMA_MAX_VERSION = 95`) |
-| DeepSeek Harness | **0.3.0-rc.1** (`engines.dsh: ^0.3.0-rc.1`; host paths below are relative to the DSH checkout) |
-| Adapter | `dsh-plugin-magic-context` **0.11.1**, own store **schema v22** (`src/core/stores.ts:26`) — state after `efc42be` (12-class parity fix) and `1e2b41a` (mural line cap); runtime checks on 2026-12-15 also fixed the C14 inverted compartment and gave the mural its own token budget |
+| DeepSeek Harness | **0.4.0-rc.2** (`engines.dsh: ^0.3.0-rc.4 || ^0.4.0-rc.1`; compatibility verified against `0.4.1-alpha.1`) |
+| Adapter | `dsh-plugin-magic-context` **0.12.1**, own store **schema v24** (`src/core/stores.ts:26`) |
 
 Scope split: `docs/dsh-plugin-upgrade-followup.md` says **how** to follow an
 upgrade; this file says **where we differ**. Three verdicts are used below:
@@ -60,10 +60,10 @@ Counted by listing both surfaces, not by reading this document's history.
 | Surface | Upstream | Here | |
 |---|---|---|---|
 | Tools | `ctx_search`, `ctx_expand`, `ctx_memory`, `ctx_note`, `ctx_reduce` | same five | **5/5** |
-| Slash commands | `ctx-dream`, `ctx-embed`, `ctx-flush`, `ctx-recomp`, `ctx-status`, `ctx-wrapup` | same six, plus `ctx-profile` | **6/6** |
+| Slash commands | `ctx-dream`, `ctx-embed`, `ctx-flush`, `ctx-recomp`, `ctx-status`, `ctx-wrapup` | same six, plus `ctx-profile`, `ctx-off`, `ctx-on` | **6/6 + 3** |
 | Dream tasks | **12 canonical** (`CANONICAL_DREAM_TASKS` in `dreamer/task-registry.ts`) | **12/12 upstream + 3 DSH-own**: `backfill-vectors`, `index-commits`, `prune-journal` → 15 registry entries | **12/12 + 3** |
-| Dream tool-loop transport | 7 lanes need a tool loop (v0.49.141 `DREAM_TASK_CAPABILITIES`) | 5 lanes run `runToolLoop` (`verify`, `verify-broad`, `maintain-docs`, `map-memories`, `refresh-primers`); `curate` and `retrospective` run host-evidence single-shot/route | **5/7** |
-| Prompt sections | project-docs, project-memory, user-profile, new-user-profile, session-history, memory-updates, mural | 6/7 (`project-docs` not ported; `mural` as text) | **6/7** carriers |
+| Dream tool-loop transport | 7 lanes need a tool loop (v0.49.182 `DREAM_TASK_CAPABILITIES`) | 5 lanes run `runToolLoop` (`verify`, `verify-broad`, `maintain-docs`, `map-memories`, `refresh-primers`); `curate` and `retrospective` run host-evidence single-shot/route | **5/7** |
+| Prompt sections | project-docs, project-memory, user-profile, new-user-profile, session-history, memory-updates, mural | **7/7** (`project-docs` opt-in via `dream.injectDocs`; `mural` as text; `subagentMode` minimal desk section) | **7/7** carriers |
 | Functional gaps with no recorded reason | — | mural-as-image, search rerank, history vector search | **3 open** (see §C2) |
 
 **The honest headline**: the user-facing interfaces are covered; three capability
@@ -262,7 +262,7 @@ failed journal rows.
 | MC module | Status here | Why |
 |---|---|---|
 | `dreamer` — full task set (~90 files) | **ported** — upstream **12 canonical** tasks (`CANONICAL_DREAM_TASKS`, v0.49.141) all present, plus **3 DSH-own** tasks (`backfill-vectors`, `index-commits`, `prune-journal`); 15 registry entries, cron + per-project lease (`src/core/dream-registry.ts` + `dream-runner.ts` + `dream-lease.ts`) | The old row said "15 canonical" and that was wrong: upstream lists 12 canonical tasks; 3 more are adapter-specific and are marked here as own. Remaining dreamer gap is transport-only: 5 of upstream's 7 `requiresTools` lanes run a tool loop (see §F and ALIGNMENT.md). |
-| `caveman`, `decay_render` | absent | render-side product features, no DSH surface |
+| `caveman`, `decay_render` | **partly ported** (`caveman.ts` used by `search-hint.ts`; decay curve ported in `decay-curve.ts`) | history-text caveman rewrite stays off on DSH because the surface is shared with the GUI transcript |
 | `decision_calibration`, `divergence` | absent | analysis lanes with no consumer in this host |
 | `healing` | absent | relies on MC's WAL recovery sweep (see §D) |
 | `reply_pages` | absent | host-specific pagination UX |
@@ -271,8 +271,8 @@ failed journal rows.
 | `protected_tools` holds (per-tool kept results) | absent | not ported: the lane reached v0.46.0 through introduce → revert → restore → restrict, so it is not yet a stable target. This adapter's emergency model keeps the protection *window* (`clamp(contextWindow × 5%, 8k, 64k)`) plus a count floor (`src/dsh/emergency.ts`), which is what §B's reclaim lane needs |
 | `/ctx-recomp` recompaction | **ported** (different carrier) | `src/dsh/recomp.ts` + the `ctx-recomp` command: it re-runs the historian over the compartment's original span — the shadowed events are still in the log (`seams.nodesForSeqs`) — and replaces the stored digest in place. Upstream's staging promotion, placeholder rewriting and compartment lease are unnecessary here because the digest is rendered from the store, not from the wire; the placeholder node only marks the span |
 | watermark age reclaim (`tool-reclaim`) | absent | upstream auto-drops active tool tags at or below a watermark once they are worth `AGE_RECLAIM_MIN_TOKENS`; this adapter reclaims only on model stamps and in the force band |
-| historian calibration anchors (`reference-retrieval` + 60 seeds) | **partly ported** — the 60 scored anchors are in the prompt (`REFERENCE_ANCHORS` in `src/core/reference-seeds.ts`, imported at `src/dsh/historian.ts:29` and rendered at `:392-395`) | Upstream v2 `reference-retrieval.ts` also shows per run: 3 rotating-band cross-project seeds + up to 3 diversity-sampled older session compartments + 4 recent session compartments (`SEED_FLOOR=3`, `SESSION_REF_DIVERSE=3`, `SESSION_REF_WINDOW=4`). This adapter renders one static 60-anchor block and does no per-session reference retrieval. |
-| per-model tokenizer calibration, image token estimate, decision calibration | absent / deliberately not ported | `src/core/token-estimate.ts` estimates by character class (ASCII 4, CJK 1, other 2 chars/token) plus a measured fixed overhead; upstream's per-model `systemRatio`/`toolsRatio` table is deliberately not ported because it corrects a local tokenizer this adapter does not run (see comment at `token-estimate.ts:37-44`). Images are still not token-costed (upstream's 0.70 tokens per character rule is not here). |
+| historian calibration anchors (`reference-retrieval` + 60 seeds) | **ported** — static 60 scored anchors (`src/core/reference-seeds.ts`) + per-run `<session_references>` (last 4 session compartments via `renderSessionReferences` in `src/dsh/historian.ts`) | Upstream v2 additionally rotates 3 cross-project full examples + 3 diversity-sampled older compartments; DSH keeps the compact 60-anchor block plus recent session references. |
+| per-model tokenizer calibration, image token estimate, decision calibration | **image pricing ported** (`estimateImageBlockTokens` in `src/dsh/seams.ts`: 0.70 tok/char for inline data, 1,590-token tile baseline for refs); per-model calibration ratios deliberately not ported | `src/core/token-estimate.ts` estimates by character class (ASCII 4, CJK 1, other 2 chars/token) plus a measured fixed overhead; upstream's per-model `systemRatio`/`toolsRatio` table corrects a local tokenizer this adapter does not run. |
 | `edit-marker` (trim old edit/write inputs) | absent | only tool-result content is rewritten (§B4), so giant `edit` diffs stay resident |
 | LKG replay + degraded-pass refusal | absent (structurally unnecessary) | the wire is derived from the append-only log: a failed pass appends nothing, so there is no degraded wire to replace. The premise would return with any in-place rewrite of landed messages — see the survey §3.4 |
 
@@ -511,3 +511,24 @@ listed next.
   5507 → 5748` (numeric extent of its `covered_seqs`); remaining
   `covered_start_seq > covered_end_seq` rows in the adapter DB: **0**.
   Backup: `dsh-magic-context.db.bak-cid14-20261215`.
+
+---
+
+## G. v0.49.141 → v0.49.182 sweep & parity round (2026-12-29)
+
+Upstream target: tag **`v0.49.182`** (`3417173f1`, 2026-12-29; 40 release notes / 603 commits past `v0.49.141`). Most commits are OpenCode 2 (`src/v2/`) and Pi / Oh My Pi host fixes. Cross-host behaviours and previously open prompt/runtime gaps landed in this round:
+
+- **Desk & tool prompts (`src/dsh/reduce-guidance.ts`, `src/dsh/tool-bridge.ts`, `src/dsh/pre-step.ts`):**
+  - Added `ctx_note` + `surface_condition` guidance and complete markings list (`<ctx-search-hint>`, `<mural>`, `<user-profile>`, `<project-docs>`, `<magic-context*>`…) to `buildDeskSection`.
+  - Added `subagentMode` minimal desk section, selected dynamically in `injectReduceGuidance` from `session.header.origin === 'subagent'` / `delegationDepth > 0`.
+  - Removed the contradictory user-paste stamping clause from `ctx_reduce`; added parameter descriptions to `ctx_search` and `ctx_note`; replaced OpenCode example strings.
+- **Historian prompts, schema v24 & stale-span guard (`src/dsh/historian.ts`, `src/dsh/recomp.ts`, `src/core/compartments.ts`, `src/core/stores.ts`):**
+  - Switched `HISTORIAN_INSTRUCTION` to first-person framing, fixed the `importance="0"` example anchor to `"70"`, added `title` attribute (persisted in schema v24 `compartments.title` and rendered in `compartmentHeader`), added `<primer_candidates>` to `HISTORIAN_MERGE_INSTRUCTION`, and appended `HISTORIAN_TRANSCRIPT_GUARD`.
+  - Added `extractionFree` (wired into `/ctx-recomp`), `memoryEnabled=false` (`<fact_extraction>disabled</fact_extraction>`), and `<session_references>` (last 4 compartments).
+  - Landed upstream v0.49.120 (#1083) pre-publish span fingerprint verification (`spanFingerprint` + `stale-span` counter).
+- **Chinese `PROJECT_RULES` guard (v0.49.138, `src/core/curate-safety.ts`):** ported `CHINESE_DIRECTIVE` regex into `isDirectiveShapedProjectRule`.
+- **Visible memory suppression timing (v0.49.172 #1214, `src/dsh/pre-step.ts`, `src/dsh/management-pass.ts`):** `visibleMemoryIdsBySession` now updates only from `ManagementPassResult.renderedMemoryIds` after `refreshBaseline` confirms the live surface, instead of ahead of `runManagementPass`.
+- **Dreamer optimistic concurrency (v0.49.182, `src/core/classify-memories.ts`, `src/core/profile-review.ts`):** re-reads current rows before write-back and skips any memory/candidate whose content changed while the model was running (`skippedStale`).
+- **PTC inner-call guard (v0.49.149, `src/index.ts`):** `isProgrammaticToolCall` skips `§N§` tagging and Channel 1 `<system-reminder>` on nested PTC program calls (`exec.parent` / `rootCallId !== callId`).
+- **`<project-docs>` m[0] injection (`src/core/project-docs.ts`, `src/dsh/config.ts`, `src/core/compartments.ts`, `src/dsh/pre-step.ts`, `src/dsh/management-pass.ts`):** opt-in via `dream.injectDocs` / `dream.injectDocsMaxTokens` (default `false` / 4,000 tokens).
+- **Image wire-token pricing (`src/dsh/seams.ts`):** `estimateImageBlockTokens` prices inline data at 0.70 tok/char (clamped 1,000–16,000) and durable attachment refs at 1,590 tokens.

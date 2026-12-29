@@ -108,6 +108,8 @@ export interface ClassifyOutcome {
   readonly blockedByGuard?: number
   /** Rows whose sharing verdict survived the guard. */
   readonly shared?: number
+  /** Rows skipped at write-back because their content changed while the model was running (upstream v0.49.182). */
+  readonly skippedStale?: number
   /** Set when the run could not do its work; absent on success. */
   readonly reason?: 'writer-unavailable' | 'read-only' | 'no-route' | 'empty-pool' | 'llm-failed' | 'parse-failed'
 }
@@ -402,6 +404,27 @@ Use these as the reference for what each band means here, not the general descri
   const sent = new Map(candidates.map(row => [row.id, row] as const))
   const applicable = scores.filter(score => sent.has(score.id))
 
+  // Upstream v0.49.182 optimistic concurrency check: if a memory was edited or
+  // archived while the background model was rating it, drop the stale rating
+  // instead of overwriting the new text's importance/sharing decision.
+  let skippedStale = 0
+  const freshApplicable = typeof writer.getMemory === 'function'
+    ? applicable.filter(score => {
+      const snapshot = sent.get(score.id)
+      const current = writer.getMemory(identity, score.id)
+      if (
+        snapshot === undefined
+        || current === undefined
+        || (current.status !== 'active' && current.status !== 'permanent')
+        || current.content !== snapshot.content
+      ) {
+        skippedStale += 1
+        return false
+      }
+      return true
+    })
+    : applicable
+
   // The gate, applied to every sharing verdict BEFORE it reaches the writer.
   //
   // The model's answer is a judgement about usefulness; the guard is a fact
@@ -411,7 +434,7 @@ Use these as the reference for what each band means here, not the general descri
   // this machine's layout to every project on it.
   let blockedByGuard = 0
   const blockedReasons = new Map<string, number>()
-  const entries: ParsedScore[] = applicable.map((score): ParsedScore => {
+  const entries: ParsedScore[] = freshApplicable.map((score): ParsedScore => {
     if (score.shareable !== true) return score
     const verdict = assessShareability(sent.get(score.id)?.content ?? '')
     if (verdict.safe) return score
@@ -427,6 +450,7 @@ Use these as the reference for what each band means here, not the general descri
     scanned: candidates.length,
     scored,
     droppedIds: scores.length - applicable.length,
+    ...skippedStale === 0 ? {} : { skippedStale },
     // A non-zero count here is the safety net doing its job, and is the number
     // to watch: it means the model wanted to share something machine-local.
     blockedByGuard,
@@ -440,5 +464,6 @@ Use these as the reference for what each band means here, not the general descri
     tokensUsed: call.tokensUsed,
     blockedByGuard,
     shared: entries.filter(entry => entry.shareable === true && entry.blocked !== true).length,
+    ...skippedStale === 0 ? {} : { skippedStale },
   }
 }

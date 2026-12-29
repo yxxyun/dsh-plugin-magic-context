@@ -198,6 +198,7 @@ export async function recompactCompartments(
         session: input.session,
         nodes,
         trigger: 'manual',
+        extractionFree: true,
         chunkTokens,
         ...input.signal === undefined ? {} : { signal: input.signal },
       })

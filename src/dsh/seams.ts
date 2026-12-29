@@ -397,17 +397,46 @@ export function wireTokensOfSurfaceEvent(
       const args = (block as { arguments?: unknown }).arguments
       total += args === undefined ? 1 : estimate(JSON.stringify(args))
     } else if (block.type === 'image' || block.type === 'file') {
-      // A durable image reference costs tokens the text estimate cannot see.
-      // The exact figure is provider-specific; a flat charge keeps the estimate
-      // from pretending the block is free.
-      total += IMAGE_BLOCK_TOKEN_ESTIMATE
+      total += estimateImageBlockTokens(block)
     }
   }
   return total
 }
 
-/** Flat per-image charge for wire estimation (provider tokenizers vary). */
-const IMAGE_BLOCK_TOKEN_ESTIMATE = 1_000
+/**
+ * Upstream v0.49.141 (issue #1087) charges ~0.70 tokens per encoded data char
+ * for inline image payloads, clamped to a sane range; durable attachment refs
+ * without inline bytes fall back to the 1092×1092 vision-tile baseline (~1,590
+ * tokens, w*h/750) instead of pretending the block is free.
+ */
+export const IMAGE_BLOCK_TOKEN_ESTIMATE = 1_590
+const IMAGE_TOKENS_PER_ENCODED_CHAR = 0.7
+const IMAGE_TOKEN_MIN = 1_000
+const IMAGE_TOKEN_MAX = 16_000
+
+export function estimateImageBlockTokens(block: unknown): number {
+  const record = block as { data?: unknown; base64?: unknown; bytes?: unknown; size?: unknown } | null | undefined
+  if (record !== null && record !== undefined && typeof record === 'object') {
+    const encoded = typeof record.data === 'string'
+      ? record.data.length
+      : typeof record.base64 === 'string'
+        ? record.base64.length
+        : undefined
+    if (encoded !== undefined && encoded > 0) {
+      return Math.min(IMAGE_TOKEN_MAX, Math.max(IMAGE_TOKEN_MIN, Math.round(encoded * IMAGE_TOKENS_PER_ENCODED_CHAR)))
+    }
+    const byteSize = typeof record.bytes === 'number'
+      ? record.bytes
+      : typeof record.size === 'number'
+        ? record.size
+        : undefined
+    if (byteSize !== undefined && Number.isFinite(byteSize) && byteSize > 0) {
+      // Base64 expands raw bytes by 4/3; apply the same 0.70 tok/char factor.
+      return Math.min(IMAGE_TOKEN_MAX, Math.max(IMAGE_TOKEN_MIN, Math.round(byteSize * (4 / 3) * IMAGE_TOKENS_PER_ENCODED_CHAR)))
+    }
+  }
+  return IMAGE_BLOCK_TOKEN_ESTIMATE
+}
 
 /** Concatenated text of a surface event, ignoring tool-call/reasoning blocks. */
 export function textOfSurfaceEvent(event: SessionEvent): string {

@@ -92,6 +92,11 @@ const PHASE_BASE = [
   // A curate pair the gate keeps refusing must not keep costing a slot; upstream's rule is
   // three refusals, then leave the memory alone.
   'tests/curate-leave-alone.spec.ts',
+  // Upstream v0.49.141..v0.49.182 parity round: desk/tool prompt alignment, subagent mode,
+  // historian prompts/title/session_references/stale-span guard, Chinese PROJECT_RULES
+  // guard, visibleMemoryIds deferral, classify/profile concurrency, PTC inner-call bypass,
+  // project-docs m[0] injection, and image token pricing.
+  'tests/upstream-v049182-parity.spec.ts',
   // The two verify modes side by side: evidence pasted vs evidence fetched. The
   // pinned difference is that tool mode withholds the file body.
   'tests/verify-tool-mode.spec.ts',

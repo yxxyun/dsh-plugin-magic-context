@@ -168,8 +168,8 @@ export function defineCtxReduceTool(deps: ToolBridgeDeps): unknown {
         + 'Not a delete: stamping QUEUES it, and the item stays fully readable until the context manager clears stamped items in one sweep. '
         + 'A cleared item goes to the archive — a recent one leaves a `[dropped §N§]` placeholder, an older one leaves nothing — and `ctx_expand` is the way back either way: by tag while the placeholder is on your desk, by `message=<seq>` once the message has been folded into a compartment. '
         + 'So the question before stamping is not "have I finished reading this?" but "does this need to stay on my desk for what comes next?" — a file you read and will keep editing stays; the grep that found it goes. '
-        + 'Stamp: file reads, search results and tool outputs the work ahead no longer needs; build/test output after you acted on it; repeated or redundant dumps; data written to disk; status/log output that only confirmed what you expected; a large block pasted inside a user message once you have used it. '
-        + 'Keep: user messages (never stamp one for its directive), your own conversation text, unresolved errors, raw evidence you have not extracted yet, and outputs whose exact wording may still matter. '
+        + 'Stamp: file reads, search results and tool outputs the work ahead no longer needs; build/test output after you acted on it; repeated or redundant dumps; data written to disk; status/log output that only confirmed what you expected. '
+        + 'Keep: user messages (never stamp one for its directive) — only tagged tool outputs carry §N§ handles here, your own conversation text, unresolved errors, raw evidence you have not extracted yet, and outputs whose exact wording may still matter. '
         + 'Look at each tag before stamping it; never blanket-stamp a range like "1-50". Many small targeted stamps beat one sweep. '
         + '`drop` accepts "3-5", "1,2,9", "1-5,8,12-15".',
     parameters: {
@@ -624,7 +624,7 @@ export function defineCtxMemoryTool(deps: MemoryToolDeps): unknown {
         + 'content="" and ids=[]; for update pass id, the new content and ids=[]; for write pass content + '
         + 'category and ids=[]; merge uses ids for the source rows and target_id (or id) for the surviving '
         + 'row; for review_global and promote pass content="", any valid category and ids=[]. '
-        + 'Examples: category="CONFIG_VALUES", content="OpenCode source is at ~/Work/OSS/opencode" · '
+        + 'Examples: category="CONFIG_VALUES", content="Plugin source checkout is at /workspace/my-project" · '
         + 'category="CONSTRAINTS", content="Dashboard Tauri build needs RGBA PNGs, not grayscale"',
     parameters: {
       action: {
@@ -1024,7 +1024,7 @@ export function defineCtxSearchTool(deps: SearchToolDeps): unknown {
         + 'Retrieval matches meaning and exact words and fuses them, so phrase `query` as a natural-language '
         + 'question that still carries the exact terms you expect in the answer (paths, symbols, config '
         + 'keys, error strings); a bare keyword stack finds less. '
-        + '- "where is the opencode source code path?"  (a location you once knew) '
+        + '- "where is the plugin source checkout path?"  (a location you once knew) '
         + '- "why did we choose SQLite over postgres?"  (a decision and its reasons) '
         + '- "how does the dreamer lease work?"  (a mechanism discussed or implemented earlier) '
         + '- Not: "upload client retry backoff config" '
@@ -1043,11 +1043,28 @@ export function defineCtxSearchTool(deps: SearchToolDeps): unknown {
         + 'Use from/to to restrict every source to an inclusive date range (YYYY-MM-DD, or a full ISO '
         + 'datetime); a date-only `to` covers that whole day.',
     parameters: {
-      query: { type: 'string', required: true },
-      limit: { type: 'integer' },
-      from: { type: 'string' },
-      to: { type: 'string' },
-      sources: { type: 'array', items: { type: 'string', enum: [...SEARCH_SOURCES] } },
+      query: {
+        type: 'string',
+        required: true,
+        description: 'A natural-language question carrying the exact terms you expect in the answer, or memory ids (#7234, 12, 34).',
+      },
+      limit: {
+        type: 'integer',
+        description: 'Maximum results per lane (default 8, max 25).',
+      },
+      from: {
+        type: 'string',
+        description: 'Earliest date, YYYY-MM-DD or ISO datetime (inclusive).',
+      },
+      to: {
+        type: 'string',
+        description: 'Latest date, YYYY-MM-DD or ISO datetime (inclusive; date-only covers the whole day).',
+      },
+      sources: {
+        type: 'array',
+        items: { type: 'string', enum: [...SEARCH_SOURCES] },
+        description: 'Restrict to these sources (memory, message, git_commit, primer, note); omit or pass [] for all.',
+      },
     },
     output: {
       schema: { type: 'json' },
@@ -1362,13 +1379,38 @@ export function defineCtxNoteTool(deps: NoteToolDeps): unknown {
         + 'relative to the project root and may not escape it. Use this instead of asking the user to '
         + 'remind you, when the thing you are waiting for is externally observable.',
     parameters: {
-      action: { type: 'string', required: true, enum: ['write', 'read', 'update', 'dismiss'] },
-      content: { type: 'string' },
-      note_ids: { type: 'array', items: { type: 'integer' } },
-      surface_condition: { type: 'string' },
-      filter: { type: 'string', enum: ['all', 'active', 'pending', 'ready', 'dismissed'] },
-      limit: { type: 'integer' },
-      offset: { type: 'integer' },
+      action: {
+        type: 'string',
+        required: true,
+        enum: ['write', 'read', 'update', 'dismiss'],
+        description: 'write | read | update | dismiss.',
+      },
+      content: {
+        type: 'string',
+        description: 'Note text for write/update: first line is the title (under 80 chars), then detail.',
+      },
+      note_ids: {
+        type: 'array',
+        items: { type: 'integer' },
+        description: 'Note ids: one for update, 1-50 for dismiss, or 1-50 to read full bodies. Omit or [] for write/plain read.',
+      },
+      surface_condition: {
+        type: 'string',
+        description: 'Makes this a smart note parked until an external predicate holds: file-exists(path), file-contains(path, text), git-head(sha-prefix), git-tag-matches(regex), http-status(url, code), or http-body-contains(url, text).',
+      },
+      filter: {
+        type: 'string',
+        enum: ['all', 'active', 'pending', 'ready', 'dismissed'],
+        description: 'Read filter: all, active, pending (parked smart notes), ready, dismissed. Default shows active + ready + pending.',
+      },
+      limit: {
+        type: 'integer',
+        description: 'Rows per read page (default 25, max 100).',
+      },
+      offset: {
+        type: 'integer',
+        description: 'Skip this many rows when paging read results (default 0).',
+      },
     },
     output: {
       schema: { type: 'json' },

@@ -215,7 +215,7 @@ describe('user-observation production toggle', () => {
       expect(llm.calls[0]!.text).toContain('<user_observation_extraction>disabled</user_observation_extraction>')
       expect(llm.calls[0]!.text).toContain('leave <user_observations></user_observations> EMPTY')
       // The envelope contract itself is untouched.
-      expect(llm.calls[0]!.text).toContain('<compartment importance="0">')
+      expect(llm.calls[0]!.text).toContain('<compartment title="short descriptive title" importance="70">')
     })
   })
 
